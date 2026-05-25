@@ -9,6 +9,7 @@ import ProvidersView from "./views/ProvidersView.vue";
 import ProjectEditView from "./views/ProjectEditView.vue";
 import ProjectsView from "./views/ProjectsView.vue";
 import UsageView from "./views/UsageView.vue";
+import SessionsView from "./views/SessionsView.vue";
 import LogsView from "./views/LogsView.vue";
 import SettingsView from "./views/SettingsView.vue";
 import { provideAppStore } from "./composables/useAppStore";
@@ -58,6 +59,7 @@ onMounted(() => {
           <ProjectsView v-else-if="nav.currentView.value === 'projects'" />
           <ProjectEditView v-else-if="nav.currentView.value === 'project-edit'" />
           <UsageView v-else-if="nav.currentView.value === 'usage'" />
+          <SessionsView v-else-if="nav.currentView.value === 'sessions'" />
           <LogsView v-else-if="nav.currentView.value === 'logs'" />
           <SettingsView v-else-if="nav.currentView.value === 'settings'" />
         </AppShell>

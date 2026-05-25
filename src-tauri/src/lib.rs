@@ -7,6 +7,7 @@ mod gateway;
 mod models;
 mod pricing;
 mod router;
+mod sessions;
 mod state;
 mod store;
 mod usage;
@@ -96,6 +97,7 @@ pub fn run() {
             commands::run_gateway_self_check,
             commands::get_gateway_self_check_commands,
             commands::get_usage_summary,
+            commands::list_client_session_overviews,
             commands::get_vault_status,
             commands::unlock_vault,
             commands::lock_vault,

@@ -496,6 +496,50 @@ pub struct ConversationRecord {
     pub estimated_cost_usd: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionActivityStatus {
+    Active,
+    Idle,
+    Archived,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionConversationOverview {
+    pub conversation_key: String,
+    pub summary: String,
+    pub turn_count: u64,
+    pub model: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub context_usage_percent: Option<f64>,
+    pub last_seen_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientSessionOverview {
+    pub session_id: String,
+    pub client: Option<String>,
+    pub workspace: Option<String>,
+    pub project_label: Option<String>,
+    pub profile_id: Option<String>,
+    pub provider_id: Option<String>,
+    pub provider_name: Option<String>,
+    pub started_at: String,
+    pub last_seen_at: String,
+    pub status: SessionActivityStatus,
+    pub model: Option<String>,
+    pub context_usage_percent: Option<f64>,
+    pub conversation_count: u64,
+    pub request_count: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub conversations: Vec<SessionConversationOverview>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DailyUsage {
     pub date: String,

@@ -12,6 +12,7 @@ use crate::models::{
     RequestLogEntry, ResolvedRoute, RouteContext, UpsertProjectProfilePayload,
 };
 use crate::router;
+use crate::sessions;
 use crate::store::{ConfigStore, LogStore, SecretStore};
 
 fn sync_provider_key_hints(config: &mut crate::models::AppConfig) {
@@ -96,21 +97,6 @@ impl AppState {
                 .find(|p| p.id == id)
                 .cloned()
                 .ok_or_else(|| AppError::Message(format!("Provider not found: {id}")))
-        })
-    }
-
-    pub fn resolve_provider(&self, provider_id: Option<&str>) -> AppResult<Provider> {
-        self.config.read(|c| {
-            let id = provider_id
-                .map(str::to_string)
-                .or_else(|| c.default_provider_id.clone())
-                .ok_or_else(|| AppError::Message("No provider configured".into()))?;
-
-            c.providers
-                .iter()
-                .find(|p| p.id == id && p.enabled)
-                .cloned()
-                .ok_or_else(|| AppError::Message(format!("Provider not available: {id}")))
         })
     }
 
@@ -404,6 +390,11 @@ impl AppState {
         summary.range_end = query.end;
         summary.filtered_provider_id = query.provider_id;
         summary
+    }
+
+    pub fn list_client_session_overviews(&self, limit: usize) -> AppResult<Vec<crate::models::ClientSessionOverview>> {
+        let providers = self.config.read(|config| config.providers.clone());
+        sessions::list_client_session_overviews(&self.logs, &providers, limit)
     }
 }
 

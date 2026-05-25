@@ -46,8 +46,7 @@ impl SseBuffer {
 pub enum SseDataLine {
     Json(String),
     Done,
-    Ping,
-    Other(String),
+    Other(()),
 }
 
 fn parse_data_line(line: &str) -> Option<SseDataLine> {
@@ -63,7 +62,7 @@ fn parse_data_line(line: &str) -> Option<SseDataLine> {
     if payload.starts_with('{') || payload.starts_with('[') {
         return Some(SseDataLine::Json(payload.to_string()));
     }
-    Some(SseDataLine::Other(payload.to_string()))
+    Some(SseDataLine::Other(()))
 }
 
 pub fn format_anthropic_event(event_type: &str, data: &serde_json::Value) -> String {

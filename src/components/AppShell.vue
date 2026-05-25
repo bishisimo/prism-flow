@@ -18,6 +18,7 @@ const items: { id: ViewId; label: string; icon: string }[] = [
   { id: "providers", label: "Providers", icon: "⬡" },
   { id: "projects", label: "项目路由", icon: "⎇" },
   { id: "usage", label: "用量统计", icon: "◔" },
+  { id: "sessions", label: "Sessions", icon: "◎" },
   { id: "logs", label: "请求日志", icon: "≡" },
   { id: "settings", label: "设置", icon: "⚙" },
 ];

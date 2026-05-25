@@ -48,15 +48,6 @@ impl AnthropicToOpenAiStream {
         self.emit_terminal()
     }
 
-    pub fn finish(&mut self) -> Vec<String> {
-        let lines = self.sse_buffer.finish();
-        let mut out = Vec::new();
-        for line in lines {
-            out.extend(self.process_line(line));
-        }
-        out.extend(self.drain_finish());
-        out
-    }
 
     fn process_line(&mut self, line: SseDataLine) -> Vec<String> {
         if self.finished {

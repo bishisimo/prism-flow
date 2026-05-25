@@ -277,6 +277,42 @@ export interface LogsFilter {
   label?: string | null;
 }
 
+export type SessionActivityStatus = "active" | "idle" | "archived";
+
+export interface SessionConversationOverview {
+  conversation_key: string;
+  summary: string;
+  turn_count: number;
+  model: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  context_usage_percent: number | null;
+  last_seen_at: string;
+}
+
+export interface ClientSessionOverview {
+  session_id: string;
+  client: string | null;
+  workspace: string | null;
+  project_label: string | null;
+  profile_id: string | null;
+  provider_id: string | null;
+  provider_name: string | null;
+  started_at: string;
+  last_seen_at: string;
+  status: SessionActivityStatus;
+  model: string | null;
+  context_usage_percent: number | null;
+  conversation_count: number;
+  request_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  conversations: SessionConversationOverview[];
+}
+
 export type ViewId =
   | "dashboard"
   | "providers"
@@ -284,5 +320,6 @@ export type ViewId =
   | "projects"
   | "project-edit"
   | "usage"
+  | "sessions"
   | "logs"
   | "settings";

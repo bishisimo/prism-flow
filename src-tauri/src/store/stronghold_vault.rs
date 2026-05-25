@@ -85,16 +85,6 @@ impl StrongholdVault {
         Ok(())
     }
 
-    pub fn export_records(&self, keys: &[Vec<u8>]) -> Result<Vec<(Vec<u8>, Vec<u8>)>, VaultError> {
-        let client = self.client()?;
-        let mut records = Vec::new();
-        for key in keys {
-            if let Some(value) = client.store().get(key)? {
-                records.push((key.clone(), value));
-            }
-        }
-        Ok(records)
-    }
 }
 
 fn derive_device_key(salt_path: &Path) -> Vec<u8> {

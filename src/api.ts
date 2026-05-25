@@ -3,6 +3,7 @@ import type {
   AppSettings,
   BootstrapSnapshot,
   ClientSetup,
+  ClientSessionOverview,
   GatewayStatus,
   ProjectProfile,
   Provider,
@@ -80,6 +81,10 @@ export const api = {
     backendInvoke<SelfCheckCommand[]>("get_gateway_self_check_commands"),
   getUsageSummary: (query?: UsageSummaryQuery) =>
     backendInvoke<UsageSummary>("get_usage_summary", { query: query ?? null }),
+  listClientSessionOverviews: (limit?: number) =>
+    backendInvoke<ClientSessionOverview[]>("list_client_session_overviews", {
+      limit: limit ?? null,
+    }),
   getVaultStatus: () => backendInvoke<VaultStatus>("get_vault_status"),
   unlockVault: (password: string, rememberInKeychain = false) =>
     backendInvoke<VaultStatus>("unlock_vault", {

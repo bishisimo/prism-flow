@@ -8,8 +8,10 @@ export interface Navigation {
   providerEditId: Ref<string | undefined>;
   projectEditId: Ref<string | undefined>;
   logsFilter: Ref<LogsFilter | null>;
+  sessionFocusId: Ref<string | null>;
   navigate: (view: ViewId) => void;
   openLogs: (filter?: LogsFilter | null) => void;
+  openSessions: (sessionId?: string | null) => void;
   clearLogsFilter: () => void;
   openProviderCreate: () => void;
   openProviderEdit: (id: string) => void;
@@ -24,6 +26,7 @@ export function provideNavigation(): Navigation {
   const providerEditId = ref<string | undefined>(undefined);
   const projectEditId = ref<string | undefined>(undefined);
   const logsFilter = ref<LogsFilter | null>(null);
+  const sessionFocusId = ref<string | null>(null);
 
   function navigate(view: ViewId) {
     if (view !== "provider-edit") {
@@ -35,12 +38,20 @@ export function provideNavigation(): Navigation {
     if (view !== "logs") {
       logsFilter.value = null;
     }
+    if (view !== "sessions") {
+      sessionFocusId.value = null;
+    }
     currentView.value = view;
   }
 
   function openLogs(filter?: LogsFilter | null) {
     logsFilter.value = filter ?? null;
     currentView.value = "logs";
+  }
+
+  function openSessions(sessionId?: string | null) {
+    sessionFocusId.value = sessionId ?? null;
+    currentView.value = "sessions";
   }
 
   function clearLogsFilter() {
@@ -82,8 +93,10 @@ export function provideNavigation(): Navigation {
     providerEditId,
     projectEditId,
     logsFilter,
+    sessionFocusId,
     navigate,
     openLogs,
+    openSessions,
     clearLogsFilter,
     openProviderCreate,
     openProviderEdit,

@@ -229,10 +229,7 @@ function selectProviderFromChart(providerId: string) {
 }
 
 function openSessionLogs(item: UsageBreakdown) {
-  nav.openLogs({
-    client_session_id: item.key,
-    label: item.label,
-  });
+  nav.openSessions(item.key);
 }
 
 function openConversationLogs(item: UsageBreakdown) {
@@ -447,7 +444,7 @@ defineExpose({ refresh });
     <div v-if="usagePanelMode === 'sessions'" class="panel">
       <div class="panel-title">Client Session 用量</div>
       <p class="usage-scope-text">
-        按工具级 Session 汇总（Claude Code session / Codex session_id）。点击行可查看对应请求日志。
+        按工具级 Session 汇总（Claude Code session / Codex session_id）。点击行可打开 Session 详情页。
         有请求明细时以当前时间范围内的日志为准；标记「累计」的行来自本地持久化，表示 Session
         生命周期统计，明细可能已被日志轮转裁掉。
       </p>

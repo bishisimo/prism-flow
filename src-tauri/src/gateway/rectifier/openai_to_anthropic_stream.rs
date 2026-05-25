@@ -62,15 +62,6 @@ impl OpenAiToAnthropicStream {
         self.emit_close_sequence("end_turn")
     }
 
-    pub fn finish(&mut self) -> Vec<String> {
-        let lines = self.sse_buffer.finish();
-        let mut out = Vec::new();
-        for line in lines {
-            out.extend(self.process_line(line));
-        }
-        out.extend(self.drain_finish());
-        out
-    }
 
     fn process_line(&mut self, line: SseDataLine) -> Vec<String> {
         if self.finished {
@@ -81,12 +72,6 @@ impl OpenAiToAnthropicStream {
             SseDataLine::Done => {
                 self.finished = true;
                 return self.emit_close_sequence("end_turn");
-            }
-            SseDataLine::Ping => {
-                return vec![format_anthropic_event(
-                    "ping",
-                    &json!({"type": "ping"}),
-                )];
             }
             SseDataLine::Json(payload) => {
                 let Ok(value) = serde_json::from_str::<Value>(&payload) else {

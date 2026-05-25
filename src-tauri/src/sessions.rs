@@ -1,0 +1,249 @@
+use chrono::{DateTime, Utc};
+
+use crate::error::AppResult;
+use crate::models::{
+    ClientSessionOverview, ClientSessionRecord, LogContentNode, Provider,
+    RequestLogDetailPayload, SessionActivityStatus, SessionConversationOverview,
+};
+use crate::store::LogStore;
+
+const ACTIVE_WINDOW_MS: i64 = 30 * 60 * 1000;
+const IDLE_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
+pub fn list_client_session_overviews(
+    logs: &LogStore,
+    providers: &[Provider],
+    limit: usize,
+) -> AppResult<Vec<ClientSessionOverview>> {
+    let now = Utc::now();
+    let sessions = logs.list_client_sessions(None, None, None)?;
+    let mut overviews = Vec::with_capacity(sessions.len().min(limit));
+
+    for session in sessions.into_iter().take(limit) {
+        overviews.push(build_session_overview(logs, providers, &session, now)?);
+    }
+
+    Ok(overviews)
+}
+
+fn build_session_overview(
+    logs: &LogStore,
+    providers: &[Provider],
+    session: &ClientSessionRecord,
+    now: DateTime<Utc>,
+) -> AppResult<ClientSessionOverview> {
+    let provider_id = session.provider_id.as_deref();
+    let provider = provider_id.and_then(|id| providers.iter().find(|p| p.id == id));
+    let latest_log = logs.latest_log_for_session(&session.session_id)?;
+    let model = latest_log.as_ref().and_then(|log| log.model.clone());
+    let context_usage_percent = latest_log
+        .as_ref()
+        .and_then(|log| context_usage_for_log(log, provider));
+
+    let conversations = logs.list_conversations_for_session(&session.session_id)?;
+    let mut conversation_overviews = Vec::with_capacity(conversations.len());
+    for conversation in conversations {
+        conversation_overviews.push(build_conversation_overview(
+            logs,
+            provider,
+            &conversation,
+        )?);
+    }
+
+    Ok(ClientSessionOverview {
+        session_id: session.session_id.clone(),
+        client: session.client.clone(),
+        workspace: session.workspace.clone(),
+        project_label: project_label(session.workspace.as_deref()),
+        profile_id: session.profile_id.clone(),
+        provider_id: session.provider_id.clone(),
+        provider_name: provider.map(|p| p.name.clone()),
+        started_at: session.started_at.clone(),
+        last_seen_at: session.last_seen_at.clone(),
+        status: session_status(&session.last_seen_at, now),
+        model,
+        context_usage_percent,
+        conversation_count: session.conversation_count,
+        request_count: session.request_count,
+        input_tokens: session.input_tokens,
+        output_tokens: session.output_tokens,
+        total_tokens: session.total_tokens,
+        estimated_cost_usd: session.estimated_cost_usd,
+        conversations: conversation_overviews,
+    })
+}
+
+fn build_conversation_overview(
+    logs: &LogStore,
+    provider: Option<&Provider>,
+    conversation: &crate::models::ConversationRecord,
+) -> AppResult<SessionConversationOverview> {
+    let latest_log = logs.latest_log_for_conversation(&conversation.conversation_key)?;
+    let model = latest_log.as_ref().and_then(|log| log.model.clone());
+    let context_usage_percent = latest_log
+        .as_ref()
+        .and_then(|log| context_usage_for_log(log, provider));
+
+    let summary = if let Some(earliest) = logs.earliest_log_for_conversation(&conversation.conversation_key)? {
+        logs.get_detail(&earliest.id)?
+            .map(|detail| summarize_conversation(&detail, &conversation.conversation_key))
+            .unwrap_or_else(|| fallback_conversation_summary(conversation))
+    } else {
+        fallback_conversation_summary(conversation)
+    };
+
+    Ok(SessionConversationOverview {
+        conversation_key: conversation.conversation_key.clone(),
+        summary,
+        turn_count: conversation.request_count,
+        model,
+        input_tokens: conversation.input_tokens,
+        output_tokens: conversation.output_tokens,
+        total_tokens: conversation.total_tokens,
+        context_usage_percent,
+        last_seen_at: conversation.last_seen_at.clone(),
+    })
+}
+
+fn summarize_conversation(detail: &RequestLogDetailPayload, conversation_key: &str) -> String {
+    if let Some(text) = first_user_text(&detail.request_messages) {
+        return truncate_summary(&text, 120);
+    }
+    fallback_summary_from_key(conversation_key)
+}
+
+fn fallback_conversation_summary(conversation: &crate::models::ConversationRecord) -> String {
+    if conversation.conversation_key.starts_with("fp_") {
+        format!("{} · 对话", conversation.client.as_deref().unwrap_or("unknown"))
+    } else {
+        truncate_summary(&conversation.conversation_key, 120)
+    }
+}
+
+fn fallback_summary_from_key(conversation_key: &str) -> String {
+    if conversation_key.starts_with("fp_") {
+        "未命名对话".into()
+    } else {
+        truncate_summary(conversation_key, 120)
+    }
+}
+
+fn first_user_text(messages: &[LogContentNode]) -> Option<String> {
+    for message in messages {
+        if message.role.as_deref() == Some("user") {
+            if let Some(text) = non_empty_text(message.text.as_deref()) {
+                return Some(text.to_string());
+            }
+        }
+        if let Some(text) = first_user_text(&message.children) {
+            return Some(text);
+        }
+    }
+    None
+}
+
+fn non_empty_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
+}
+
+fn truncate_summary(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    format!(
+        "{}…",
+        text.chars().take(max_chars).collect::<String>()
+    )
+}
+
+fn project_label(workspace: Option<&str>) -> Option<String> {
+    let path = workspace?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let normalized = path.trim_end_matches(['/', '\\']);
+    normalized
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+}
+
+pub fn session_status(last_seen_at: &str, now: DateTime<Utc>) -> SessionActivityStatus {
+    let Ok(parsed) = DateTime::parse_from_rfc3339(last_seen_at) else {
+        return SessionActivityStatus::Archived;
+    };
+    let elapsed = now
+        .signed_duration_since(parsed.with_timezone(&Utc))
+        .num_milliseconds();
+    if elapsed <= ACTIVE_WINDOW_MS {
+        SessionActivityStatus::Active
+    } else if elapsed <= IDLE_WINDOW_MS {
+        SessionActivityStatus::Idle
+    } else {
+        SessionActivityStatus::Archived
+    }
+}
+
+fn context_usage_for_log(
+    log: &crate::models::RequestLogEntry,
+    provider: Option<&Provider>,
+) -> Option<f64> {
+    let input = log.input_tokens?;
+    let max_context = provider?.capabilities.max_context as u64;
+    if max_context == 0 {
+        return None;
+    }
+    Some(((input as f64 / max_context as f64) * 100.0).min(100.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{ConversationAnalysis, RequestLogDetailPayload};
+
+    #[test]
+    fn session_status_transitions_by_last_seen() {
+        let now = DateTime::parse_from_rfc3339("2026-05-25T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(
+            session_status("2026-05-25T11:40:00Z", now),
+            SessionActivityStatus::Active
+        );
+        assert_eq!(
+            session_status("2026-05-24T20:00:00Z", now),
+            SessionActivityStatus::Idle
+        );
+        assert_eq!(
+            session_status("2026-05-20T08:00:00Z", now),
+            SessionActivityStatus::Archived
+        );
+    }
+
+    #[test]
+    fn summarizes_first_user_message() {
+        let detail = RequestLogDetailPayload {
+            request_messages: vec![LogContentNode {
+                role: Some("user".into()),
+                kind: "message".into(),
+                label: None,
+                text: Some("修复 session 页面崩溃".into()),
+                children: vec![],
+            }],
+            response: None,
+            analysis: ConversationAnalysis {
+                conversation_key: Some("conv-1".into()),
+                message_count: 1,
+                turn_number: 1,
+                is_multi_turn: false,
+                has_system: false,
+                has_tool_use: false,
+            },
+        };
+        assert_eq!(
+            summarize_conversation(&detail, "conv-1"),
+            "修复 session 页面崩溃"
+        );
+    }
+}

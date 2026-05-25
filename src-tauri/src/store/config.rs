@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use parking_lot::RwLock;
 
@@ -27,10 +27,6 @@ impl ConfigStore {
             path,
             inner: RwLock::new(config),
         })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     pub fn read<F, T>(&self, f: F) -> T

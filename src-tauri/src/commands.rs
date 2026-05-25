@@ -8,7 +8,7 @@ use crate::models::{
     SelfCheckCommand, SelfCheckReport, SetVaultMasterPasswordPayload, UnlockVaultPayload,
     DisableVaultMasterPasswordPayload,
     UpsertProjectProfilePayload, ResolveRoutePreviewArgs, UpsertProviderPayload, UsageSummary,
-    UsageSummaryQuery, VaultStatus,
+    UsageSummaryQuery, VaultStatus, ClientSessionOverview,
 };
 use crate::state::SharedState;
 use crate::store::SecretStore;
@@ -444,4 +444,12 @@ pub fn get_usage_summary(
         }
     }
     summary
+}
+
+#[tauri::command]
+pub fn list_client_session_overviews(
+    state: tauri::State<'_, SharedState>,
+    limit: Option<usize>,
+) -> AppResult<Vec<ClientSessionOverview>> {
+    state.list_client_session_overviews(limit.unwrap_or(100))
 }

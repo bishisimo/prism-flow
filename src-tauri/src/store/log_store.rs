@@ -319,10 +319,6 @@ impl LogStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
     }
 
-    pub fn list_all(&self) -> AppResult<Vec<RequestLogEntry>> {
-        self.list_filtered(None, None, None)
-    }
-
     /// 按 RFC3339 时间戳与 Provider 筛选请求日志；各参数为空表示不限制。
     pub fn list_filtered(
         &self,
@@ -423,6 +419,67 @@ impl LogStore {
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+    }
+
+    pub fn list_conversations_for_session(
+        &self,
+        session_id: &str,
+    ) -> AppResult<Vec<ConversationRecord>> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let mut stmt = conn.prepare(
+            "
+            SELECT
+                conversation_key, client, workspace, profile_id, provider_id,
+                client_session_id, thread_id,
+                started_at, last_seen_at,
+                request_count, input_tokens, output_tokens, total_tokens,
+                estimated_cost_usd
+            FROM conversations
+            WHERE client_session_id = ?1
+            ORDER BY last_seen_at DESC
+            ",
+        )?;
+        let rows = stmt.query_map([session_id], conversation_row_mapper)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+    }
+
+    pub fn latest_log_for_session(
+        &self,
+        session_id: &str,
+    ) -> AppResult<Option<RequestLogEntry>> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let sql = format!(
+            "{LOG_SELECT} WHERE client_session_id = ?1 ORDER BY timestamp DESC LIMIT 1"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query_map([session_id], row_to_entry)?;
+        Ok(rows.next().transpose()?)
+    }
+
+    pub fn earliest_log_for_conversation(
+        &self,
+        conversation_key: &str,
+    ) -> AppResult<Option<RequestLogEntry>> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let sql = format!(
+            "{LOG_SELECT} WHERE conversation_key = ?1 ORDER BY timestamp ASC LIMIT 1"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query_map([conversation_key], row_to_entry)?;
+        Ok(rows.next().transpose()?)
+    }
+
+    pub fn latest_log_for_conversation(
+        &self,
+        conversation_key: &str,
+    ) -> AppResult<Option<RequestLogEntry>> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let sql = format!(
+            "{LOG_SELECT} WHERE conversation_key = ?1 ORDER BY timestamp DESC LIMIT 1"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query_map([conversation_key], row_to_entry)?;
+        Ok(rows.next().transpose()?)
     }
 
     pub fn get(&self, id: &str) -> AppResult<Option<RequestLogEntry>> {
@@ -568,6 +625,25 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     )?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
+}
+
+fn conversation_row_mapper(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRecord> {
+    Ok(ConversationRecord {
+        conversation_key: row.get(0)?,
+        client: row.get(1)?,
+        workspace: row.get(2)?,
+        profile_id: row.get(3)?,
+        provider_id: row.get(4)?,
+        client_session_id: row.get(5)?,
+        thread_id: row.get(6)?,
+        started_at: row.get(7)?,
+        last_seen_at: row.get(8)?,
+        request_count: row.get::<_, i64>(9)? as u64,
+        input_tokens: row.get::<_, i64>(10)? as u64,
+        output_tokens: row.get::<_, i64>(11)? as u64,
+        total_tokens: row.get::<_, i64>(12)? as u64,
+        estimated_cost_usd: row.get(13)?,
+    })
 }
 
 fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestLogEntry> {

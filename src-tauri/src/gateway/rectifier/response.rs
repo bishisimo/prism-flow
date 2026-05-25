@@ -1,6 +1,3 @@
-use axum::body::Body;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::Response;
 use serde_json::{json, Value};
 
 use crate::error::{AppError, AppResult};
@@ -140,19 +137,6 @@ pub fn anthropic_to_openai_response(body: &[u8], model: &str) -> AppResult<Vec<u
     });
 
     Ok(serde_json::to_vec(&openai)?)
-}
-
-pub fn json_response(status: StatusCode, body: Vec<u8>) -> Result<Response, AppError> {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    Ok(Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body))
-        .map_err(|e| AppError::Gateway(e.to_string()))?)
 }
 
 fn map_openai_finish_to_anthropic(reason: &str) -> &'static str {

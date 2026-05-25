@@ -203,25 +203,6 @@ pub async fn responses_proxy(
     }
 }
 
-/// OpenAI 官方 Responses 直通（Provider 为 OpenAI 且支持原生 responses 时可用）
-pub async fn forward_openai_responses(
-    base_url: &str,
-    api_key: &str,
-    body: Vec<u8>,
-    stream: bool,
-) -> Result<Response, AppError> {
-    let url = format!("{}/responses", normalize_base(base_url));
-    let upstream = http_client()
-        .post(url)
-        .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(body)
-        .send()
-        .await?;
-
-    build_passthrough_response(upstream, stream).await
-}
-
 async fn build_chat_to_responses_stream_response(
     upstream: reqwest::Response,
     model: &str,
