@@ -104,50 +104,35 @@ defineExpose({ refresh });
     </div>
   </div>
 
-  <div class="panel">
+  <div class="panel gateway-panel">
     <div class="panel-title">Gateway 控制</div>
-    <div class="btn-row">
-      <button class="btn btn-primary" :disabled="loading" @click="toggleGateway">
-        {{ gateway?.running ? "停止 Gateway" : "启动 Gateway" }}
-      </button>
-    </div>
-    <p v-if="message" style="margin-top: 12px; color: var(--text-muted); font-size: 0.88rem">
-      {{ message }}
-    </p>
-  </div>
-
-  <div class="panel">
-    <div class="panel-title">Gateway 自检</div>
-    <div class="btn-row">
-      <button class="btn btn-primary" :disabled="checking" @click="runSelfCheck">
-        {{ checking ? "自检中…" : "运行自检" }}
-      </button>
-      <label class="checkbox-row">
+    <div class="gateway-toolbar">
+      <div class="btn-row">
+        <button
+          class="btn"
+          :class="gateway?.running ? 'btn-danger' : 'btn-primary'"
+          :disabled="loading"
+          @click="toggleGateway"
+        >
+          {{ gateway?.running ? "停止 Gateway" : "启动 Gateway" }}
+        </button>
+        <button class="btn btn-primary" :disabled="checking" @click="runSelfCheck">
+          {{ checking ? "自检中…" : "运行自检" }}
+        </button>
+      </div>
+      <label class="checkbox-row gateway-check-option">
         <input v-model="includeUpstream" type="checkbox" />
         包含上游 Provider 连通性测试
       </label>
     </div>
-
-    <table v-if="selfCheck" style="margin-top: 14px">
-      <thead>
-        <tr>
-          <th>检查项</th>
-          <th>结果</th>
-          <th>延迟</th>
-          <th>说明</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="item in selfCheck.checks" :key="item.id">
-          <td>{{ item.name }}</td>
-          <td>
-            <span class="badge" :class="item.ok ? 'ok' : 'err'">{{ item.ok ? "通过" : "失败" }}</span>
-          </td>
-          <td>{{ item.latency_ms }}ms</td>
-          <td>{{ item.message }}</td>
-        </tr>
-      </tbody>
-    </table>
+    <p v-if="message" class="gateway-note">{{ message }}</p>
+    <ul v-if="selfCheck" class="self-check-list">
+      <li v-for="item in selfCheck.checks" :key="item.id" class="self-check-item">
+        <span class="badge" :class="item.ok ? 'ok' : 'err'">{{ item.ok ? "通过" : "失败" }}</span>
+        <span class="self-check-name">{{ item.name }}</span>
+        <span class="self-check-meta">{{ item.latency_ms }}ms · {{ item.message }}</span>
+      </li>
+    </ul>
   </div>
 
   <div class="grid-2">
@@ -221,6 +206,56 @@ defineExpose({ refresh });
 </template>
 
 <style scoped>
+.gateway-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+}
+
+.gateway-check-option {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.gateway-note {
+  margin: 10px 0 0;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.self-check-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.self-check-item {
+  display: grid;
+  grid-template-columns: auto minmax(5rem, max-content) minmax(0, 1fr);
+  gap: 8px 10px;
+  align-items: baseline;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.84rem;
+}
+
+.self-check-name {
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.self-check-meta {
+  color: var(--text-muted);
+  min-width: 0;
+  word-break: break-word;
+}
+
 .panel-hint {
   margin: 0 0 12px;
   color: var(--text-dim);

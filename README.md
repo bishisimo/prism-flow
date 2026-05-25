@@ -72,7 +72,7 @@ X-Code-Flow-Workspace: /Users/you/src/my-project
 
 ## Gateway 自检
 
-**应用内**：概览页 →「运行自检」，可选「包含上游 Provider 连通性测试」。
+**应用内**：控制台 →「运行自检」，可选「包含上游 Provider 连通性测试」。
 
 **终端**：
 
@@ -87,7 +87,7 @@ curl -sS 'http://127.0.0.1:8787/v1/diagnostics?upstream=true' | jq .
 curl -sS http://127.0.0.1:8787/health | jq .
 ```
 
-概览页「复制 curl 命令」可一次性复制全部探针命令（含路由探针，会实际调用 LLM，请谨慎使用）。
+控制台「复制 curl 命令」可一次性复制全部探针命令（含路由探针，会实际调用 LLM，请谨慎使用）。
 
 ## Gateway 端点
 

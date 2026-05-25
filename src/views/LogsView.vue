@@ -1,32 +1,150 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { listen } from "@tauri-apps/api/event";
+import { NSelect } from "naive-ui";
 import { api } from "../api";
 import LogConversationListItem from "../components/logs/LogConversationListItem.vue";
 import LogConversationPanel from "../components/logs/LogConversationPanel.vue";
-import { groupLogsByConversation, type LogConversation } from "../utils/logConversations";
-import type { RequestLogEntry } from "../types";
+import {
+  groupLogsByConversation,
+  latestTurn,
+  type LogConversation,
+} from "../utils/logConversations";
+import type { Provider, RequestLogEntry } from "../types";
+
+type TurnTypeFilter = "all" | "multi" | "single";
 
 const logs = ref<RequestLogEntry[]>([]);
+const providers = ref<Provider[]>([]);
 const selectedConversationId = ref<string | null>(null);
 const selectedTurnId = ref<string | null>(null);
+const turnTypeFilter = ref<TurnTypeFilter>("all");
+const selectedProviderId = ref<string | null>(null);
+const selectedModel = ref<string | null>(null);
 
 const conversations = computed(() => groupLogsByConversation(logs.value));
 
-const multiTurnConversations = computed(() =>
-  conversations.value.filter((conversation) => conversation.isMultiTurn),
+const providerNameById = computed(
+  () => new Map(providers.value.map((provider) => [provider.id, provider.name])),
 );
 
-const singleTurnConversations = computed(() =>
-  conversations.value.filter((conversation) => !conversation.isMultiTurn),
+function providerLabel(id: string | null | undefined): string {
+  if (!id) {
+    return "—";
+  }
+  return providerNameById.value.get(id) ?? id;
+}
+
+const providerOptions = computed(() => {
+  const counts = new Map<string, number>();
+  for (const conversation of conversations.value) {
+    const id = latestTurn(conversation).provider_id;
+    if (!id) {
+      continue;
+    }
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+
+  const seen = new Set<string>();
+  const options: { label: string; value: string }[] = [];
+
+  for (const provider of providers.value) {
+    seen.add(provider.id);
+    const count = counts.get(provider.id) ?? 0;
+    const label = count > 0 ? `${provider.name} (${count})` : provider.name;
+    options.push({ label, value: provider.id });
+  }
+
+  for (const [id, count] of counts) {
+    if (seen.has(id)) {
+      continue;
+    }
+    options.push({ label: `${providerLabel(id)} (${count})`, value: id });
+  }
+
+  options.sort((a, b) => a.label.localeCompare(b.label, "zh-CN"));
+  return options;
+});
+
+const modelOptions = computed(() => {
+  const models = new Set<string>();
+  for (const conversation of conversations.value) {
+    const model = latestTurn(conversation).model?.trim();
+    if (model) {
+      models.add(model);
+    }
+  }
+  return [...models].sort((a, b) => a.localeCompare(b)).map((value) => ({
+    label: value,
+    value,
+  }));
+});
+
+const hasActiveFilters = computed(
+  () =>
+    turnTypeFilter.value !== "all" ||
+    selectedProviderId.value !== null ||
+    selectedModel.value !== null,
 );
+
+const filteredConversations = computed(() => {
+  return conversations.value.filter((conversation) => {
+    const latest = latestTurn(conversation);
+
+    if (turnTypeFilter.value === "multi" && !conversation.isMultiTurn) {
+      return false;
+    }
+    if (turnTypeFilter.value === "single" && conversation.isMultiTurn) {
+      return false;
+    }
+    if (selectedProviderId.value && latest.provider_id !== selectedProviderId.value) {
+      return false;
+    }
+    if (selectedModel.value && latest.model !== selectedModel.value) {
+      return false;
+    }
+    return true;
+  });
+});
 
 const selectedConversation = computed(
-  () => conversations.value.find((item) => item.id === selectedConversationId.value) ?? null,
+  () =>
+    filteredConversations.value.find((item) => item.id === selectedConversationId.value) ??
+    null,
 );
 
+watch(filteredConversations, (list) => {
+  if (
+    selectedConversationId.value &&
+    !list.some((item) => item.id === selectedConversationId.value)
+  ) {
+    selectedConversationId.value = null;
+    selectedTurnId.value = null;
+  }
+});
+
+watch(providerOptions, (options) => {
+  if (
+    selectedProviderId.value &&
+    !options.some((option) => option.value === selectedProviderId.value)
+  ) {
+    selectedProviderId.value = null;
+  }
+});
+
+watch(modelOptions, (options) => {
+  if (selectedModel.value && !options.some((option) => option.value === selectedModel.value)) {
+    selectedModel.value = null;
+  }
+});
+
 async function refresh() {
-  logs.value = await api.getRequestLogs(200);
+  const [logList, providerList] = await Promise.all([
+    api.getRequestLogs(200),
+    api.listProviders(),
+  ]);
+  logs.value = logList;
+  providers.value = providerList;
   syncSelectionAfterRefresh();
 }
 
@@ -57,53 +175,101 @@ defineExpose({ refresh });
 
 <template>
   <div class="logs-page">
-    <div class="panel logs-shell">
-    <div class="panel-title">请求日志</div>
-    <p class="panel-hint">
-      多轮对话在左侧合并为一条会话；选中后在右侧通过时间线浏览各轮并查看详情。
-    </p>
-
-    <div v-if="conversations.length" class="logs-layout">
-      <aside class="logs-conversations">
-        <div class="column-title">
-          对话
-          <span class="column-subtitle">{{ conversations.length }} 组</span>
+    <div v-if="conversations.length" class="panel logs-toolbar">
+      <div class="toolbar-row toolbar-row-type">
+        <span class="toolbar-label">类型</span>
+        <div class="toolbar-controls">
+          <div class="filter-tabs">
+            <button
+              type="button"
+              class="filter-tab"
+              :class="{ active: turnTypeFilter === 'all' }"
+              @click="turnTypeFilter = 'all'"
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              class="filter-tab"
+              :class="{ active: turnTypeFilter === 'multi' }"
+              @click="turnTypeFilter = 'multi'"
+            >
+              多轮
+            </button>
+            <button
+              type="button"
+              class="filter-tab"
+              :class="{ active: turnTypeFilter === 'single' }"
+              @click="turnTypeFilter = 'single'"
+            >
+              单轮
+            </button>
+          </div>
         </div>
+      </div>
 
-        <div class="conversation-list">
-          <section v-if="multiTurnConversations.length" class="conversation-section">
-            <div class="section-label">多轮对话 · {{ multiTurnConversations.length }}</div>
-            <LogConversationListItem
-              v-for="conversation in multiTurnConversations"
-              :key="conversation.id"
-              :conversation="conversation"
-              :active="selectedConversationId === conversation.id"
-              @click="selectConversation(conversation)"
-            />
-          </section>
-
-          <section v-if="singleTurnConversations.length" class="conversation-section">
-            <div class="section-label">单轮请求 · {{ singleTurnConversations.length }}</div>
-            <LogConversationListItem
-              v-for="conversation in singleTurnConversations"
-              :key="conversation.id"
-              :conversation="conversation"
-              :active="selectedConversationId === conversation.id"
-              @click="selectConversation(conversation)"
-            />
-          </section>
+      <div
+        v-if="providerOptions.length || modelOptions.length"
+        class="toolbar-row toolbar-divider toolbar-row-provider"
+      >
+        <span class="toolbar-label">{{ providerOptions.length ? "Provider" : "模型" }}</span>
+        <div class="toolbar-controls">
+          <NSelect
+            v-if="providerOptions.length"
+            v-model:value="selectedProviderId"
+            :options="providerOptions"
+            placeholder="全部 Provider"
+            clearable
+            filterable
+            size="small"
+            class="provider-select"
+          />
+          <NSelect
+            v-if="modelOptions.length"
+            v-model:value="selectedModel"
+            :options="modelOptions"
+            placeholder="全部模型"
+            clearable
+            filterable
+            size="small"
+            class="model-select"
+          />
         </div>
-      </aside>
-
-      <section class="logs-main">
-        <LogConversationPanel
-          v-model:selected-turn-id="selectedTurnId"
-          :conversation="selectedConversation"
-        />
-      </section>
+      </div>
     </div>
 
-    <div v-else class="empty">暂无日志。</div>
+    <div class="panel logs-shell">
+      <div v-if="conversations.length" class="logs-layout">
+        <aside class="logs-conversations">
+          <div class="column-title">
+            对话
+            <span class="column-subtitle">
+              {{ filteredConversations.length }}
+              <template v-if="hasActiveFilters">/ {{ conversations.length }}</template>
+            </span>
+          </div>
+
+          <div v-if="filteredConversations.length" class="conversation-list">
+            <LogConversationListItem
+              v-for="conversation in filteredConversations"
+              :key="conversation.id"
+              :conversation="conversation"
+              :active="selectedConversationId === conversation.id"
+              @click="selectConversation(conversation)"
+            />
+          </div>
+          <div v-else class="filter-empty">无匹配</div>
+        </aside>
+
+        <section class="logs-main">
+          <LogConversationPanel
+            v-model:selected-turn-id="selectedTurnId"
+            :conversation="selectedConversation"
+          />
+        </section>
+      </div>
+
+      <div v-else class="empty">暂无日志</div>
     </div>
   </div>
 </template>
@@ -114,6 +280,17 @@ defineExpose({ refresh });
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  gap: 0;
+}
+
+.logs-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding-top: 12px;
+  padding-bottom: 12px;
 }
 
 .logs-shell {
@@ -122,17 +299,6 @@ defineExpose({ refresh });
   flex: 1;
   min-height: 0;
   overflow: hidden;
-}
-
-.logs-shell > .panel-title,
-.panel-hint {
-  flex-shrink: 0;
-}
-
-.panel-hint {
-  margin: -4px 0 16px;
-  color: var(--text-muted);
-  font-size: 13px;
 }
 
 .logs-layout {
@@ -177,6 +343,96 @@ defineExpose({ refresh });
   color: var(--text-muted);
 }
 
+.toolbar-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  align-items: center;
+}
+
+.toolbar-row-type {
+  flex-direction: row;
+  align-items: center;
+}
+
+.toolbar-row-type .toolbar-controls {
+  flex-wrap: nowrap;
+}
+
+.toolbar-row-type .filter-tabs {
+  flex-wrap: nowrap;
+}
+
+.toolbar-divider {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.logs-toolbar .toolbar-label {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: max-content;
+  padding-top: 0;
+  font-size: 0.78rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--text-dim);
+  white-space: nowrap;
+  line-height: 1.2;
+  writing-mode: horizontal-tb;
+}
+
+.toolbar-controls {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  align-items: center;
+  min-width: 0;
+}
+
+.filter-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.filter-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 0.82rem;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.filter-tab:hover {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+}
+
+.filter-tab.active {
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-elevated));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--text);
+}
+
+.provider-select,
+.model-select {
+  flex: 0 0 200px;
+  width: 200px;
+  max-width: 240px;
+}
+
 .conversation-list {
   flex: 1;
   min-height: 0;
@@ -185,27 +441,71 @@ defineExpose({ refresh });
   padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
-.conversation-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.section-label {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--text-dim);
-  padding: 0 4px;
+.filter-empty {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 .logs-main :deep(.conversation-panel),
 .logs-main :deep(.empty-column) {
   flex: 1;
   min-height: 0;
+}
+
+@media (min-width: 900px) {
+  .logs-toolbar {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 0;
+  }
+
+  .toolbar-row {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+
+  .logs-toolbar .toolbar-label {
+    padding-top: 0;
+  }
+
+  .toolbar-row-type {
+    flex: 0 0 auto;
+  }
+
+  .toolbar-row-provider {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .toolbar-row-provider .toolbar-controls {
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .toolbar-divider {
+    padding-top: 0;
+    padding-left: 16px;
+    border-top: none;
+    border-left: 1px solid var(--border);
+  }
+}
+
+@media (max-width: 899px) {
+  .toolbar-row-type .toolbar-controls,
+  .toolbar-row-type .filter-tabs {
+    flex-wrap: wrap;
+  }
 }
 
 @media (max-width: 960px) {
@@ -223,7 +523,14 @@ defineExpose({ refresh });
   }
 
   .logs-conversations {
-    max-height: 320px;
+    max-height: 420px;
+  }
+
+  .provider-select,
+  .model-select {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: none;
   }
 }
 </style>

@@ -256,29 +256,58 @@ defineExpose({ refresh });
 </script>
 
 <template>
-  <div class="panel usage-filter">
-    <div class="panel-title">时间范围</div>
-    <div class="usage-filter-row">
-      <div class="filter-tabs">
-        <button
-          v-for="item in USAGE_RANGE_PRESETS"
-          :key="item.id"
-          type="button"
-          class="filter-tab"
-          :class="{ active: rangePreset === item.id }"
-          @click="selectPreset(item.id)"
-        >
-          {{ item.label }}
-        </button>
+  <div class="panel usage-toolbar">
+    <div class="toolbar-row">
+      <span class="toolbar-label">时间</span>
+      <div class="toolbar-controls">
+        <div class="filter-tabs">
+          <button
+            v-for="item in USAGE_RANGE_PRESETS"
+            :key="item.id"
+            type="button"
+            class="filter-tab"
+            :class="{ active: rangePreset === item.id }"
+            @click="selectPreset(item.id)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+        <NDatePicker
+          v-if="rangePreset === 'custom'"
+          v-model:value="customRange"
+          type="daterange"
+          clearable
+          size="small"
+          class="custom-range-picker"
+        />
       </div>
-      <NDatePicker
-        v-if="rangePreset === 'custom'"
-        v-model:value="customRange"
-        type="daterange"
-        clearable
-        size="small"
-        class="custom-range-picker"
-      />
+    </div>
+
+    <div v-if="pageReady && providerTabs.length" class="toolbar-row toolbar-divider">
+      <span class="toolbar-label">Provider</span>
+      <div class="toolbar-controls">
+        <div class="filter-tabs">
+          <button
+            type="button"
+            class="filter-tab"
+            :class="{ active: !selectedProviderId }"
+            @click="selectProvider(null)"
+          >
+            全部
+          </button>
+          <button
+            v-for="tab in providerTabs"
+            :key="tab.id"
+            type="button"
+            class="filter-tab"
+            :class="{ active: selectedProviderId === tab.id }"
+            @click="selectProvider(tab.id)"
+          >
+            {{ tab.label }}
+            <span class="tab-count">{{ tab.count }}</span>
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -287,31 +316,6 @@ defineExpose({ refresh });
   <div v-else-if="loading && !pageReady" class="empty">加载中…</div>
 
   <template v-else-if="pageReady">
-    <div v-if="providerTabs.length" class="panel usage-filter provider-filter">
-      <div class="panel-title">Provider</div>
-      <div class="filter-tabs">
-        <button
-          type="button"
-          class="filter-tab"
-          :class="{ active: !selectedProviderId }"
-          @click="selectProvider(null)"
-        >
-          全部
-        </button>
-        <button
-          v-for="tab in providerTabs"
-          :key="tab.id"
-          type="button"
-          class="filter-tab"
-          :class="{ active: selectedProviderId === tab.id }"
-          @click="selectProvider(tab.id)"
-        >
-          {{ tab.label }}
-          <span class="tab-count">{{ tab.count }}</span>
-        </button>
-      </div>
-    </div>
-
     <div v-if="isProviderDetail && detailLoading && !detailsReady" class="empty">
       加载 Provider 详情…
     </div>
@@ -416,25 +420,50 @@ defineExpose({ refresh });
 </template>
 
 <style scoped>
-.usage-filter {
+.usage-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   margin-bottom: 16px;
+  padding-top: 12px;
+  padding-bottom: 12px;
 }
 
-.provider-filter {
-  margin-top: 0;
-}
-
-.usage-filter-row {
+.toolbar-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 10px 12px;
+  align-items: flex-start;
+}
+
+.toolbar-divider {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.toolbar-label {
+  flex: 0 0 56px;
+  padding-top: 6px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+
+.toolbar-controls {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 10px 12px;
   align-items: center;
+  min-width: 0;
 }
 
 .filter-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .filter-tab {
@@ -445,8 +474,8 @@ defineExpose({ refresh });
   background: var(--bg-elevated);
   color: var(--text-muted);
   border-radius: 999px;
-  padding: 6px 14px;
-  font-size: 0.84rem;
+  padding: 5px 12px;
+  font-size: 0.82rem;
   cursor: pointer;
   transition:
     background 0.15s ease,
@@ -476,7 +505,30 @@ defineExpose({ refresh });
 }
 
 .custom-range-picker {
-  min-width: 280px;
+  flex: 1 1 220px;
+  max-width: 320px;
+  min-width: 200px;
+}
+
+@media (min-width: 900px) {
+  .usage-toolbar {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 0;
+  }
+
+  .toolbar-row {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .toolbar-divider {
+    flex: 1.2;
+    padding-top: 0;
+    padding-left: 16px;
+    border-top: none;
+    border-left: 1px solid var(--border);
+  }
 }
 
 .usage-metrics-top {

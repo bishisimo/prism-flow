@@ -263,7 +263,7 @@ onMounted(() => {
 
   <div v-else class="panel">
     <p class="hint-text">
-      选择项目目录并绑定 Provider。请先在概览页安装 Claude Code 集成；在不同目录打开 CC 时，Session Hook 会自动上报目录并匹配路由。
+      选择项目目录并绑定 Provider。请先在控制台安装 Claude Code 集成；在不同目录打开 CC 时，Session Hook 会自动上报目录并匹配路由。
     </p>
 
     <div class="section-label">1. 项目目录</div>

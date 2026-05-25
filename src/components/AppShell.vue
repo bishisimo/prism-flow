@@ -14,7 +14,7 @@ const emit = defineEmits<{
 }>();
 
 const items: { id: ViewId; label: string; icon: string }[] = [
-  { id: "dashboard", label: "概览", icon: "◫" },
+  { id: "dashboard", label: "控制台", icon: "◫" },
   { id: "providers", label: "Providers", icon: "⬡" },
   { id: "projects", label: "项目路由", icon: "⎇" },
   { id: "usage", label: "用量统计", icon: "◔" },

@@ -147,3 +147,8 @@ export function maxTurnNumber(conversation: LogConversation): number {
     conversation.turns.length,
   );
 }
+
+/** 会话中时间上的最后一轮请求，用于列表排序与筛选。 */
+export function latestTurn(conversation: LogConversation): RequestLogEntry {
+  return conversation.turns[conversation.turns.length - 1];
+}
