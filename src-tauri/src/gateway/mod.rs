@@ -1,5 +1,7 @@
+pub mod log_capture;
 mod context;
 mod handlers;
+mod models;
 mod proxy;
 mod rectifier;
 mod response_log;

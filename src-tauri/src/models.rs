@@ -45,6 +45,33 @@ impl ClaudeModelTier {
             Self::Haiku => "haiku",
         }
     }
+
+    /// 从 Claude Code 请求的模型名推断 tier（如 `claude-sonnet-4-…` → Sonnet）。
+    pub fn from_claude_model_name(name: &str) -> Option<Self> {
+        let haystack = name.to_lowercase();
+        if haystack.contains("haiku") {
+            return Some(Self::Haiku);
+        }
+        if haystack.contains("opus") {
+            return Some(Self::Opus);
+        }
+        if haystack.contains("sonnet") {
+            return Some(Self::Sonnet);
+        }
+        if haystack == "default" || haystack == "claude" {
+            return Some(Self::Default);
+        }
+        None
+    }
+
+    pub fn discovery_id(self) -> &'static str {
+        match self {
+            Self::Default => "claude",
+            Self::Opus => "claude-opus",
+            Self::Sonnet => "claude-sonnet",
+            Self::Haiku => "claude-haiku",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +145,54 @@ pub struct RequestLogEntry {
     pub output_tokens: Option<u64>,
     #[serde(default)]
     pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_key: Option<String>,
+    #[serde(default)]
+    pub message_count: u32,
+    #[serde(default)]
+    pub turn_number: u32,
+    #[serde(default)]
+    pub is_multi_turn: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogContentNode {
+    pub role: Option<String>,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<LogContentNode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationAnalysis {
+    pub conversation_key: Option<String>,
+    pub message_count: u32,
+    pub turn_number: u32,
+    pub is_multi_turn: bool,
+    pub has_system: bool,
+    pub has_tool_use: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestLogDetailPayload {
+    pub request_messages: Vec<LogContentNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<LogContentNode>,
+    pub analysis: ConversationAnalysis,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestLogDetailView {
+    pub log: RequestLogEntry,
+    pub request_messages: Vec<LogContentNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<LogContentNode>,
+    pub analysis: ConversationAnalysis,
+    pub related_requests: Vec<RequestLogEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,6 +209,9 @@ pub struct VaultStatus {
     pub uses_master_password: bool,
     /// 凭证库快照是否已加载，可用于读取密钥。
     pub ready: bool,
+    /// 是否已开启「启动时用本机钥匙串自动解锁」。
+    #[serde(default)]
+    pub remember_unlock_in_keychain: bool,
 }
 
 /// 应用启动时一次性返回的轻量快照，避免前端多次 invoke 阻塞首屏。
@@ -158,6 +236,13 @@ pub struct ChangeVaultMasterPasswordPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnlockVaultPayload {
     pub password: String,
+    #[serde(default)]
+    pub remember_in_keychain: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DisableVaultMasterPasswordPayload {
+    pub current_password: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,19 +302,6 @@ pub struct AppConfig {
     pub project_profiles: Vec<ProjectProfile>,
     #[serde(default)]
     pub manual_profile_id: Option<String>,
-    #[serde(default)]
-    pub request_logs: Vec<RequestLogEntry>,
-}
-
-impl AppConfig {
-    pub const MAX_LOGS: usize = 500;
-
-    pub fn push_log(&mut self, entry: RequestLogEntry) {
-        self.request_logs.insert(0, entry);
-        if self.request_logs.len() > Self::MAX_LOGS {
-            self.request_logs.truncate(Self::MAX_LOGS);
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -256,6 +328,8 @@ pub struct ClientBinding {
 pub struct ProjectProfile {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub project_dir: Option<String>,
     pub match_rule: MatchRule,
     pub bindings: HashMap<String, ClientBinding>,
     pub enabled: bool,
@@ -265,15 +339,41 @@ pub struct ProjectProfile {
 pub struct UpsertProjectProfilePayload {
     pub id: Option<String>,
     pub name: String,
+    #[serde(default)]
+    pub project_dir: Option<String>,
     pub match_rule: MatchRule,
     pub bindings: HashMap<String, ClientBinding>,
     pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BindSessionPayload {
+    pub session_id: String,
+    pub project_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ResolveRoutePreviewArgs {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub client: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RouteContext {
     pub client: Option<String>,
+    /// 请求头 `X-Code-Flow-Profile` 的值，对应 `ProjectProfile.id`。
+    pub profile: Option<String>,
     pub workspace: Option<String>,
+    /// Claude Code 会话 ID，用于从 Hook 上报的目录映射解析 workspace。
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

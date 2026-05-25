@@ -1,3 +1,4 @@
+mod cc_integration;
 mod commands;
 mod diagnostics;
 mod provider_test;
@@ -22,6 +23,7 @@ pub fn run() {
         .init();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data_dir = app
@@ -30,26 +32,29 @@ pub fn run() {
                 .expect("failed to resolve app data dir");
             store::SecretStore::init(&data_dir)?;
 
+            if let Err(err) = store::SecretStore::try_keychain_auto_unlock() {
+                tracing::warn!("Vault keychain auto-unlock skipped: {err}");
+            }
+
+            if store::SecretStore::needs_device_warm_up() {
+                if let Err(err) = store::SecretStore::warm_up_device_vault() {
+                    tracing::error!("Vault warm-up failed: {err}");
+                }
+            }
+
             let config_path = app
                 .path()
                 .app_config_dir()
                 .expect("failed to resolve app config dir")
                 .join("config.json");
+            let db_path = data_dir.join("code-flow.db");
 
-            let state = AppState::new(config_path)?;
+            let state = AppState::new(config_path, db_path)?;
             let shared = Arc::new(state);
             shared.set_app_handle(app.handle().clone());
 
             let auto_start = shared.settings().auto_start_gateway;
             app.manage(shared.clone());
-
-            if store::SecretStore::needs_device_warm_up() {
-                std::thread::spawn(|| {
-                    if let Err(err) = store::SecretStore::warm_up_device_vault() {
-                        tracing::error!("Vault warm-up failed: {err}");
-                    }
-                });
-            }
 
             if auto_start {
                 let gateway_state = shared.clone();
@@ -76,11 +81,14 @@ pub fn run() {
             commands::test_provider,
             commands::test_provider_draft,
             commands::get_request_logs,
+            commands::get_request_log_detail,
             commands::get_client_setup,
             commands::get_default_provider_id,
             commands::resolve_route_preview,
             commands::list_project_profiles,
             commands::upsert_project_profile,
+            commands::install_claude_code_integration,
+            commands::get_claude_code_integration_installed,
             commands::delete_project_profile,
             commands::set_manual_profile,
             commands::get_manual_profile_id,
@@ -90,6 +98,7 @@ pub fn run() {
             commands::get_vault_status,
             commands::unlock_vault,
             commands::lock_vault,
+            commands::disable_vault_master_password,
             commands::set_vault_master_password,
             commands::change_vault_master_password,
         ])

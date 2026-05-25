@@ -9,6 +9,9 @@ use crate::error::{AppError, AppResult};
 pub struct VaultMeta {
     pub version: u32,
     pub uses_master_password: bool,
+    /// 主密码已存入本机钥匙串，应用启动时自动解锁。
+    #[serde(default)]
+    pub remember_unlock_in_keychain: bool,
 }
 
 impl Default for VaultMeta {
@@ -16,6 +19,7 @@ impl Default for VaultMeta {
         Self {
             version: 1,
             uses_master_password: false,
+            remember_unlock_in_keychain: false,
         }
     }
 }

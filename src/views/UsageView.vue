@@ -2,6 +2,10 @@
 import { computed, onMounted, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
+import UsageDailyChart from "../components/usage/UsageDailyChart.vue";
+import UsageDonutChart from "../components/usage/UsageDonutChart.vue";
+import UsageStackedBarChart from "../components/usage/UsageStackedBarChart.vue";
+import { formatTokens } from "../components/usage/chartUtils";
 import type { UsageSummary } from "../types";
 
 const summary = ref<UsageSummary | null>(null);
@@ -16,10 +20,6 @@ const coverage = computed(() => {
     (summary.value.totals.requests_with_usage / summary.value.totals.request_count) * 100;
   return `${rate.toFixed(0)}%`;
 });
-
-function formatTokens(value: number) {
-  return value.toLocaleString();
-}
 
 onMounted(async () => {
   await refresh();
@@ -47,109 +47,58 @@ defineExpose({ refresh });
     </div>
   </div>
 
-  <div v-if="summary" class="panel" style="margin-bottom: 16px">
+  <div v-if="summary" class="panel usage-scope">
     <div class="panel-title">统计范围</div>
-    <p style="margin: 0; color: var(--text-muted); font-size: 0.88rem">
+    <p class="usage-scope-text">
       基于最近 {{ summary.totals.request_count }} 条请求日志，其中
       {{ summary.totals.requests_with_usage }} 条包含 usage（覆盖率 {{ coverage }}）。
     </p>
   </div>
 
-  <div v-if="summary" class="grid-2">
+  <div v-if="summary" class="panel">
+    <div class="panel-title">按日趋势</div>
+    <UsageDailyChart :items="summary.daily" />
+  </div>
+
+  <div v-if="summary" class="grid-2 usage-charts">
     <div class="panel">
-      <div class="panel-title">按 Provider</div>
-      <table v-if="summary.by_provider.length">
-        <thead>
-          <tr>
-            <th>Provider</th>
-            <th>请求</th>
-            <th>输入</th>
-            <th>输出</th>
-            <th>合计</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="row in summary.by_provider" :key="row.key">
-            <td>{{ row.label }}</td>
-            <td>{{ row.request_count }}</td>
-            <td>{{ formatTokens(row.input_tokens) }}</td>
-            <td>{{ formatTokens(row.output_tokens) }}</td>
-            <td>{{ formatTokens(row.total_tokens) }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-else class="empty">暂无数据</div>
+      <div class="panel-title">Provider 分布</div>
+      <UsageDonutChart :items="summary.by_provider" />
     </div>
 
     <div class="panel">
-      <div class="panel-title">按模型</div>
-      <table v-if="summary.by_model.length">
-        <thead>
-          <tr>
-            <th>模型</th>
-            <th>请求</th>
-            <th>输入</th>
-            <th>输出</th>
-            <th>合计</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="row in summary.by_model" :key="row.key">
-            <td>{{ row.label }}</td>
-            <td>{{ row.request_count }}</td>
-            <td>{{ formatTokens(row.input_tokens) }}</td>
-            <td>{{ formatTokens(row.output_tokens) }}</td>
-            <td>{{ formatTokens(row.total_tokens) }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-else class="empty">暂无数据</div>
+      <div class="panel-title">Client 分布</div>
+      <UsageDonutChart :items="summary.by_client" metric="request_count" />
     </div>
   </div>
 
-  <div v-if="summary" class="grid-2" style="margin-top: 16px">
+  <div v-if="summary" class="grid-2 usage-charts">
     <div class="panel">
-      <div class="panel-title">按 Client</div>
-      <table v-if="summary.by_client.length">
-        <thead>
-          <tr>
-            <th>Client</th>
-            <th>请求</th>
-            <th>合计 Token</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="row in summary.by_client" :key="row.key">
-            <td>{{ row.label }}</td>
-            <td>{{ row.request_count }}</td>
-            <td>{{ formatTokens(row.total_tokens) }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-else class="empty">暂无数据</div>
+      <div class="panel-title">Provider Token 用量</div>
+      <UsageStackedBarChart :items="summary.by_provider" />
     </div>
 
     <div class="panel">
-      <div class="panel-title">按日汇总</div>
-      <table v-if="summary.daily.length">
-        <thead>
-          <tr>
-            <th>日期</th>
-            <th>请求</th>
-            <th>合计 Token</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="row in summary.daily" :key="row.date">
-            <td>{{ row.date }}</td>
-            <td>{{ row.request_count }}</td>
-            <td>{{ formatTokens(row.total_tokens) }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-else class="empty">暂无数据</div>
+      <div class="panel-title">模型 Token 用量</div>
+      <UsageStackedBarChart :items="summary.by_model" />
     </div>
   </div>
 
   <div v-else class="empty">加载中…</div>
 </template>
+
+<style scoped>
+.usage-scope {
+  margin-bottom: 16px;
+}
+
+.usage-scope-text {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.usage-charts {
+  margin-top: 16px;
+}
+</style>

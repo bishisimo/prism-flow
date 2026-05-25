@@ -10,6 +10,9 @@ use crate::models::VaultStatus;
 use crate::store::stronghold_vault::{self, StrongholdVault, VaultError, VaultKeyMode};
 use crate::store::vault_meta::VaultMeta;
 
+const KEYCHAIN_SERVICE: &str = "com.aiden.code-flow";
+const KEYCHAIN_ACCOUNT: &str = "vault-master-password";
+
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static META: OnceLock<RwLock<VaultMeta>> = OnceLock::new();
 static VAULT: OnceLock<Mutex<VaultSlot>> = OnceLock::new();
@@ -77,10 +80,21 @@ impl SecretStore {
             locked,
             uses_master_password: meta.uses_master_password,
             ready,
+            remember_unlock_in_keychain: meta.remember_unlock_in_keychain,
         }
     }
 
-    pub fn unlock(master_password: &str) -> AppResult<()> {
+    /// 应用启动时，若用户已授权将主密码存入本机钥匙串，则自动解锁。
+    pub fn try_keychain_auto_unlock() -> AppResult<()> {
+        let meta = meta_snapshot();
+        if !meta.uses_master_password || !meta.remember_unlock_in_keychain {
+            return Ok(());
+        }
+        let password = load_keychain_password()?;
+        Self::unlock(&password, false)
+    }
+
+    pub fn unlock(master_password: &str, remember_in_keychain: bool) -> AppResult<()> {
         let data_dir = data_dir()?;
         let meta = meta_snapshot();
         if !meta.uses_master_password {
@@ -94,6 +108,56 @@ impl SecretStore {
 
         let mut slot = vault_slot()?;
         *slot = VaultSlot::Unlocked(vault);
+
+        if remember_in_keychain {
+            store_keychain_password(master_password.trim())?;
+            let mut meta = meta_snapshot();
+            meta.remember_unlock_in_keychain = true;
+            save_meta(&meta)?;
+        } else {
+            clear_keychain_password()?;
+            let mut meta = meta_snapshot();
+            meta.remember_unlock_in_keychain = false;
+            save_meta(&meta)?;
+        }
+        Ok(())
+    }
+
+    /// 关闭主密码，改回设备密钥模式（本机自动解锁，无需每次输入）。
+    pub fn disable_master_password(
+        current_password: &str,
+        provider_ids: &[String],
+    ) -> AppResult<()> {
+        let meta = meta_snapshot();
+        if !meta.uses_master_password {
+            return Err(AppError::Message("当前已是设备密钥模式".into()));
+        }
+
+        Self::unlock(current_password, false)?;
+        let keys = export_provider_keys(provider_ids)?;
+        let data_dir = data_dir()?;
+        let (vault_path, _) = stronghold_vault::default_vault_paths(&data_dir);
+        if vault_path.exists() {
+            std::fs::remove_file(&vault_path).map_err(AppError::from)?;
+        }
+
+        let vault = open_vault(&data_dir, VaultKeyMode::Device)?;
+        let client = vault.client().map_err(map_vault_error)?;
+        for (provider_id, api_key) in keys {
+            let key = Self::record_key(&provider_id);
+            client
+                .store()
+                .insert(key, api_key.as_bytes().to_vec(), None)
+                .map_err(map_client_error)?;
+        }
+        vault.save().map_err(map_vault_error)?;
+        persist_unlocked_vault(vault)?;
+
+        clear_keychain_password()?;
+        let mut meta = meta_snapshot();
+        meta.uses_master_password = false;
+        meta.remember_unlock_in_keychain = false;
+        save_meta(&meta)?;
         Ok(())
     }
 
@@ -128,7 +192,9 @@ impl SecretStore {
         persist_unlocked_vault(vault)?;
 
         meta.uses_master_password = true;
+        meta.remember_unlock_in_keychain = false;
         save_meta(&meta)?;
+        clear_keychain_password()?;
         Ok(())
     }
 
@@ -148,7 +214,7 @@ impl SecretStore {
             return Err(AppError::Message("尚未设置主密码".into()));
         }
 
-        Self::unlock(current)?;
+        Self::unlock(current, false)?;
         let keys = export_provider_keys(provider_ids)?;
         let data_dir = data_dir()?;
         let vault = open_with_master_password(&data_dir, new_password, &keys)?;
@@ -373,6 +439,30 @@ fn map_client_error(err: ClientError) -> AppError {
     AppError::Message(format!("密钥库错误: {err}"))
 }
 
+fn store_keychain_password(password: &str) -> AppResult<()> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+        .map_err(|err| AppError::Message(format!("无法访问本机钥匙串: {err}")))?
+        .set_password(password)
+        .map_err(|err| AppError::Message(format!("无法保存到本机钥匙串: {err}")))
+}
+
+fn load_keychain_password() -> AppResult<String> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+        .map_err(|err| AppError::Message(format!("无法访问本机钥匙串: {err}")))?
+        .get_password()
+        .map_err(|err| AppError::Message(format!("无法从本机钥匙串读取主密码: {err}")))
+}
+
+fn clear_keychain_password() -> AppResult<()> {
+    match keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
+        Ok(entry) => {
+            let _ = entry.delete_credential();
+            Ok(())
+        }
+        Err(err) => Err(AppError::Message(format!("无法访问本机钥匙串: {err}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,7 +498,7 @@ mod tests {
         assert!(SecretStore::status().locked);
         assert!(SecretStore::get_api_key("provider-a").is_err());
 
-        SecretStore::unlock("secret-pass").expect("unlock");
+        SecretStore::unlock("secret-pass", false).expect("unlock");
         assert_eq!(
             SecretStore::get_api_key("provider-a").expect("get after unlock"),
             "sk-test"

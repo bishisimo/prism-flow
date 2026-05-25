@@ -6,22 +6,26 @@ use axum::response::Response;
 use futures::StreamExt;
 
 use crate::error::AppError;
+use crate::gateway::log_capture::{capture_response, ResponseContentCapture};
 use crate::gateway::usage::{extract_usage_from_json, TokenUsage, UsageTracker};
-use crate::models::RequestLogEntry;
+use crate::models::{RequestLogDetailPayload, RequestLogEntry};
 use crate::state::SharedState;
 
 pub async fn wrap_logged_response(
     state: SharedState,
     mut entry: RequestLogEntry,
+    detail: &mut RequestLogDetailPayload,
+    path: &str,
+    stream: bool,
     response: Response,
 ) -> Result<Response, AppError> {
     if !response.status().is_success() {
-        state.append_log(entry);
+        state.append_log(entry, detail.clone());
         return Ok(response);
     }
 
-    if is_event_stream(&response) {
-        return Ok(wrap_streaming_response(state, entry, response));
+    if stream && is_event_stream(&response) {
+        return Ok(wrap_streaming_response(state, entry, detail.clone(), path, response));
     }
 
     let (parts, body) = response.into_parts();
@@ -29,18 +33,23 @@ pub async fn wrap_logged_response(
     if let Some(usage) = extract_usage_from_json(&bytes) {
         apply_usage(&mut entry, usage);
     }
-    state.append_log(entry);
+    detail.response = capture_response(path, &bytes);
+    state.append_log(entry, detail.clone());
     Ok(Response::from_parts(parts, Body::from(bytes)))
 }
 
 fn wrap_streaming_response(
     state: SharedState,
     mut entry: RequestLogEntry,
+    mut detail: RequestLogDetailPayload,
+    path: &str,
     response: Response,
 ) -> Response {
     let (parts, body) = response.into_parts();
     let tracker = Arc::new(Mutex::new(UsageTracker::default()));
+    let content = Arc::new(Mutex::new(ResponseContentCapture::new(path)));
     let tracker_chunk = tracker.clone();
+    let content_chunk = content.clone();
     let state_done = state;
 
     let byte_stream = body.into_data_stream().flat_map(move |chunk_result| {
@@ -48,6 +57,9 @@ fn wrap_streaming_response(
             Ok(chunk) => {
                 if let Ok(mut tr) = tracker_chunk.lock() {
                     tr.feed(&chunk);
+                }
+                if let Ok(mut cap) = content_chunk.lock() {
+                    cap.feed(&chunk);
                 }
                 futures::stream::once(async move { Ok(chunk) }).boxed()
             }
@@ -62,7 +74,11 @@ fn wrap_streaming_response(
                 apply_usage(&mut entry, usage);
             }
         }
-        state_done.append_log(entry);
+        if let Ok(mut cap) = content.lock() {
+            cap.finish();
+            detail.response = cap.node();
+        }
+        state_done.append_log(entry, detail);
         Ok(Bytes::new())
     });
 

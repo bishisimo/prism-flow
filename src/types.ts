@@ -33,6 +33,7 @@ export interface VaultStatus {
   locked: boolean;
   uses_master_password: boolean;
   ready: boolean;
+  remember_unlock_in_keychain?: boolean;
 }
 
 export interface BootstrapSnapshot {
@@ -65,6 +66,7 @@ export interface ClientBinding {
 export interface ProjectProfile {
   id: string;
   name: string;
+  project_dir?: string | null;
   match_rule: MatchRule;
   bindings: Record<string, ClientBinding>;
   enabled: boolean;
@@ -73,9 +75,16 @@ export interface ProjectProfile {
 export interface UpsertProjectProfilePayload {
   id?: string;
   name: string;
+  project_dir?: string | null;
   match_rule: MatchRule;
   bindings: Record<string, ClientBinding>;
   enabled: boolean;
+}
+
+export interface CcIntegrationResult {
+  ok: boolean;
+  settings_path: string;
+  message: string;
 }
 
 export interface ResolvedRoute {
@@ -119,6 +128,35 @@ export interface RequestLogEntry {
   input_tokens: number | null;
   output_tokens: number | null;
   total_tokens: number | null;
+  conversation_key: string | null;
+  message_count: number;
+  turn_number: number;
+  is_multi_turn: boolean;
+}
+
+export interface LogContentNode {
+  role: string | null;
+  kind: string;
+  label?: string | null;
+  text?: string | null;
+  children?: LogContentNode[];
+}
+
+export interface ConversationAnalysis {
+  conversation_key: string | null;
+  message_count: number;
+  turn_number: number;
+  is_multi_turn: boolean;
+  has_system: boolean;
+  has_tool_use: boolean;
+}
+
+export interface RequestLogDetailView {
+  log: RequestLogEntry;
+  request_messages: LogContentNode[];
+  response: LogContentNode | null;
+  analysis: ConversationAnalysis;
+  related_requests: RequestLogEntry[];
 }
 
 export interface UsageTotals {

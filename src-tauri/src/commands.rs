@@ -4,9 +4,10 @@ use crate::diagnostics;
 use crate::error::AppResult;
 use crate::models::{
     AppSettings, BootstrapSnapshot, ChangeVaultMasterPasswordPayload, GatewayStatus,
-    ProjectProfile, Provider, ProviderTestResult, RequestLogEntry, ResolvedRoute, RouteContext,
+    ProjectProfile, Provider, ProviderTestResult, RequestLogDetailView, RequestLogEntry, ResolvedRoute, RouteContext,
     SelfCheckCommand, SelfCheckReport, SetVaultMasterPasswordPayload, UnlockVaultPayload,
-    UpsertProjectProfilePayload, UpsertProviderPayload, UsageSummary, VaultStatus,
+    DisableVaultMasterPasswordPayload,
+    UpsertProjectProfilePayload, ResolveRoutePreviewArgs, UpsertProviderPayload, UsageSummary, VaultStatus,
 };
 use crate::state::SharedState;
 use crate::store::SecretStore;
@@ -168,8 +169,8 @@ pub async fn test_provider(
         Err(err) => return Ok(failed_provider_test(err.to_string())),
     };
     let outcome = diagnostics::probe_provider_upstream(&provider, &api_key, false).await;
-    if let Some(log) = outcome.log {
-        state.append_log(log);
+    if let Some((log, detail)) = outcome.log {
+        state.append_log(log, detail);
     }
     Ok(outcome.result)
 }
@@ -203,8 +204,8 @@ pub async fn test_provider_draft(
     };
 
     let outcome = diagnostics::probe_provider_upstream(&provider, &api_key, true).await;
-    if let Some(log) = outcome.log {
-        state.append_log(log);
+    if let Some((log, detail)) = outcome.log {
+        state.append_log(log, detail);
     }
     Ok(outcome.result)
 }
@@ -243,6 +244,14 @@ pub fn get_request_logs(
 }
 
 #[tauri::command]
+pub fn get_request_log_detail(
+    state: tauri::State<'_, SharedState>,
+    id: String,
+) -> AppResult<RequestLogDetailView> {
+    state.request_log_detail(&id)
+}
+
+#[tauri::command]
 pub fn get_client_setup(state: tauri::State<'_, SharedState>) -> AppResult<serde_json::Value> {
     let status = state.gateway_status();
     Ok(serde_json::json!({
@@ -253,13 +262,14 @@ pub fn get_client_setup(state: tauri::State<'_, SharedState>) -> AppResult<serde
         },
         "anthropic": {
             "ANTHROPIC_BASE_URL": format!("{}/anthropic", status.url),
-            "ANTHROPIC_API_KEY": "code-flow-local"
+            "ANTHROPIC_AUTH_TOKEN": "code-flow-local"
         },
         "codex_hint": "Point OPENAI_BASE_URL to the gateway /v1 endpoint; Codex uses POST /v1/responses",
-        "claude_code_hint": "Point ANTHROPIC_BASE_URL to the gateway /anthropic endpoint",
+        "claude_code_hint": "在 Code Flow 中安装 Claude Code 集成（仅需一次）；切换项目时由 Session Hook 自动上报目录，无需改各项目 settings",
         "routing_headers": {
-            "X-Code-Flow-Workspace": "/absolute/path/to/project",
-            "X-Code-Flow-Client": "codex | claude-code | default"
+            "X-Code-Flow-Profile": "your-profile-id (optional, manual override)",
+            "X-Code-Flow-Client": "codex | claude-code | default",
+            "X-Code-Flow-Workspace": "/absolute/path/to/project (optional fallback)"
         }
     }))
 }
@@ -283,6 +293,20 @@ pub fn upsert_project_profile(
 }
 
 #[tauri::command]
+pub fn install_claude_code_integration(
+    state: tauri::State<'_, SharedState>,
+) -> AppResult<crate::cc_integration::CcIntegrationResult> {
+    state.install_claude_code_integration()
+}
+
+#[tauri::command]
+pub fn get_claude_code_integration_installed(
+    state: tauri::State<'_, SharedState>,
+) -> bool {
+    state.claude_code_integration_installed()
+}
+
+#[tauri::command]
 pub fn delete_project_profile(state: tauri::State<'_, SharedState>, id: String) -> AppResult<()> {
     state.delete_project_profile(&id)
 }
@@ -303,14 +327,33 @@ pub fn get_manual_profile_id(state: tauri::State<'_, SharedState>) -> Option<Str
 #[tauri::command]
 pub fn resolve_route_preview(
     state: tauri::State<'_, SharedState>,
-    workspace: Option<String>,
-    client: Option<String>,
-    model: Option<String>,
+    args: ResolveRoutePreviewArgs,
 ) -> AppResult<ResolvedRoute> {
-    let ctx = RouteContext { client, workspace };
+    let profile = non_empty_option(args.profile);
+    let session_id = non_empty_option(args.session_id);
+    let workspace = non_empty_option(args.workspace);
+    let client = non_empty_option(args.client);
+    let model = non_empty_option(args.model);
+
+    if let (Some(session_id), Some(workspace)) = (&session_id, &workspace) {
+        state.bind_session_dir(session_id, workspace);
+    }
+
+    let ctx = RouteContext {
+        client,
+        profile,
+        workspace,
+        session_id,
+    };
     let requested = model.unwrap_or_else(|| state.default_model());
     let (route, _provider) = state.resolve_route(&ctx, &requested)?;
     Ok(route)
+}
+
+fn non_empty_option(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 #[tauri::command]
@@ -335,7 +378,19 @@ pub fn get_vault_status() -> VaultStatus {
 
 #[tauri::command]
 pub fn unlock_vault(payload: UnlockVaultPayload) -> AppResult<VaultStatus> {
-    SecretStore::unlock(&payload.password)?;
+    SecretStore::unlock(&payload.password, payload.remember_in_keychain)?;
+    Ok(SecretStore::status())
+}
+
+#[tauri::command]
+pub fn disable_vault_master_password(
+    state: tauri::State<'_, SharedState>,
+    payload: DisableVaultMasterPasswordPayload,
+) -> AppResult<VaultStatus> {
+    let provider_ids: Vec<String> = state
+        .config
+        .read(|config| config.providers.iter().map(|p| p.id.clone()).collect());
+    SecretStore::disable_master_password(&payload.current_password, &provider_ids)?;
     Ok(SecretStore::status())
 }
 

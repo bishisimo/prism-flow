@@ -49,16 +49,23 @@ Codex 默认调用 `POST /v1/responses`，Gateway 会自动整流到上游 Chat 
 匹配优先级：
 
 1. 手动覆盖（UI「强制使用」→ `manual_profile_id`）
-2. 精确路径（`exact_path`）
-3. 路径前缀（`path_prefix`）
-4. Git remote 正则（`git_remote`，执行 `git -C {workspace} remote get-url origin`）
-5. 全局默认 Provider
+2. **Profile Header**（`X-Code-Flow-Profile`，值为项目配置的 `id`，推荐）
+3. 精确路径（`exact_path`）
+4. 路径前缀（`path_prefix`）
+5. Git remote 正则（`git_remote`，执行 `git -C {workspace} remote get-url origin`）
+6. 全局默认 Provider
 
 客户端可通过 HTTP Header 传递上下文（大小写不敏感）：
 
 ```http
+X-Code-Flow-Profile: project-a
+X-Code-Flow-Client: claude-code
+```
+
+Claude Code 可在项目 `.claude/settings.json` 中通过 `ANTHROPIC_CUSTOM_HEADERS` 注入上述 Header；在 Code Flow「项目路由」页选择项目目录并保存后，会**自动写入**该文件。路径匹配为可选兜底：
+
+```http
 X-Code-Flow-Workspace: /Users/you/src/my-project
-X-Code-Flow-Client: codex
 ```
 
 `Client` 取值：`codex`、`claude-code`、`default`（Profile 内 `bindings` 的 key）。

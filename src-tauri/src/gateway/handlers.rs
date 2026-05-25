@@ -12,10 +12,12 @@ use uuid::Uuid;
 
 use crate::diagnostics;
 use crate::error::AppError;
-use crate::models::{ProviderProtocol, RequestLogEntry, ResolvedRoute};
+use crate::models::{BindSessionPayload, ProviderProtocol, RequestLogEntry, ResolvedRoute};
 use crate::state::SharedState;
 
 use super::context::route_context_from_headers;
+use super::log_capture;
+use super::models::{anthropic_discovery_model_list, openai_model_list};
 use super::proxy;
 use super::response_log;
 
@@ -24,8 +26,10 @@ pub fn routes() -> Router<SharedState> {
         .route("/health", get(health))
         .route("/v1/diagnostics", get(diagnostics))
         .route("/v1/models", get(list_models))
+        .route("/anthropic/v1/models", get(list_anthropic_models))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/responses", post(responses_create))
+        .route("/v1/routing/sessions", post(bind_routing_session))
         .route("/anthropic/v1/messages", post(anthropic_messages))
 }
 
@@ -52,26 +56,23 @@ struct DiagnosticsQuery {
 }
 
 async fn list_models(State(state): State<SharedState>) -> Result<impl IntoResponse, AppError> {
-    let providers = state.list_providers();
-    let mut data = Vec::new();
+    Ok(axum::Json(openai_model_list(&state.list_providers())))
+}
 
-    for provider in providers.iter().filter(|p| p.enabled) {
-        for model in &provider.models {
-            data.push(serde_json::json!({
-                "id": model.id,
-                "object": "model",
-                "owned_by": provider.name,
-                "provider_id": provider.id,
-                "aliases": model.aliases,
-                "tier": model.tier,
-            }));
-        }
-    }
+async fn list_anthropic_models(
+    State(state): State<SharedState>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(axum::Json(anthropic_discovery_model_list(
+        &state.list_providers(),
+    )))
+}
 
-    Ok(axum::Json(serde_json::json!({
-        "object": "list",
-        "data": data,
-    })))
+async fn bind_routing_session(
+    State(state): State<SharedState>,
+    axum::Json(payload): axum::Json<BindSessionPayload>,
+) -> impl IntoResponse {
+    state.bind_session_dir(&payload.session_id, &payload.project_dir);
+    axum::Json(serde_json::json!({ "ok": true }))
 }
 
 async fn chat_completions(
@@ -120,6 +121,8 @@ async fn chat_completions(
         "POST",
         "/v1/chat/completions",
         Some(mapped_model),
+        stream,
+        &body,
         result,
     )
     .await
@@ -154,6 +157,8 @@ async fn responses_create(
         "POST",
         "/v1/responses",
         Some(mapped_model),
+        stream,
+        &body,
         result,
     )
     .await
@@ -169,7 +174,7 @@ async fn anthropic_messages(
     let (model, stream) = parse_anthropic_body(&body)?;
     let (route, provider) = state.resolve_route(&ctx, &model)?;
     let api_key = state.provider_api_key(&provider.id)?;
-    let mapped_model = state.map_model(&provider, &route.model);
+    let mapped_model = state.map_model(&provider, &model);
 
     let result = match provider.protocol {
         ProviderProtocol::AnthropicCompatible => {
@@ -200,6 +205,8 @@ async fn anthropic_messages(
         "POST",
         "/anthropic/v1/messages",
         Some(mapped_model),
+        stream,
+        &body,
         result,
     )
     .await
@@ -212,15 +219,18 @@ async fn finish_request(
     method: &str,
     path: &str,
     model: Option<String>,
+    stream: bool,
+    request_body: &[u8],
     result: Result<Response, AppError>,
 ) -> Result<Response, AppError> {
     let latency_ms = started.elapsed().as_millis() as u64;
+    let mut detail = log_capture::capture_request(path, request_body, route);
 
     match result {
         Ok(response) => {
             let status = response.status().as_u16();
-            let entry = build_log_entry(route, method, path, model, status, latency_ms, None);
-            response_log::wrap_logged_response(state, entry, response).await
+            let entry = build_log_entry(route, method, path, model, status, latency_ms, None, &detail);
+            response_log::wrap_logged_response(state, entry, &mut detail, path, stream, response).await
         }
         Err(err) => {
             let entry = build_log_entry(
@@ -231,8 +241,9 @@ async fn finish_request(
                 500,
                 latency_ms,
                 Some(err.to_string()),
+                &detail,
             );
-            state.append_log(entry);
+            state.append_log(entry, detail);
             Err(err)
         }
     }
@@ -246,6 +257,7 @@ fn build_log_entry(
     status: u16,
     latency_ms: u64,
     error: Option<String>,
+    detail: &crate::models::RequestLogDetailPayload,
 ) -> RequestLogEntry {
     RequestLogEntry {
         id: Uuid::new_v4().to_string(),
@@ -263,6 +275,10 @@ fn build_log_entry(
         input_tokens: None,
         output_tokens: None,
         total_tokens: None,
+        conversation_key: detail.analysis.conversation_key.clone(),
+        message_count: detail.analysis.message_count,
+        turn_number: detail.analysis.turn_number,
+        is_multi_turn: detail.analysis.is_multi_turn,
     }
 }
 

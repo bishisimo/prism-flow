@@ -8,11 +8,13 @@ import type {
   Provider,
   ProviderTestResult,
   RequestLogEntry,
+  RequestLogDetailView,
   ResolvedRoute,
   SelfCheckCommand,
   SelfCheckReport,
   UsageSummary,
   UpsertProjectProfilePayload,
+  CcIntegrationResult,
   UpsertProviderPayload,
   VaultStatus,
 } from "./types";
@@ -37,21 +39,38 @@ export const api = {
     backendInvoke<ProviderTestResult>("test_provider_draft", { payload }),
   getRequestLogs: (limit?: number) =>
     backendInvoke<RequestLogEntry[]>("get_request_logs", { limit }),
+  getRequestLogDetail: (id: string) =>
+    backendInvoke<RequestLogDetailView>("get_request_log_detail", { id }),
   getClientSetup: () => backendInvoke<ClientSetup>("get_client_setup"),
   getDefaultProviderId: () => backendInvoke<string | null>("get_default_provider_id"),
   listProjectProfiles: () => backendInvoke<ProjectProfile[]>("list_project_profiles"),
   upsertProjectProfile: (payload: UpsertProjectProfilePayload) =>
     backendInvoke<ProjectProfile>("upsert_project_profile", { payload }),
+  installClaudeCodeIntegration: () =>
+    backendInvoke<CcIntegrationResult>("install_claude_code_integration"),
+  getClaudeCodeIntegrationInstalled: () =>
+    backendInvoke<boolean>("get_claude_code_integration_installed"),
   deleteProjectProfile: (id: string) =>
     backendInvoke<void>("delete_project_profile", { id }),
   setManualProfile: (id: string | null) =>
     backendInvoke<void>("set_manual_profile", { id }),
   getManualProfileId: () => backendInvoke<string | null>("get_manual_profile_id"),
   resolveRoutePreview: (args: {
+    profile?: string;
     workspace?: string;
+    sessionId?: string;
     client?: string;
     model?: string;
-  }) => backendInvoke<ResolvedRoute>("resolve_route_preview", args),
+  }) =>
+    backendInvoke<ResolvedRoute>("resolve_route_preview", {
+      args: {
+        profile: args.profile ?? null,
+        session_id: args.sessionId ?? null,
+        workspace: args.workspace ?? null,
+        client: args.client ?? null,
+        model: args.model ?? null,
+      },
+    }),
   runGatewaySelfCheck: (includeUpstream?: boolean) =>
     backendInvoke<SelfCheckReport>("run_gateway_self_check", {
       includeUpstream: includeUpstream ?? false,
@@ -60,9 +79,15 @@ export const api = {
     backendInvoke<SelfCheckCommand[]>("get_gateway_self_check_commands"),
   getUsageSummary: () => backendInvoke<UsageSummary>("get_usage_summary"),
   getVaultStatus: () => backendInvoke<VaultStatus>("get_vault_status"),
-  unlockVault: (password: string) =>
-    backendInvoke<VaultStatus>("unlock_vault", { payload: { password } }),
+  unlockVault: (password: string, rememberInKeychain = false) =>
+    backendInvoke<VaultStatus>("unlock_vault", {
+      payload: { password, remember_in_keychain: rememberInKeychain },
+    }),
   lockVault: () => backendInvoke<VaultStatus>("lock_vault"),
+  disableVaultMasterPassword: (currentPassword: string) =>
+    backendInvoke<VaultStatus>("disable_vault_master_password", {
+      payload: { current_password: currentPassword },
+    }),
   setVaultMasterPassword: (newPassword: string) =>
     backendInvoke<VaultStatus>("set_vault_master_password", {
       payload: { new_password: newPassword },

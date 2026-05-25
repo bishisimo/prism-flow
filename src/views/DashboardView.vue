@@ -71,19 +71,12 @@ async function toggleGateway() {
 
 async function copyEnv() {
   if (!clientSetup.value) return;
-  const headers = clientSetup.value.routing_headers ?? {};
-  const workspace = headers["X-Code-Flow-Workspace"] ?? "/path/to/your/project";
-  const text = `# Claude Code
-export ANTHROPIC_BASE_URL="${clientSetup.value.anthropic.ANTHROPIC_BASE_URL}"
-export ANTHROPIC_API_KEY="${clientSetup.value.anthropic.ANTHROPIC_API_KEY}"
+  const text = `# Claude Code（推荐：在项目路由页点击「安装 Claude Code 集成」，仅需一次）
+# 切换项目时由 Session Hook 自动上报目录，无需改各项目 settings
 
 # Codex / OpenAI 客户端
 export OPENAI_BASE_URL="${clientSetup.value.openai.OPENAI_BASE_URL}"
-export OPENAI_API_KEY="${clientSetup.value.openai.OPENAI_API_KEY}"
-
-# 项目路由（HTTP Header，按需替换路径）
-# X-Code-Flow-Workspace: ${workspace}
-# X-Code-Flow-Client: codex | claude-code | default`;
+export OPENAI_API_KEY="${clientSetup.value.openai.OPENAI_API_KEY}"`;
   await navigator.clipboard.writeText(text);
   message.value = "环境变量已复制到剪贴板";
 }
@@ -179,11 +172,12 @@ defineExpose({ refresh });
 
   <div class="grid-2">
     <div class="panel">
-      <div class="panel-title">Claude Code 接入</div>
+      <div class="panel-title">Claude Code 路由</div>
+      <p style="margin: 0 0 10px; color: var(--text-dim); font-size: 0.82rem">
+        在「项目路由」页安装集成（写入 <code>~/.claude/settings.json</code>，仅需一次）。
+        切换项目 = 在不同目录打开 CC，Session 自动上报目录匹配 Provider。
+      </p>
       <div class="code-block">{{ clientSetup?.claude_code_hint }}</div>
-      <div class="code-block" style="margin-top: 10px">
-        ANTHROPIC_BASE_URL={{ clientSetup?.anthropic.ANTHROPIC_BASE_URL }}
-      </div>
     </div>
     <div class="panel">
       <div class="panel-title">Codex / OpenAI 接入</div>
@@ -192,17 +186,6 @@ defineExpose({ refresh });
         OPENAI_BASE_URL={{ clientSetup?.openai.OPENAI_BASE_URL }}
       </div>
     </div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-title">项目路由 Header</div>
-    <div class="code-block">
-      X-Code-Flow-Workspace: {{ clientSetup?.routing_headers?.["X-Code-Flow-Workspace"] ?? "/path/to/project" }}
-      X-Code-Flow-Client: {{ clientSetup?.routing_headers?.["X-Code-Flow-Client"] ?? "codex | claude-code | default" }}
-    </div>
-    <p style="margin-top: 10px; color: var(--text-dim); font-size: 0.82rem">
-      在「项目路由」页配置匹配规则后，客户端发送上述 Header 即可按 workspace 分流。
-    </p>
   </div>
 
   <div class="panel">

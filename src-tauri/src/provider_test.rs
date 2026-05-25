@@ -5,8 +5,11 @@ use reqwest::Client;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::gateway::{apply_usage, extract_usage_from_json};
-use crate::models::{ClaudeModelTier, Provider, ProviderProtocol, ProviderTestResult, RequestLogEntry};
+use crate::gateway::{apply_usage, extract_usage_from_json, log_capture};
+use crate::models::{
+    ClaudeModelTier, Provider, ProviderProtocol, ProviderTestResult, RequestLogDetailPayload,
+    RequestLogEntry, ResolvedRoute,
+};
 
 const PROBE_PROMPT: &str = "ping";
 const CLIENT_PROVIDER_TEST: &str = "provider-test";
@@ -14,7 +17,7 @@ const CLIENT_PROVIDER_TEST_DRAFT: &str = "provider-test-draft";
 
 pub struct ProviderProbeOutcome {
     pub result: ProviderTestResult,
-    pub log: Option<RequestLogEntry>,
+    pub log: Option<(RequestLogEntry, RequestLogDetailPayload)>,
 }
 
 pub async fn test_provider_upstream(
@@ -234,11 +237,12 @@ async fn send_chat_probe(
                     models: Vec::new(),
                     probe: Some(probe.to_string()),
                 },
-                log: Some(build_probe_log(
+                log: Some(build_probe_record(
                     provider,
                     client_label,
                     &url,
                     model,
+                    &body,
                     0,
                     latency_ms,
                     "",
@@ -251,11 +255,12 @@ async fn send_chat_probe(
     let status = response.status().as_u16();
     let response_body = response.text().await.unwrap_or_default();
     let latency_ms = started.elapsed().as_millis() as u64;
-    let log = Some(build_probe_log(
+    let log = Some(build_probe_record(
         provider,
         client_label,
         &url,
         model,
+        &body,
         status,
         latency_ms,
         &response_body,
@@ -288,21 +293,37 @@ async fn send_chat_probe(
     }
 }
 
-fn build_probe_log(
+fn build_probe_record(
     provider: &Provider,
     client: &str,
     url: &str,
     model: &str,
+    request_body: &Value,
     status: u16,
     latency_ms: u64,
     response_body: &str,
     transport_error: Option<String>,
-) -> RequestLogEntry {
+) -> (RequestLogEntry, RequestLogDetailPayload) {
+    let path = url_path(url);
+    let route = ResolvedRoute {
+        provider_id: provider.id.clone(),
+        model: model.to_string(),
+        profile_id: None,
+        profile_name: None,
+        workspace: None,
+        client: Some(client.to_string()),
+    };
+    let body_bytes = serde_json::to_vec(request_body).unwrap_or_default();
+    let mut detail = log_capture::capture_request(&path, &body_bytes, &route);
+    if !response_body.is_empty() {
+        detail.response = log_capture::capture_response(&path, response_body.as_bytes());
+    }
+
     let mut entry = RequestLogEntry {
         id: Uuid::new_v4().to_string(),
         timestamp: Utc::now().to_rfc3339(),
         method: "POST".into(),
-        path: url_path(url),
+        path,
         client: Some(client.to_string()),
         workspace: None,
         profile_id: None,
@@ -320,6 +341,10 @@ fn build_probe_log(
         input_tokens: None,
         output_tokens: None,
         total_tokens: None,
+        conversation_key: detail.analysis.conversation_key.clone(),
+        message_count: detail.analysis.message_count,
+        turn_number: detail.analysis.turn_number,
+        is_multi_turn: detail.analysis.is_multi_turn,
     };
 
     if (200..300).contains(&status) {
@@ -328,7 +353,7 @@ fn build_probe_log(
         }
     }
 
-    entry
+    (entry, detail)
 }
 
 fn url_path(url: &str) -> String {
@@ -569,11 +594,16 @@ mod tests {
             has_api_key: true,
         };
 
-        let entry = build_probe_log(
+        let body = serde_json::json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "ping"}]
+        });
+        let (entry, detail) = build_probe_record(
             &provider,
             CLIENT_PROVIDER_TEST,
             "https://api.example.com/v1/chat/completions",
             "gpt-4o",
+            &body,
             200,
             42,
             r#"{"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#,
@@ -584,5 +614,6 @@ mod tests {
         assert_eq!(entry.client.as_deref(), Some(CLIENT_PROVIDER_TEST));
         assert_eq!(entry.provider_id.as_deref(), Some("p1"));
         assert_eq!(entry.total_tokens, Some(4));
+        assert_eq!(detail.request_messages.len(), 1);
     }
 }

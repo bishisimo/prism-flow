@@ -18,6 +18,9 @@ pub enum AppError {
 
     #[error("Gateway error: {0}")]
     Gateway(String),
+
+    #[error("Database error: {0}")]
+    Database(#[from] rusqlite::Error),
 }
 
 impl serde::Serialize for AppError {

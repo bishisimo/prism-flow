@@ -17,21 +17,36 @@ pub fn resolve_route(
         }
     }
 
+    if let Some(profile_id) = ctx.profile.as_deref() {
+        let profile = profiles
+            .iter()
+            .find(|p| p.id == profile_id && p.enabled)
+            .ok_or_else(|| {
+                AppError::Message(format!(
+                    "Project profile not found or disabled: {profile_id}"
+                ))
+            })?;
+        return binding_from_profile(profile, ctx, requested_model);
+    }
+
     let mut matched: Option<&ProjectProfile> = None;
     let mut matched_weight = 0u8;
 
     if let Some(workspace) = ctx.workspace.as_deref() {
         for profile in profiles.iter().filter(|p| p.enabled) {
+            let Some(pattern) = effective_match_pattern(profile) else {
+                continue;
+            };
             let weight = match profile.match_rule.rule_type {
-                MatchRuleType::ExactPath if profile.match_rule.pattern == workspace => 100,
+                MatchRuleType::ExactPath if pattern == workspace => 100,
                 MatchRuleType::ExactPath => continue,
-                MatchRuleType::PathPrefix if workspace.starts_with(&profile.match_rule.pattern) => {
-                    50 + profile.match_rule.pattern.len().min(200) as u8
+                MatchRuleType::PathPrefix if workspace.starts_with(pattern) => {
+                    50 + pattern.len().min(200) as u8
                 }
                 MatchRuleType::PathPrefix => continue,
                 MatchRuleType::GitRemote => {
                     if let Ok(remote) = git_remote_url(workspace) {
-                        if regex_match(&profile.match_rule.pattern, &remote) {
+                        if regex_match(pattern, &remote) {
                             40
                         } else {
                             continue;
@@ -69,6 +84,20 @@ pub fn resolve_route(
         workspace: ctx.workspace.clone(),
         client: ctx.client.clone(),
     })
+}
+
+fn effective_match_pattern(profile: &ProjectProfile) -> Option<&str> {
+    if !profile.match_rule.pattern.trim().is_empty() {
+        Some(profile.match_rule.pattern.as_str())
+    } else if profile
+        .project_dir
+        .as_ref()
+        .is_some_and(|dir| !dir.trim().is_empty())
+    {
+        profile.project_dir.as_deref()
+    } else {
+        None
+    }
 }
 
 fn binding_from_profile(
@@ -153,6 +182,7 @@ mod tests {
         ProjectProfile {
             id: id.into(),
             name: id.into(),
+            project_dir: Some(pattern.into()),
             match_rule: MatchRule {
                 rule_type,
                 pattern: pattern.into(),
@@ -170,7 +200,9 @@ mod tests {
         ];
         let ctx = RouteContext {
             client: Some("codex".into()),
+            profile: None,
             workspace: Some("/Users/dev/app".into()),
+            session_id: None,
         };
 
         let route = resolve_route(
@@ -195,7 +227,9 @@ mod tests {
         ];
         let ctx = RouteContext {
             client: Some("codex".into()),
+            profile: None,
             workspace: Some("/Users/dev/app/src".into()),
+            session_id: None,
         };
 
         let route = resolve_route(
@@ -212,6 +246,85 @@ mod tests {
     }
 
     #[test]
+    fn profile_header_selects_profile() {
+        let profiles = vec![
+            sample_profile("project-a", "/unused", MatchRuleType::PathPrefix),
+            sample_profile("project-b", "/other", MatchRuleType::PathPrefix),
+        ];
+        let ctx = RouteContext {
+            client: Some("claude-code".into()),
+            profile: Some("project-b".into()),
+            workspace: Some("/any/path".into()),
+            session_id: None,
+        };
+
+        let route = resolve_route(
+            &profiles,
+            &None,
+            &Some("default-prov".into()),
+            "gpt-4o",
+            &ctx,
+            "unknown",
+        )
+        .unwrap();
+
+        assert_eq!(route.profile_id.as_deref(), Some("project-b"));
+    }
+
+    #[test]
+    fn profile_header_overrides_path_match() {
+        let profiles = vec![sample_profile(
+            "project-a",
+            "/Users/dev/app",
+            MatchRuleType::PathPrefix,
+        )];
+        let ctx = RouteContext {
+            client: Some("codex".into()),
+            profile: Some("missing".into()),
+            workspace: Some("/Users/dev/app".into()),
+            session_id: None,
+        };
+
+        let err = resolve_route(
+            &profiles,
+            &None,
+            &Some("default-prov".into()),
+            "gpt-4o",
+            &ctx,
+            "unknown",
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("Project profile not found"));
+    }
+
+    #[test]
+    fn empty_match_pattern_skips_path_fallback() {
+        let mut profile = sample_profile("header-only", "", MatchRuleType::PathPrefix);
+        profile.match_rule.pattern = String::new();
+        let profiles = vec![profile];
+        let ctx = RouteContext {
+            client: Some("codex".into()),
+            profile: None,
+            workspace: Some("/Users/dev/app".into()),
+            session_id: None,
+        };
+
+        let route = resolve_route(
+            &profiles,
+            &None,
+            &Some("default-prov".into()),
+            "gpt-4o",
+            &ctx,
+            "unknown",
+        )
+        .unwrap();
+
+        assert!(route.profile_id.is_none());
+        assert_eq!(route.provider_id, "default-prov");
+    }
+
+    #[test]
     fn falls_back_to_default_provider() {
         let route = resolve_route(
             &[],
@@ -220,7 +333,9 @@ mod tests {
             "gpt-4o",
             &RouteContext {
                 client: None,
+                profile: None,
                 workspace: None,
+                session_id: None,
             },
             "unknown",
         )

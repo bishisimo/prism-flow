@@ -154,6 +154,10 @@ mod tests {
             input_tokens: Some(total / 2),
             output_tokens: Some(total / 2),
             total_tokens: Some(total),
+            conversation_key: None,
+            message_count: 1,
+            turn_number: 1,
+            is_multi_turn: false,
         }
     }
 

@@ -1,5 +1,7 @@
 use std::sync::{Arc, Mutex};
 
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
@@ -18,6 +20,8 @@ use crate::models::ProviderProtocol;
 
 fn http_client() -> Client {
     Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(300))
         .build()
         .expect("failed to build HTTP client")
 }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
@@ -11,7 +12,7 @@ use crate::models::{
     RequestLogEntry, ResolvedRoute, RouteContext, UpsertProjectProfilePayload,
 };
 use crate::router;
-use crate::store::{ConfigStore, SecretStore};
+use crate::store::{ConfigStore, LogStore, SecretStore};
 
 fn sync_provider_key_hints(config: &mut crate::models::AppConfig) {
     if !SecretStore::is_vault_ready() {
@@ -25,16 +26,21 @@ use crate::usage;
 
 pub struct AppState {
     pub config: ConfigStore,
+    pub logs: LogStore,
     pub gateway: GatewayHandle,
     pub app_handle: RwLock<Option<AppHandle>>,
+    /// Claude Code session_id → 当前项目目录（由 CC Hook 上报，非持久化）
+    pub session_dirs: RwLock<HashMap<String, String>>,
 }
 
 impl AppState {
-    pub fn new(config_path: std::path::PathBuf) -> AppResult<Self> {
+    pub fn new(config_path: std::path::PathBuf, db_path: std::path::PathBuf) -> AppResult<Self> {
         Ok(Self {
             config: ConfigStore::load(config_path)?,
+            logs: LogStore::open(db_path)?,
             gateway: GatewayHandle::new(),
             app_handle: RwLock::new(None),
+            session_dirs: RwLock::new(HashMap::new()),
         })
     }
 
@@ -135,19 +141,41 @@ impl AppState {
         })
     }
 
+    pub fn bind_session_dir(&self, session_id: &str, project_dir: &str) {
+        let session_id = session_id.trim();
+        let project_dir = project_dir.trim();
+        if session_id.is_empty() || project_dir.is_empty() {
+            return;
+        }
+        self.session_dirs
+            .write()
+            .insert(session_id.to_string(), project_dir.to_string());
+    }
+
+    pub fn session_project_dir(&self, session_id: &str) -> Option<String> {
+        self.session_dirs.read().get(session_id).cloned()
+    }
+
     pub fn resolve_route(
         &self,
         ctx: &RouteContext,
         requested_model: &str,
     ) -> AppResult<(ResolvedRoute, Provider)> {
         let default_model = self.default_model();
+        let mut ctx = ctx.clone();
+        if ctx.workspace.is_none() {
+            if let Some(session_id) = ctx.session_id.as_deref() {
+                ctx.workspace = self.session_project_dir(session_id);
+            }
+        }
+
         let route = self.config.read(|c| {
             router::resolve_route(
                 &c.project_profiles,
                 &c.manual_profile_id,
                 &c.default_provider_id,
                 &default_model,
-                ctx,
+                &ctx,
                 requested_model,
             )
         })?;
@@ -159,18 +187,52 @@ impl AppState {
         SecretStore::get_api_key(provider_id)
     }
 
-    pub fn map_model<'a>(&self, provider: &'a Provider, requested: &str) -> String {
+    pub fn map_model(&self, provider: &Provider, requested: &str) -> String {
+        if let Some(id) = Self::match_provider_model(provider, requested) {
+            return id;
+        }
+
+        if let Some(tier) = ClaudeModelTier::from_claude_model_name(requested) {
+            if let Some(id) = Self::provider_model_for_tier(provider, tier) {
+                return id;
+            }
+        }
+
+        if let Some(id) = Self::match_provider_model(provider, "default") {
+            return id;
+        }
+
+        provider
+            .models
+            .iter()
+            .find(|m| !m.id.trim().is_empty())
+            .map(|m| m.id.clone())
+            .unwrap_or_else(|| requested.to_string())
+    }
+
+    fn match_provider_model(provider: &Provider, requested: &str) -> Option<String> {
         for model in &provider.models {
-            if model.id == requested || model.aliases.iter().any(|a| a == requested) {
-                return model.id.clone();
+            if model.id.trim().is_empty() {
+                continue;
+            }
+            if model.id == requested || model.aliases.iter().any(|alias| alias == requested) {
+                return Some(model.id.clone());
             }
             if let Some(tier) = &model.tier {
                 if requested == tier.as_str() {
-                    return model.id.clone();
+                    return Some(model.id.clone());
                 }
             }
         }
-        requested.to_string()
+        None
+    }
+
+    fn provider_model_for_tier(provider: &Provider, tier: ClaudeModelTier) -> Option<String> {
+        provider
+            .models
+            .iter()
+            .find(|m| m.tier.as_ref() == Some(&tier) && !m.id.trim().is_empty())
+            .map(|m| m.id.clone())
     }
 
     pub fn upsert_project_profile(
@@ -178,12 +240,26 @@ impl AppState {
         payload: UpsertProjectProfilePayload,
     ) -> AppResult<ProjectProfile> {
         let profile_id = payload.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+        let project_dir = payload
+            .project_dir
+            .as_ref()
+            .map(|dir| dir.trim().to_string())
+            .filter(|dir| !dir.is_empty());
+
+        let mut match_rule = payload.match_rule;
+        if match_rule.pattern.trim().is_empty() {
+            if let Some(ref dir) = project_dir {
+                match_rule.rule_type = crate::models::MatchRuleType::PathPrefix;
+                match_rule.pattern = dir.clone();
+            }
+        }
 
         self.config.write(|config| {
             let profile = ProjectProfile {
                 id: profile_id.clone(),
                 name: payload.name,
-                match_rule: payload.match_rule,
+                project_dir: project_dir.clone(),
+                match_rule,
                 bindings: payload.bindings,
                 enabled: payload.enabled,
             };
@@ -200,6 +276,14 @@ impl AppState {
 
             Ok(profile)
         })
+    }
+
+    pub fn install_claude_code_integration(&self) -> AppResult<crate::cc_integration::CcIntegrationResult> {
+        crate::cc_integration::install_global_claude_code(&self.gateway_status().url)
+    }
+
+    pub fn claude_code_integration_installed(&self) -> bool {
+        crate::cc_integration::is_global_integration_installed()
     }
 
     pub fn delete_project_profile(&self, id: &str) -> AppResult<()> {
@@ -230,21 +314,48 @@ impl AppState {
         })
     }
 
-    pub fn append_log(&self, entry: RequestLogEntry) {
-        let _ = self.config.write(|c| {
-            c.push_log(entry.clone());
-            Ok(())
-        });
+    pub fn append_log(&self, entry: RequestLogEntry, detail: crate::models::RequestLogDetailPayload) {
+        if let Err(err) = self.logs.append(&entry, &detail) {
+            tracing::error!("Failed to append request log: {err}");
+        }
         self.emit_log(&entry);
     }
 
+    pub fn request_log_detail(&self, id: &str) -> AppResult<crate::models::RequestLogDetailView> {
+        let log = self
+            .logs
+            .get(id)?
+            .ok_or_else(|| AppError::Message(format!("Request log not found: {id}")))?;
+        let detail = self
+            .logs
+            .get_detail(id)?
+            .ok_or_else(|| AppError::Message(format!("Request log detail not found: {id}")))?;
+        let related_requests = if let Some(key) = &log.conversation_key {
+            self.logs.list_by_conversation(key, id, 20)?
+        } else {
+            Vec::new()
+        };
+        Ok(crate::models::RequestLogDetailView {
+            log,
+            request_messages: detail.request_messages,
+            response: detail.response,
+            analysis: detail.analysis,
+            related_requests,
+        })
+    }
+
     pub fn request_logs(&self, limit: usize) -> Vec<RequestLogEntry> {
-        self.config
-            .read(|c| c.request_logs.iter().take(limit).cloned().collect())
+        self.logs.list(limit).unwrap_or_else(|err| {
+            tracing::error!("Failed to read request logs: {err}");
+            Vec::new()
+        })
     }
 
     pub fn usage_summary(&self) -> crate::models::UsageSummary {
-        let logs = self.config.read(|c| c.request_logs.clone());
+        let logs = self.logs.list_all().unwrap_or_else(|err| {
+            tracing::error!("Failed to read request logs for usage summary: {err}");
+            Vec::new()
+        });
         usage::summarize_logs(&logs)
     }
 }
