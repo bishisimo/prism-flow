@@ -1,9 +1,45 @@
 import type {
   ClaudeModelTier,
   ModelAlias,
+  ModelPricing,
   Provider,
   ProviderProtocol,
 } from "./types";
+
+/** 官方参考单价（USD / 1M tokens），加载预设时填入，可按上游实际价格修改。 */
+export const OPENAI_PRICING: Record<string, ModelPricing> = {
+  "gpt-4o": { input_per_million: 2.5, output_per_million: 10.0, cache_read_per_million: 1.25 },
+  "gpt-4o-mini": { input_per_million: 0.15, output_per_million: 0.6, cache_read_per_million: 0.075 },
+  "gpt-4.1": { input_per_million: 2.0, output_per_million: 8.0, cache_read_per_million: 0.5 },
+  "gpt-4.1-mini": { input_per_million: 0.4, output_per_million: 1.6, cache_read_per_million: 0.1 },
+};
+
+export const CLAUDE_TIER_PRICING: Record<ClaudeModelTier, ModelPricing> = {
+  default: {
+    input_per_million: 3.0,
+    output_per_million: 15.0,
+    cache_read_per_million: 0.3,
+    cache_write_per_million: 3.75,
+  },
+  opus: {
+    input_per_million: 15.0,
+    output_per_million: 75.0,
+    cache_read_per_million: 1.5,
+    cache_write_per_million: 18.75,
+  },
+  sonnet: {
+    input_per_million: 3.0,
+    output_per_million: 15.0,
+    cache_read_per_million: 0.3,
+    cache_write_per_million: 3.75,
+  },
+  haiku: {
+    input_per_million: 0.8,
+    output_per_million: 4.0,
+    cache_read_per_million: 0.08,
+    cache_write_per_million: 1.0,
+  },
+};
 
 export const CLAUDE_TIER_ORDER: ClaudeModelTier[] = [
   "default",
@@ -47,10 +83,10 @@ export const CLAUDE_TIER_DEFS: Record<ClaudeModelTier, ClaudeTierDefinition> = {
 };
 
 export const OPENAI_MODEL_PRESETS: ModelAlias[] = [
-  { id: "gpt-4o", aliases: ["gpt-4o"] },
-  { id: "gpt-4o-mini", aliases: ["gpt-4o-mini"] },
-  { id: "gpt-4.1", aliases: ["gpt-4.1"] },
-  { id: "gpt-4.1-mini", aliases: ["gpt-4.1-mini"] },
+  { id: "gpt-4o", aliases: ["gpt-4o"], pricing: { ...OPENAI_PRICING["gpt-4o"] } },
+  { id: "gpt-4o-mini", aliases: ["gpt-4o-mini"], pricing: { ...OPENAI_PRICING["gpt-4o-mini"] } },
+  { id: "gpt-4.1", aliases: ["gpt-4.1"], pricing: { ...OPENAI_PRICING["gpt-4.1"] } },
+  { id: "gpt-4.1-mini", aliases: ["gpt-4.1-mini"], pricing: { ...OPENAI_PRICING["gpt-4.1-mini"] } },
 ];
 
 export const DEFAULT_BASE_URLS: Record<ProviderProtocol, string> = {
@@ -63,7 +99,74 @@ export function cloneModel(model: ModelAlias): ModelAlias {
     id: model.id,
     aliases: [...model.aliases],
     tier: model.tier,
+    pricing: model.pricing ? { ...model.pricing } : undefined,
   };
+}
+
+export function emptyPricing(): ModelPricing {
+  return {
+    input_per_million: 0,
+    output_per_million: 0,
+  };
+}
+
+export function clonePricing(pricing?: ModelPricing): ModelPricing {
+  if (!pricing) {
+    return emptyPricing();
+  }
+  return {
+    input_per_million: pricing.input_per_million,
+    output_per_million: pricing.output_per_million,
+    cache_read_per_million: pricing.cache_read_per_million,
+    cache_write_per_million: pricing.cache_write_per_million,
+  };
+}
+
+export function ensureModelPricing(model: ModelAlias): ModelPricing {
+  if (!model.pricing) {
+    model.pricing = emptyPricing();
+  }
+  return model.pricing;
+}
+
+export function applyOpenAiPricingPreset(model: ModelAlias) {
+  const preset = OPENAI_PRICING[model.id];
+  if (preset) {
+    model.pricing = { ...preset };
+  }
+}
+
+export function applyClaudeTierPricing(model: ModelAlias) {
+  if (!model.tier) {
+    return;
+  }
+  model.pricing = { ...CLAUDE_TIER_PRICING[model.tier] };
+}
+
+export function fillPricingPresets(models: ModelAlias[], protocol: ProviderProtocol) {
+  if (protocol === "anthropic_compatible") {
+    const normalized = normalizeClaudeModels(models);
+    for (const model of normalized) {
+      if (model.tier) {
+        applyClaudeTierPricing(model);
+      }
+    }
+    models.splice(0, models.length, ...normalized);
+    return;
+  }
+  for (const model of models) {
+    applyOpenAiPricingPreset(model);
+  }
+}
+
+export function modelsWithPricing(models: ModelAlias[]): ModelAlias[] {
+  return models.map((model) => {
+    const next = cloneModel(model);
+    if (!next.pricing) {
+      next.pricing = emptyPricing();
+    }
+    return next;
+  });
 }
 
 export function isAnthropicProvider(provider?: Provider): boolean {
@@ -93,6 +196,7 @@ export function emptyClaudeTierModels(): ModelAlias[] {
     tier,
     id: "",
     aliases: [...CLAUDE_TIER_DEFS[tier].aliases],
+    pricing: { ...CLAUDE_TIER_PRICING[tier] },
   }));
 }
 
@@ -110,6 +214,7 @@ export function normalizeClaudeModels(models: ModelAlias[]): ModelAlias[] {
       aliases: model.aliases.length
         ? [...model.aliases]
         : [...CLAUDE_TIER_DEFS[tier].aliases],
+      pricing: model.pricing ? clonePricing(model.pricing) : undefined,
     });
   }
 
@@ -122,6 +227,7 @@ export function normalizeClaudeModels(models: ModelAlias[]): ModelAlias[] {
       tier,
       id: "",
       aliases: [...CLAUDE_TIER_DEFS[tier].aliases],
+      pricing: { ...CLAUDE_TIER_PRICING[tier] },
     };
   });
 }
@@ -133,6 +239,7 @@ export function claudeModelsToPayload(models: ModelAlias[]): ModelAlias[] {
       tier: model.tier,
       id: model.id.trim(),
       aliases: mergeAliases(model.tier!, model.aliases),
+      pricing: model.pricing ? { ...model.pricing } : undefined,
     }));
 }
 

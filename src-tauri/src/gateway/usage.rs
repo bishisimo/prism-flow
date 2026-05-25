@@ -7,6 +7,8 @@ pub struct TokenUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
 }
 
 impl TokenUsage {
@@ -15,6 +17,8 @@ impl TokenUsage {
             input_tokens: other.input_tokens.max(self.input_tokens),
             output_tokens: other.output_tokens.max(self.output_tokens),
             total_tokens: other.total_tokens.max(self.total_tokens),
+            cache_read_tokens: other.cache_read_tokens.max(self.cache_read_tokens),
+            cache_write_tokens: other.cache_write_tokens.max(self.cache_write_tokens),
         }
     }
 }
@@ -63,10 +67,28 @@ fn parse_usage_object(usage: &Value) -> Option<TokenUsage> {
         .and_then(|v| v.as_u64())
         .unwrap_or(input + output);
 
+    let cache_read = usage
+        .get("cache_read_input_tokens")
+        .and_then(|v| v.as_u64())
+        .or_else(|| {
+            usage
+                .get("prompt_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(|v| v.as_u64())
+        })
+        .unwrap_or(0);
+
+    let cache_write = usage
+        .get("cache_creation_input_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+
     Some(TokenUsage {
         input_tokens: input,
         output_tokens: output,
         total_tokens: total,
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
     })
 }
 
@@ -147,6 +169,35 @@ mod tests {
         });
         let usage = extract_usage_from_value(&body).unwrap();
         assert_eq!(usage.total_tokens, 12);
+    }
+
+    #[test]
+    fn parses_openai_cached_tokens() {
+        let body = json!({
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "total_tokens": 120,
+                "prompt_tokens_details": { "cached_tokens": 40 }
+            }
+        });
+        let usage = extract_usage_from_value(&body).unwrap();
+        assert_eq!(usage.cache_read_tokens, 40);
+    }
+
+    #[test]
+    fn parses_anthropic_cache_fields() {
+        let body = json!({
+            "usage": {
+                "input_tokens": 500,
+                "output_tokens": 50,
+                "cache_read_input_tokens": 200,
+                "cache_creation_input_tokens": 100
+            }
+        });
+        let usage = extract_usage_from_value(&body).unwrap();
+        assert_eq!(usage.cache_read_tokens, 200);
+        assert_eq!(usage.cache_write_tokens, 100);
     }
 
     #[test]

@@ -7,7 +7,8 @@ use crate::models::{
     ProjectProfile, Provider, ProviderTestResult, RequestLogDetailView, RequestLogEntry, ResolvedRoute, RouteContext,
     SelfCheckCommand, SelfCheckReport, SetVaultMasterPasswordPayload, UnlockVaultPayload,
     DisableVaultMasterPasswordPayload,
-    UpsertProjectProfilePayload, ResolveRoutePreviewArgs, UpsertProviderPayload, UsageSummary, VaultStatus,
+    UpsertProjectProfilePayload, ResolveRoutePreviewArgs, UpsertProviderPayload, UsageSummary,
+    UsageSummaryQuery, VaultStatus,
 };
 use crate::state::SharedState;
 use crate::store::SecretStore;
@@ -429,8 +430,12 @@ pub fn change_vault_master_password(
 }
 
 #[tauri::command]
-pub fn get_usage_summary(state: tauri::State<'_, SharedState>) -> UsageSummary {
-    let mut summary = state.usage_summary();
+pub fn get_usage_summary(
+    state: tauri::State<'_, SharedState>,
+    query: Option<UsageSummaryQuery>,
+) -> UsageSummary {
+    let query = query.unwrap_or_default();
+    let mut summary = state.usage_summary(query);
     let providers = state.list_providers();
     for item in &mut summary.by_provider {
         if let Some(provider) = providers.iter().find(|p| p.id == item.key) {

@@ -314,7 +314,10 @@ impl AppState {
         })
     }
 
-    pub fn append_log(&self, entry: RequestLogEntry, detail: crate::models::RequestLogDetailPayload) {
+    pub fn append_log(&self, mut entry: RequestLogEntry, detail: crate::models::RequestLogDetailPayload) {
+        let providers = self.config.read(|config| config.providers.clone());
+        crate::pricing::apply_estimated_cost(&mut entry, &providers);
+
         if let Err(err) = self.logs.append(&entry, &detail) {
             tracing::error!("Failed to append request log: {err}");
         }
@@ -351,12 +354,27 @@ impl AppState {
         })
     }
 
-    pub fn usage_summary(&self) -> crate::models::UsageSummary {
-        let logs = self.logs.list_all().unwrap_or_else(|err| {
-            tracing::error!("Failed to read request logs for usage summary: {err}");
-            Vec::new()
-        });
-        usage::summarize_logs(&logs)
+    pub fn usage_summary(
+        &self,
+        query: crate::models::UsageSummaryQuery,
+    ) -> crate::models::UsageSummary {
+        let logs = self
+            .logs
+            .list_filtered(
+                query.start.as_deref(),
+                query.end.as_deref(),
+                query.provider_id.as_deref(),
+            )
+            .unwrap_or_else(|err| {
+                tracing::error!("Failed to read request logs for usage summary: {err}");
+                Vec::new()
+            });
+        let mut summary =
+            usage::summarize_logs(&logs, &self.config.read(|config| config.providers.clone()));
+        summary.range_start = query.start;
+        summary.range_end = query.end;
+        summary.filtered_provider_id = query.provider_id;
+        summary
     }
 }
 

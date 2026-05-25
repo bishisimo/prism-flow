@@ -1,17 +1,222 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { listen } from "@tauri-apps/api/event";
+import { NDatePicker } from "naive-ui";
 import { api } from "../api";
+import UsageCostBarChart from "../components/usage/UsageCostBarChart.vue";
 import UsageDailyChart from "../components/usage/UsageDailyChart.vue";
 import UsageDonutChart from "../components/usage/UsageDonutChart.vue";
 import UsageStackedBarChart from "../components/usage/UsageStackedBarChart.vue";
-import { formatTokens } from "../components/usage/chartUtils";
-import type { UsageSummary } from "../types";
+import { formatCost, formatTokens, type ChartSeriesItem } from "../components/usage/chartUtils";
+import {
+  defaultCustomRange,
+  formatUsageRangeLabel,
+  resolveUsageRange,
+  USAGE_RANGE_PRESETS,
+  type UsageRangePreset,
+} from "../components/usage/usageRange";
+import type { Provider, UsageBreakdown, UsageSummary, UsageSummaryQuery } from "../types";
 
-const summary = ref<UsageSummary | null>(null);
+const overviewSummary = ref<UsageSummary | null>(null);
+const detailSummary = ref<UsageSummary | null>(null);
+const providers = ref<Provider[]>([]);
+const loading = ref(false);
+const detailLoading = ref(false);
+const rangePreset = ref<UsageRangePreset>("current");
+const customRange = ref<[number, number] | null>(null);
+const selectedProviderId = ref<string | null>(null);
+let detailRequestSeq = 0;
+
+const timeQuery = computed<UsageSummaryQuery>(() =>
+  resolveUsageRange(rangePreset.value, customRange.value),
+);
+
+const rangeLabel = computed(() =>
+  formatUsageRangeLabel(rangePreset.value, timeQuery.value),
+);
+
+const customRangeIncomplete = computed(
+  () => rangePreset.value === "custom" && (!timeQuery.value.start || !timeQuery.value.end),
+);
+
+const summary = computed(() =>
+  selectedProviderId.value ? detailSummary.value : overviewSummary.value,
+);
+
+const pageReady = computed(() => Boolean(overviewSummary.value));
+
+const detailsReady = computed(
+  () => !selectedProviderId.value || Boolean(detailSummary.value),
+);
+
+const isProviderDetail = computed(() => selectedProviderId.value !== null);
+
+const providerNameById = computed(
+  () => new Map(providers.value.map((provider) => [provider.id, provider.name])),
+);
+
+function providerLabel(id: string, fallback?: string) {
+  return providerNameById.value.get(id) ?? fallback ?? id;
+}
+
+function withProviderNames(items: UsageBreakdown[]): ChartSeriesItem[] {
+  return items.map((item) => ({
+    ...item,
+    label: providerLabel(item.key, item.label),
+  }));
+}
+
+const providerCostItems = computed(() =>
+  overviewSummary.value ? withProviderNames(overviewSummary.value.by_provider) : [],
+);
+
+const providerTabs = computed(() => {
+  const counts = new Map(
+    (overviewSummary.value?.by_provider ?? []).map((item) => [item.key, item.request_count]),
+  );
+  const seen = new Set<string>();
+  const tabs: { id: string; label: string; count: number }[] = [];
+
+  for (const provider of providers.value) {
+    const count = counts.get(provider.id) ?? 0;
+    if (count > 0) {
+      seen.add(provider.id);
+      tabs.push({ id: provider.id, label: provider.name, count });
+    }
+  }
+
+  for (const item of overviewSummary.value?.by_provider ?? []) {
+    if (seen.has(item.key)) continue;
+    tabs.push({
+      id: item.key,
+      label: providerLabel(item.key, item.label),
+      count: item.request_count,
+    });
+  }
+
+  tabs.sort((a, b) => b.count - a.count);
+  return tabs;
+});
+
+const selectedProviderLabel = computed(() =>
+  selectedProviderId.value
+    ? providerLabel(selectedProviderId.value)
+    : null,
+);
+
+function buildSummaryQuery(providerId: string | null = null): UsageSummaryQuery {
+  const time = timeQuery.value;
+  return {
+    start: time.start ?? null,
+    end: time.end ?? null,
+    provider_id: providerId,
+  };
+}
+
+function hasSummaryFilters(query: UsageSummaryQuery): boolean {
+  return Boolean(query.start || query.end || query.provider_id);
+}
+
+async function requestUsageSummary(providerId: string | null = null) {
+  const query = buildSummaryQuery(providerId);
+  return api.getUsageSummary(hasSummaryFilters(query) ? query : undefined);
+}
+
+async function loadProviderDetail(providerId: string) {
+  const requestSeq = ++detailRequestSeq;
+  detailLoading.value = true;
+  detailSummary.value = null;
+
+  try {
+    const detail = await requestUsageSummary(providerId);
+    if (requestSeq !== detailRequestSeq) {
+      return;
+    }
+    if (detail.filtered_provider_id !== providerId) {
+      console.warn("Usage summary provider filter mismatch", {
+        expected: providerId,
+        actual: detail.filtered_provider_id,
+      });
+    }
+    detailSummary.value = detail;
+  } finally {
+    if (requestSeq === detailRequestSeq) {
+      detailLoading.value = false;
+    }
+  }
+}
 
 async function refresh() {
-  summary.value = await api.getUsageSummary();
+  if (customRangeIncomplete.value) {
+    return;
+  }
+
+  const requestSeq = ++detailRequestSeq;
+  loading.value = true;
+  if (selectedProviderId.value) {
+    detailLoading.value = true;
+    detailSummary.value = null;
+  }
+
+  try {
+    const [overview, providerList] = await Promise.all([
+      requestUsageSummary(),
+      api.listProviders(),
+    ]);
+    overviewSummary.value = overview;
+    providers.value = providerList;
+
+    const providerKeys = new Set(overview.by_provider.map((item) => item.key));
+    const activeProviderId = selectedProviderId.value;
+    if (activeProviderId && !providerKeys.has(activeProviderId)) {
+      selectedProviderId.value = null;
+      detailSummary.value = null;
+      detailLoading.value = false;
+      return;
+    }
+
+    if (!activeProviderId) {
+      detailSummary.value = null;
+      detailLoading.value = false;
+      return;
+    }
+
+    const detail = await requestUsageSummary(activeProviderId);
+    if (requestSeq !== detailRequestSeq) {
+      return;
+    }
+    detailSummary.value = detail;
+  } finally {
+    loading.value = false;
+    if (requestSeq === detailRequestSeq) {
+      detailLoading.value = false;
+    }
+  }
+}
+
+function selectPreset(preset: UsageRangePreset) {
+  rangePreset.value = preset;
+  if (preset === "custom" && !customRange.value) {
+    customRange.value = defaultCustomRange();
+  }
+}
+
+function selectProvider(providerId: string | null) {
+  if (selectedProviderId.value === providerId) {
+    return;
+  }
+  selectedProviderId.value = providerId;
+  if (!providerId) {
+    detailRequestSeq += 1;
+    detailSummary.value = null;
+    detailLoading.value = false;
+    return;
+  }
+  void loadProviderDetail(providerId);
+}
+
+function selectProviderFromChart(providerId: string) {
+  selectProvider(selectedProviderId.value === providerId ? null : providerId);
 }
 
 const coverage = computed(() => {
@@ -19,6 +224,25 @@ const coverage = computed(() => {
   const rate =
     (summary.value.totals.requests_with_usage / summary.value.totals.request_count) * 100;
   return `${rate.toFixed(0)}%`;
+});
+
+const pricingCoverage = computed(() => {
+  const withUsage = summary.value?.totals.requests_with_usage ?? 0;
+  if (!withUsage) return "0%";
+  const rate = ((summary.value?.totals.priced_request_count ?? 0) / withUsage) * 100;
+  return `${rate.toFixed(0)}%`;
+});
+
+const hasPartialUnknown = computed(
+  () => (summary.value?.totals.unpriced_request_count ?? 0) > 0,
+);
+
+const costLabel = computed(() =>
+  hasPartialUnknown.value ? "预估花费（部分未知）" : "预估花费",
+);
+
+watch([rangePreset, customRange], () => {
+  void refresh();
 });
 
 onMounted(async () => {
@@ -32,70 +256,249 @@ defineExpose({ refresh });
 </script>
 
 <template>
-  <div v-if="summary" class="grid-3">
-    <div class="metric">
-      <div class="metric-val">{{ formatTokens(summary.totals.total_tokens) }}</div>
-      <div class="metric-label">总 Token</div>
-    </div>
-    <div class="metric">
-      <div class="metric-val">{{ formatTokens(summary.totals.input_tokens) }}</div>
-      <div class="metric-label">输入 Token</div>
-    </div>
-    <div class="metric">
-      <div class="metric-val">{{ formatTokens(summary.totals.output_tokens) }}</div>
-      <div class="metric-label">输出 Token</div>
+  <div class="panel usage-filter">
+    <div class="panel-title">时间范围</div>
+    <div class="usage-filter-row">
+      <div class="filter-tabs">
+        <button
+          v-for="item in USAGE_RANGE_PRESETS"
+          :key="item.id"
+          type="button"
+          class="filter-tab"
+          :class="{ active: rangePreset === item.id }"
+          @click="selectPreset(item.id)"
+        >
+          {{ item.label }}
+        </button>
+      </div>
+      <NDatePicker
+        v-if="rangePreset === 'custom'"
+        v-model:value="customRange"
+        type="daterange"
+        clearable
+        size="small"
+        class="custom-range-picker"
+      />
     </div>
   </div>
 
-  <div v-if="summary" class="panel usage-scope">
-    <div class="panel-title">统计范围</div>
-    <p class="usage-scope-text">
-      基于最近 {{ summary.totals.request_count }} 条请求日志，其中
-      {{ summary.totals.requests_with_usage }} 条包含 usage（覆盖率 {{ coverage }}）。
-    </p>
-  </div>
+  <div v-if="customRangeIncomplete" class="empty">请选择自定义日期范围。</div>
 
-  <div v-if="summary" class="panel">
-    <div class="panel-title">按日趋势</div>
-    <UsageDailyChart :items="summary.daily" />
-  </div>
+  <div v-else-if="loading && !pageReady" class="empty">加载中…</div>
 
-  <div v-if="summary" class="grid-2 usage-charts">
+  <template v-else-if="pageReady">
+    <div v-if="providerTabs.length" class="panel usage-filter provider-filter">
+      <div class="panel-title">Provider</div>
+      <div class="filter-tabs">
+        <button
+          type="button"
+          class="filter-tab"
+          :class="{ active: !selectedProviderId }"
+          @click="selectProvider(null)"
+        >
+          全部
+        </button>
+        <button
+          v-for="tab in providerTabs"
+          :key="tab.id"
+          type="button"
+          class="filter-tab"
+          :class="{ active: selectedProviderId === tab.id }"
+          @click="selectProvider(tab.id)"
+        >
+          {{ tab.label }}
+          <span class="tab-count">{{ tab.count }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div v-if="isProviderDetail && detailLoading && !detailsReady" class="empty">
+      加载 Provider 详情…
+    </div>
+
+    <template v-else-if="summary">
+    <div class="grid-3 usage-metrics-top">
+      <div class="metric">
+        <div class="metric-val">{{ formatCost(summary.totals.estimated_cost_usd) }}</div>
+        <div class="metric-label">{{ costLabel }}</div>
+      </div>
+      <div class="metric">
+        <div class="metric-val">{{ formatTokens(summary.totals.total_tokens) }}</div>
+        <div class="metric-label">总 Token</div>
+      </div>
+      <div class="metric">
+        <div class="metric-val">{{ formatTokens(summary.totals.output_tokens) }}</div>
+        <div class="metric-label">输出 Token</div>
+      </div>
+    </div>
+
+    <div class="panel usage-scope">
+      <div class="panel-title">{{ isProviderDetail ? "Provider 使用详情" : "统计范围" }}</div>
+      <p class="usage-scope-text">时间范围：{{ rangeLabel }}</p>
+      <p v-if="selectedProviderLabel" class="usage-scope-text">
+        Provider：{{ selectedProviderLabel }}
+      </p>
+      <p class="usage-scope-text">
+        共 {{ summary.totals.request_count }} 条请求日志，其中
+        {{ summary.totals.requests_with_usage }} 条包含 usage（覆盖率 {{ coverage }}）。
+      </p>
+      <p v-if="summary.totals.requests_with_usage" class="usage-scope-text">
+        已定价 {{ summary.totals.priced_request_count }} /
+        {{ summary.totals.requests_with_usage }} 条含 usage 请求（定价覆盖率
+        {{ pricingCoverage }}）。
+        <template v-if="hasPartialUnknown">
+          {{ summary.totals.unpriced_request_count }} 条因未配置单价未计入花费。
+        </template>
+      </p>
+    </div>
+
+    <template v-if="!isProviderDetail">
+      <div class="panel usage-charts">
+        <div class="panel-title">Provider 预估花费</div>
+        <p class="usage-scope-text provider-cost-note">
+          点击条目可查看该 Provider 的使用详情。
+          <template v-if="hasPartialUnknown">
+            仅统计已配置单价的请求；各 Provider 若有未计价请求会在明细中标注。
+          </template>
+        </p>
+        <UsageCostBarChart
+          :items="providerCostItems"
+          selectable
+          :selected-key="selectedProviderId"
+          @select="selectProviderFromChart"
+        />
+      </div>
+
+      <div class="grid-2 usage-charts">
+        <div class="panel">
+          <div class="panel-title">Provider 花费占比</div>
+          <UsageDonutChart
+            :items="providerCostItems"
+            metric="estimated_cost_usd"
+            empty-text="暂无已定价 Provider 花费"
+          />
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">Provider Token 分布</div>
+          <UsageDonutChart :items="providerCostItems" />
+        </div>
+      </div>
+    </template>
+
     <div class="panel">
-      <div class="panel-title">Provider 分布</div>
-      <UsageDonutChart :items="summary.by_provider" />
+      <div class="panel-title">按日趋势</div>
+      <UsageDailyChart :key="`${selectedProviderId ?? 'all'}-daily`" :items="summary.daily" />
     </div>
 
-    <div class="panel">
-      <div class="panel-title">Client 分布</div>
-      <UsageDonutChart :items="summary.by_client" metric="request_count" />
-    </div>
-  </div>
+    <div class="grid-2 usage-charts">
+      <div class="panel">
+        <div class="panel-title">Client 分布</div>
+        <UsageDonutChart
+          :key="`${selectedProviderId ?? 'all'}-client`"
+          :items="summary.by_client"
+          metric="request_count"
+        />
+      </div>
 
-  <div v-if="summary" class="grid-2 usage-charts">
-    <div class="panel">
-      <div class="panel-title">Provider Token 用量</div>
-      <UsageStackedBarChart :items="summary.by_provider" />
+      <div class="panel">
+        <div class="panel-title">模型 Token 用量</div>
+        <UsageStackedBarChart
+          :key="`${selectedProviderId ?? 'all'}-model`"
+          :items="summary.by_model"
+        />
+      </div>
     </div>
+    </template>
+  </template>
 
-    <div class="panel">
-      <div class="panel-title">模型 Token 用量</div>
-      <UsageStackedBarChart :items="summary.by_model" />
-    </div>
-  </div>
-
-  <div v-else class="empty">加载中…</div>
+  <div v-else class="empty">暂无数据</div>
 </template>
 
 <style scoped>
+.usage-filter {
+  margin-bottom: 16px;
+}
+
+.provider-filter {
+  margin-top: 0;
+}
+
+.usage-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.filter-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.filter-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 0.84rem;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.filter-tab:hover {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+}
+
+.filter-tab.active {
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-elevated));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--text);
+}
+
+.tab-count {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+
+.filter-tab.active .tab-count {
+  color: var(--text-muted);
+}
+
+.custom-range-picker {
+  min-width: 280px;
+}
+
+.usage-metrics-top {
+  margin-bottom: 0;
+}
+
 .usage-scope {
   margin-bottom: 16px;
 }
 
 .usage-scope-text {
-  margin: 0;
+  margin: 0 0 6px;
   color: var(--text-muted);
   font-size: 0.88rem;
+}
+
+.usage-scope-text:last-child {
+  margin-bottom: 0;
+}
+
+.provider-cost-note {
+  margin: 0 0 12px;
 }
 
 .usage-charts {

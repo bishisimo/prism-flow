@@ -13,13 +13,13 @@ const emit = defineEmits<{
   navigate: [view: ViewId];
 }>();
 
-const items: { id: ViewId; label: string }[] = [
-  { id: "dashboard", label: "概览" },
-  { id: "providers", label: "Providers" },
-  { id: "projects", label: "项目路由" },
-  { id: "usage", label: "用量统计" },
-  { id: "logs", label: "请求日志" },
-  { id: "settings", label: "设置" },
+const items: { id: ViewId; label: string; icon: string }[] = [
+  { id: "dashboard", label: "概览", icon: "◫" },
+  { id: "providers", label: "Providers", icon: "⬡" },
+  { id: "projects", label: "项目路由", icon: "⎇" },
+  { id: "usage", label: "用量统计", icon: "◔" },
+  { id: "logs", label: "请求日志", icon: "≡" },
+  { id: "settings", label: "设置", icon: "⚙" },
 ];
 
 const title = computed(
@@ -30,7 +30,10 @@ function isNavActive(itemId: ViewId) {
   if (props.current === itemId) {
     return true;
   }
-  return itemId === "providers" && props.current === "provider-edit";
+  if (itemId === "providers" && props.current === "provider-edit") {
+    return true;
+  }
+  return itemId === "projects" && props.current === "project-edit";
 }
 </script>
 
@@ -52,6 +55,7 @@ function isNavActive(itemId: ViewId) {
         :class="{ active: isNavActive(item.id) }"
         @click="emit('navigate', item.id)"
       >
+        <span class="nav-icon" aria-hidden="true">{{ item.icon }}</span>
         {{ item.label }}
       </button>
     </aside>

@@ -90,6 +90,8 @@ pub fn apply_usage(entry: &mut RequestLogEntry, usage: TokenUsage) {
     entry.input_tokens = Some(usage.input_tokens);
     entry.output_tokens = Some(usage.output_tokens);
     entry.total_tokens = Some(usage.total_tokens);
+    entry.cache_read_tokens = Some(usage.cache_read_tokens);
+    entry.cache_write_tokens = Some(usage.cache_write_tokens);
 }
 
 fn is_event_stream(response: &Response) -> bool {

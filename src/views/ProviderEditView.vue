@@ -8,6 +8,9 @@ import {
   CLAUDE_TIER_DEFS,
   DEFAULT_BASE_URLS,
   emptyClaudeTierModels,
+  emptyPricing,
+  fillPricingPresets,
+  modelsWithPricing,
   normalizeClaudeModels,
   presetsForProtocol,
 } from "../providerPresets";
@@ -40,12 +43,9 @@ const pageTitle = computed(() => (isEditing.value ? "编辑 Provider" : "新建 
 
 const isAnthropicForm = computed(() => form.protocol === "anthropic_compatible");
 
-const anthropicSlots = computed({
-  get: () => normalizeClaudeModels(form.models),
-  set: (models) => {
-    form.models = models.map(cloneModel);
-  },
-});
+function syncAnthropicModels() {
+  form.models = modelsWithPricing(normalizeClaudeModels(form.models));
+}
 
 function applyProvider(provider: Provider) {
   form.id = provider.id;
@@ -55,10 +55,13 @@ function applyProvider(provider: Provider) {
   form.api_key = "";
   form.models =
     provider.protocol === "anthropic_compatible"
-      ? normalizeClaudeModels(provider.models)
+      ? modelsWithPricing(normalizeClaudeModels(provider.models))
       : provider.models.length
-        ? provider.models.map(cloneModel)
+        ? modelsWithPricing(provider.models.map(cloneModel))
         : presetsForProtocol(provider.protocol);
+  if (provider.protocol === "anthropic_compatible") {
+    syncAnthropicModels();
+  }
   form.enabled = provider.enabled;
   storedHasKey.value = provider.has_api_key ?? false;
 }
@@ -191,7 +194,7 @@ async function testProviderForm() {
 }
 
 function addModelRow() {
-  form.models.push({ id: "", aliases: [] });
+  form.models.push({ id: "", aliases: [], pricing: emptyPricing() });
 }
 
 function removeModelRow(index: number) {
@@ -206,8 +209,7 @@ function updateAnthropicSlot(
   field: "id" | "aliases",
   value: string | string[],
 ) {
-  const slots = normalizeClaudeModels(form.models);
-  const slot = slots.find((entry) => entry.tier === tier);
+  const slot = form.models.find((entry) => entry.tier === tier);
   if (!slot) {
     return;
   }
@@ -216,7 +218,6 @@ function updateAnthropicSlot(
   } else {
     slot.aliases = value as string[];
   }
-  anthropicSlots.value = slots;
 }
 
 function onProtocolChange() {
@@ -224,12 +225,17 @@ function onProtocolChange() {
     form.base_url = DEFAULT_BASE_URLS[form.protocol];
     form.models = presetsForProtocol(form.protocol);
   } else if (form.protocol === "anthropic_compatible") {
-    form.models = normalizeClaudeModels(form.models);
+    syncAnthropicModels();
   }
 }
 
 function resetAnthropicSlots() {
   form.models = emptyClaudeTierModels();
+  syncAnthropicModels();
+}
+
+function fillFormPricingPresets() {
+  fillPricingPresets(form.models, form.protocol);
 }
 
 watch(
@@ -311,9 +317,12 @@ onMounted(() => {
         </p>
         <div class="btn-row" style="margin-bottom: 12px">
           <button class="btn btn-sm" type="button" @click="resetAnthropicSlots">重置分层</button>
+          <button class="btn btn-sm" type="button" @click="fillFormPricingPresets">
+            填充官方预设单价
+          </button>
         </div>
         <div class="claude-tier-stack">
-          <div v-for="slot in anthropicSlots" :key="slot.tier" class="claude-tier-card">
+          <div v-for="slot in form.models" :key="slot.tier" class="claude-tier-card">
             <div class="claude-tier-head">
               <strong>{{ CLAUDE_TIER_DEFS[slot.tier!].label }}</strong>
               <span>{{ CLAUDE_TIER_DEFS[slot.tier!].description }}</span>
@@ -345,8 +354,49 @@ onMounted(() => {
                 />
               </label>
             </div>
+            <div class="pricing-grid">
+              <label>
+                输入 $/1M
+                <input
+                  v-model.number="slot.pricing!.input_per_million"
+                  type="number"
+                  min="0"
+                  step="0.001"
+                />
+              </label>
+              <label>
+                输出 $/1M
+                <input
+                  v-model.number="slot.pricing!.output_per_million"
+                  type="number"
+                  min="0"
+                  step="0.001"
+                />
+              </label>
+              <label>
+                缓存读 $/1M
+                <input
+                  v-model.number="slot.pricing!.cache_read_per_million"
+                  type="number"
+                  min="0"
+                  step="0.001"
+                />
+              </label>
+              <label>
+                缓存写 $/1M
+                <input
+                  v-model.number="slot.pricing!.cache_write_per_million"
+                  type="number"
+                  min="0"
+                  step="0.001"
+                />
+              </label>
+            </div>
           </div>
         </div>
+        <p class="pricing-hint">
+          未填写单价的模型，用量统计中的花费将显示为「部分未知」。单价单位：USD / 100 万 token。
+        </p>
       </div>
 
       <div v-else class="span-2">
@@ -359,28 +409,71 @@ onMounted(() => {
           >
             加载 OpenAI 预设
           </button>
+          <button class="btn btn-sm" type="button" @click="fillFormPricingPresets">
+            填充官方预设单价
+          </button>
           <button class="btn btn-sm" type="button" @click="addModelRow">添加模型</button>
         </div>
         <div class="model-card-stack">
           <div v-for="(model, index) in form.models" :key="index" class="model-card">
-            <div class="model-field-grid">
-              <label>
-                模型 ID
-                <input v-model="model.id" placeholder="例如 gpt-4o" />
-              </label>
-              <label>
-                别名
-                <input
-                  :value="model.aliases.join(', ')"
-                  placeholder="逗号分隔"
-                  @input="
-                    model.aliases = ($event.target as HTMLInputElement).value
-                      .split(',')
-                      .map((part) => part.trim())
-                      .filter(Boolean)
-                  "
-                />
-              </label>
+            <div class="model-card-main">
+              <div class="model-field-grid">
+                <label>
+                  模型 ID
+                  <input v-model="model.id" placeholder="例如 gpt-4o" />
+                </label>
+                <label>
+                  别名
+                  <input
+                    :value="model.aliases.join(', ')"
+                    placeholder="逗号分隔"
+                    @input="
+                      model.aliases = ($event.target as HTMLInputElement).value
+                        .split(',')
+                        .map((part) => part.trim())
+                        .filter(Boolean)
+                    "
+                  />
+                </label>
+              </div>
+              <div class="pricing-grid">
+                <label>
+                  输入 $/1M
+                  <input
+                    v-model.number="model.pricing!.input_per_million"
+                    type="number"
+                    min="0"
+                    step="0.001"
+                  />
+                </label>
+                <label>
+                  输出 $/1M
+                  <input
+                    v-model.number="model.pricing!.output_per_million"
+                    type="number"
+                    min="0"
+                    step="0.001"
+                  />
+                </label>
+                <label>
+                  缓存读 $/1M
+                  <input
+                    v-model.number="model.pricing!.cache_read_per_million"
+                    type="number"
+                    min="0"
+                    step="0.001"
+                  />
+                </label>
+                <label>
+                  缓存写 $/1M
+                  <input
+                    v-model.number="model.pricing!.cache_write_per_million"
+                    type="number"
+                    min="0"
+                    step="0.001"
+                  />
+                </label>
+              </div>
             </div>
             <button
               class="btn btn-sm btn-ghost model-card-remove"
@@ -392,6 +485,9 @@ onMounted(() => {
             </button>
           </div>
         </div>
+        <p class="pricing-hint">
+          未填写单价的模型，用量统计中的花费将显示为「部分未知」。单价单位：USD / 100 万 token。
+        </p>
       </div>
 
       <label class="checkbox-row span-2">
@@ -407,7 +503,7 @@ onMounted(() => {
             :disabled="testingForm"
             @click="testProviderForm"
           >
-            {{ testingForm ? "测试中…" : "测试对话" }}
+            {{ testingForm ? "测试中…" : "测试" }}
           </button>
         </div>
         <div
@@ -433,3 +529,36 @@ onMounted(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.pricing-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.pricing-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+  color: var(--text-dim);
+}
+
+.pricing-grid input {
+  width: 100%;
+}
+
+.pricing-hint {
+  margin: 12px 0 0;
+  color: var(--text-dim);
+  font-size: 0.82rem;
+}
+
+.model-card-main {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+</style>

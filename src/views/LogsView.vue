@@ -1,50 +1,48 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
-import { NDrawer, NDrawerContent, NSpin, NTag } from "naive-ui";
 import { api } from "../api";
-import LogContentTree from "../components/LogContentTree.vue";
-import type { RequestLogDetailView, RequestLogEntry } from "../types";
+import LogConversationListItem from "../components/logs/LogConversationListItem.vue";
+import LogConversationPanel from "../components/logs/LogConversationPanel.vue";
+import { groupLogsByConversation, type LogConversation } from "../utils/logConversations";
+import type { RequestLogEntry } from "../types";
 
 const logs = ref<RequestLogEntry[]>([]);
-const selectedId = ref<string | null>(null);
-const detail = ref<RequestLogDetailView | null>(null);
-const detailLoading = ref(false);
-const detailError = ref("");
+const selectedConversationId = ref<string | null>(null);
+const selectedTurnId = ref<string | null>(null);
+
+const conversations = computed(() => groupLogsByConversation(logs.value));
+
+const multiTurnConversations = computed(() =>
+  conversations.value.filter((conversation) => conversation.isMultiTurn),
+);
+
+const singleTurnConversations = computed(() =>
+  conversations.value.filter((conversation) => !conversation.isMultiTurn),
+);
+
+const selectedConversation = computed(
+  () => conversations.value.find((item) => item.id === selectedConversationId.value) ?? null,
+);
 
 async function refresh() {
   logs.value = await api.getRequestLogs(200);
+  syncSelectionAfterRefresh();
 }
 
-async function openDetail(id: string) {
-  selectedId.value = id;
-  detailLoading.value = true;
-  detailError.value = "";
-  detail.value = null;
-  try {
-    detail.value = await api.getRequestLogDetail(id);
-  } catch (err) {
-    detailError.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    detailLoading.value = false;
+function syncSelectionAfterRefresh() {
+  if (
+    selectedConversationId.value &&
+    !conversations.value.some((item) => item.id === selectedConversationId.value)
+  ) {
+    selectedConversationId.value = null;
+    selectedTurnId.value = null;
   }
 }
 
-function closeDetail() {
-  selectedId.value = null;
-  detail.value = null;
-  detailError.value = "";
-}
-
-function conversationLabel(log: RequestLogEntry) {
-  if (!log.is_multi_turn) {
-    return "单轮";
-  }
-  return `多轮 · ${log.message_count} 条 · 第 ${log.turn_number} 轮`;
-}
-
-function formatTime(timestamp: string) {
-  return new Date(timestamp).toLocaleString();
+function selectConversation(conversation: LogConversation) {
+  selectedConversationId.value = conversation.id;
+  selectedTurnId.value = null;
 }
 
 onMounted(async () => {
@@ -58,257 +56,174 @@ defineExpose({ refresh });
 </script>
 
 <template>
-  <div class="panel">
+  <div class="logs-page">
+    <div class="panel logs-shell">
     <div class="panel-title">请求日志</div>
-    <p class="panel-hint">点击行查看对话层次、工具调用与助手回复。多轮请求会按会话分组标识。</p>
+    <p class="panel-hint">
+      多轮对话在左侧合并为一条会话；选中后在右侧通过时间线浏览各轮并查看详情。
+    </p>
 
-    <table v-if="logs.length" class="logs-table">
-      <thead>
-        <tr>
-          <th>时间</th>
-          <th>对话</th>
-          <th>路径</th>
-          <th>Client</th>
-          <th>模型</th>
-          <th>Token</th>
-          <th>状态</th>
-          <th>延迟</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr
-          v-for="log in logs"
-          :key="log.id"
-          class="log-row"
-          :class="{ active: selectedId === log.id }"
-          tabindex="0"
-          @click="openDetail(log.id)"
-          @keyup.enter="openDetail(log.id)"
-        >
-          <td>{{ formatTime(log.timestamp) }}</td>
-          <td>
-            <span class="conv-badge" :class="log.is_multi_turn ? 'multi' : 'single'">
-              {{ conversationLabel(log) }}
-            </span>
-          </td>
-          <td class="mono">{{ log.path }}</td>
-          <td>{{ log.client ?? "—" }}</td>
-          <td>{{ log.model ?? "—" }}</td>
-          <td>{{ log.total_tokens?.toLocaleString() ?? "—" }}</td>
-          <td>
-            <span class="badge" :class="log.status < 400 ? 'ok' : 'err'">{{ log.status }}</span>
-          </td>
-          <td>{{ log.latency_ms }}ms</td>
-        </tr>
-      </tbody>
-    </table>
-    <div v-else class="empty">暂无日志。</div>
-  </div>
+    <div v-if="conversations.length" class="logs-layout">
+      <aside class="logs-conversations">
+        <div class="column-title">
+          对话
+          <span class="column-subtitle">{{ conversations.length }} 组</span>
+        </div>
 
-  <NDrawer
-    :show="selectedId !== null"
-    :width="640"
-    placement="right"
-    @update:show="(show) => !show && closeDetail()"
-  >
-    <NDrawerContent closable title="请求详情">
-      <NSpin :show="detailLoading">
-        <div v-if="detailError" class="detail-error">{{ detailError }}</div>
-        <template v-else-if="detail">
-          <section class="detail-section">
-            <div class="detail-meta">
-              <div><span class="meta-label">时间</span>{{ formatTime(detail.log.timestamp) }}</div>
-              <div><span class="meta-label">路径</span><code>{{ detail.log.path }}</code></div>
-              <div><span class="meta-label">Provider</span>{{ detail.log.provider_id ?? "—" }}</div>
-              <div><span class="meta-label">模型</span>{{ detail.log.model ?? "—" }}</div>
-              <div>
-                <span class="meta-label">Token</span>
-                {{ detail.log.input_tokens ?? "—" }} / {{ detail.log.output_tokens ?? "—" }}
-              </div>
-            </div>
-
-            <div class="analysis-row">
-              <NTag :type="detail.analysis.is_multi_turn ? 'info' : 'default'" size="small">
-                {{ detail.analysis.is_multi_turn ? "多轮对话请求" : "单轮对话请求" }}
-              </NTag>
-              <NTag size="small">消息 {{ detail.analysis.message_count }}</NTag>
-              <NTag size="small">用户轮次 {{ detail.analysis.turn_number }}</NTag>
-              <NTag v-if="detail.analysis.has_system" size="small" type="warning">含 System</NTag>
-              <NTag v-if="detail.analysis.has_tool_use" size="small" type="success">含工具</NTag>
-            </div>
-
-            <p v-if="detail.analysis.conversation_key" class="conversation-key">
-              会话标识：<code>{{ detail.analysis.conversation_key }}</code>
-            </p>
-          </section>
-
-          <section class="detail-section">
-            <h3 class="detail-heading">请求对话</h3>
-            <LogContentTree
-              v-if="detail.request_messages.length"
-              :nodes="detail.request_messages"
+        <div class="conversation-list">
+          <section v-if="multiTurnConversations.length" class="conversation-section">
+            <div class="section-label">多轮对话 · {{ multiTurnConversations.length }}</div>
+            <LogConversationListItem
+              v-for="conversation in multiTurnConversations"
+              :key="conversation.id"
+              :conversation="conversation"
+              :active="selectedConversationId === conversation.id"
+              @click="selectConversation(conversation)"
             />
-            <div v-else class="empty-inline">未解析到 messages / input 内容</div>
           </section>
 
-          <section class="detail-section">
-            <h3 class="detail-heading">助手回复</h3>
-            <LogContentTree v-if="detail.response" :nodes="[detail.response]" />
-            <div v-else class="empty-inline">无回复内容（可能为流式未捕获或请求失败）</div>
+          <section v-if="singleTurnConversations.length" class="conversation-section">
+            <div class="section-label">单轮请求 · {{ singleTurnConversations.length }}</div>
+            <LogConversationListItem
+              v-for="conversation in singleTurnConversations"
+              :key="conversation.id"
+              :conversation="conversation"
+              :active="selectedConversationId === conversation.id"
+              @click="selectConversation(conversation)"
+            />
           </section>
+        </div>
+      </aside>
 
-          <section v-if="detail.related_requests.length" class="detail-section">
-            <h3 class="detail-heading">同会话其他请求</h3>
-            <div class="related-list">
-              <button
-                v-for="item in detail.related_requests"
-                :key="item.id"
-                type="button"
-                class="related-item"
-                @click="openDetail(item.id)"
-              >
-                <span>{{ formatTime(item.timestamp) }}</span>
-                <span>{{ item.path }}</span>
-                <span>第 {{ item.turn_number }} 轮 · {{ item.status }}</span>
-              </button>
-            </div>
-          </section>
+      <section class="logs-main">
+        <LogConversationPanel
+          v-model:selected-turn-id="selectedTurnId"
+          :conversation="selectedConversation"
+        />
+      </section>
+    </div>
 
-          <section v-if="detail.log.error" class="detail-section">
-            <h3 class="detail-heading">错误</h3>
-            <pre class="log-text error">{{ detail.log.error }}</pre>
-          </section>
-        </template>
-      </NSpin>
-    </NDrawerContent>
-  </NDrawer>
+    <div v-else class="empty">暂无日志。</div>
+    </div>
+  </div>
 </template>
 
 <style scoped>
+.logs-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.logs-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.logs-shell > .panel-title,
+.panel-hint {
+  flex-shrink: 0;
+}
+
 .panel-hint {
   margin: -4px 0 16px;
   color: var(--text-muted);
   font-size: 13px;
 }
 
-.logs-table {
-  width: 100%;
-}
-
-.log-row {
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-
-.log-row:hover,
-.log-row.active {
-  background: var(--accent-soft);
-}
-
-.log-row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.mono {
-  font-family: var(--mono);
-  font-size: 12px;
-}
-
-.conv-badge {
-  display: inline-block;
-  font-size: 12px;
-  padding: 2px 8px;
-  border-radius: 999px;
-}
-
-.conv-badge.single {
-  background: var(--bg-elevated);
-  color: var(--text-muted);
-}
-
-.conv-badge.multi {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.detail-section + .detail-section {
-  margin-top: 24px;
-  padding-top: 20px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.detail-meta {
+.logs-layout {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 16px;
-  font-size: 13px;
+  grid-template-columns: minmax(260px, 32%) minmax(0, 1fr);
+  gap: 16px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.meta-label {
-  display: inline-block;
-  min-width: 64px;
-  margin-right: 8px;
-  color: var(--text-dim);
-}
-
-.analysis-row {
+.logs-conversations,
+.logs-main {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  min-height: 0;
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 14px;
+  flex-direction: column;
+  overflow: hidden;
 }
 
-.conversation-key {
-  margin-top: 12px;
-  font-size: 12px;
-  color: var(--text-muted);
-  word-break: break-all;
-}
-
-.detail-heading {
-  margin-bottom: 12px;
-  font-size: 14px;
+.column-title {
+  padding: 12px 14px;
+  font-size: 0.78rem;
   font-weight: 600;
-}
-
-.detail-error {
-  color: var(--rose);
-  font-size: 13px;
-}
-
-.empty-inline {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
   color: var(--text-dim);
-  font-size: 13px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
-.related-list {
+.column-subtitle {
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--text-muted);
+}
+
+.conversation-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.conversation-section {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.related-item {
-  display: grid;
-  grid-template-columns: 1.2fr 1fr auto;
-  gap: 8px;
-  text-align: left;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  color: var(--text);
-  font-size: 12px;
+.section-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+  padding: 0 4px;
 }
 
-.related-item:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+.logs-main :deep(.conversation-panel),
+.logs-main :deep(.empty-column) {
+  flex: 1;
+  min-height: 0;
 }
 
-.log-text.error {
-  color: var(--rose);
-  border-color: var(--rose-soft);
-  background: var(--rose-soft);
+@media (max-width: 960px) {
+  .logs-page {
+    flex: none;
+  }
+
+  .logs-shell {
+    overflow: visible;
+  }
+
+  .logs-layout {
+    grid-template-columns: 1fr;
+    overflow: visible;
+  }
+
+  .logs-conversations {
+    max-height: 320px;
+  }
 }
 </style>

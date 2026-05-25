@@ -94,11 +94,13 @@ mod tests {
                     id: "gpt-4o".into(),
                     aliases: vec!["default".into()],
                     tier: Some(ClaudeModelTier::Default),
+                    pricing: None,
                 },
                 ModelAlias {
                     id: "gpt-4.1".into(),
                     aliases: vec!["sonnet".into()],
                     tier: Some(ClaudeModelTier::Sonnet),
+                    pricing: None,
                 },
             ],
             capabilities: ProviderCapabilities::default(),

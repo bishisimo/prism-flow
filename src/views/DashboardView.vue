@@ -6,7 +6,6 @@ import type {
   ClientSetup,
   GatewayStatus,
   RequestLogEntry,
-  SelfCheckCommand,
   SelfCheckReport,
 } from "../types";
 
@@ -19,7 +18,9 @@ const loading = ref(false);
 const checking = ref(false);
 const includeUpstream = ref(false);
 const selfCheck = ref<SelfCheckReport | null>(null);
-const shellCommands = ref<SelfCheckCommand[]>([]);
+const ccIntegrationInstalled = ref(false);
+const ccInstalling = ref(false);
+const ccMessage = ref("");
 const message = ref("");
 
 async function refresh() {
@@ -32,7 +33,21 @@ async function refresh() {
   ]);
   profileCount.value = profiles.filter((p) => p.enabled).length;
   providerCount.value = providers.filter((p) => p.enabled).length;
-  shellCommands.value = await api.getGatewaySelfCheckCommands();
+  ccIntegrationInstalled.value = await api.getClaudeCodeIntegrationInstalled();
+}
+
+async function installCcIntegration() {
+  ccInstalling.value = true;
+  ccMessage.value = "";
+  try {
+    const result = await api.installClaudeCodeIntegration();
+    ccIntegrationInstalled.value = result.ok;
+    ccMessage.value = result.message;
+  } catch (err) {
+    ccMessage.value = String(err);
+  } finally {
+    ccInstalling.value = false;
+  }
 }
 
 async function runSelfCheck() {
@@ -48,12 +63,6 @@ async function runSelfCheck() {
   }
 }
 
-async function copyShellCommands() {
-  const text = shellCommands.value.map((item) => `# ${item.name}\n${item.command}`).join("\n\n");
-  await navigator.clipboard.writeText(text);
-  message.value = "自检命令已复制到剪贴板";
-}
-
 async function toggleGateway() {
   loading.value = true;
   message.value = "";
@@ -67,18 +76,6 @@ async function toggleGateway() {
   } finally {
     loading.value = false;
   }
-}
-
-async function copyEnv() {
-  if (!clientSetup.value) return;
-  const text = `# Claude Code（推荐：在项目路由页点击「安装 Claude Code 集成」，仅需一次）
-# 切换项目时由 Session Hook 自动上报目录，无需改各项目 settings
-
-# Codex / OpenAI 客户端
-export OPENAI_BASE_URL="${clientSetup.value.openai.OPENAI_BASE_URL}"
-export OPENAI_API_KEY="${clientSetup.value.openai.OPENAI_API_KEY}"`;
-  await navigator.clipboard.writeText(text);
-  message.value = "环境变量已复制到剪贴板";
 }
 
 onMounted(async () => {
@@ -113,7 +110,6 @@ defineExpose({ refresh });
       <button class="btn btn-primary" :disabled="loading" @click="toggleGateway">
         {{ gateway?.running ? "停止 Gateway" : "启动 Gateway" }}
       </button>
-      <button class="btn" :disabled="!clientSetup" @click="copyEnv">复制客户端环境变量</button>
     </div>
     <p v-if="message" style="margin-top: 12px; color: var(--text-muted); font-size: 0.88rem">
       {{ message }}
@@ -125,9 +121,6 @@ defineExpose({ refresh });
     <div class="btn-row">
       <button class="btn btn-primary" :disabled="checking" @click="runSelfCheck">
         {{ checking ? "自检中…" : "运行自检" }}
-      </button>
-      <button class="btn" :disabled="!shellCommands.length" @click="copyShellCommands">
-        复制 curl 命令
       </button>
       <label class="checkbox-row">
         <input v-model="includeUpstream" type="checkbox" />
@@ -155,29 +148,38 @@ defineExpose({ refresh });
         </tr>
       </tbody>
     </table>
-
-    <div v-if="shellCommands.length" style="margin-top: 14px">
-      <div class="panel-title" style="font-size: 0.92rem">终端自检命令</div>
-      <div
-        v-for="item in shellCommands"
-        :key="item.name"
-        class="code-block"
-        style="margin-top: 8px"
-      >
-        # {{ item.name }}
-        {{ item.command }}
-      </div>
-    </div>
   </div>
 
   <div class="grid-2">
     <div class="panel">
-      <div class="panel-title">Claude Code 路由</div>
-      <p style="margin: 0 0 10px; color: var(--text-dim); font-size: 0.82rem">
-        在「项目路由」页安装集成（写入 <code>~/.claude/settings.json</code>，仅需一次）。
-        切换项目 = 在不同目录打开 CC，Session 自动上报目录匹配 Provider。
+      <div class="panel-title">Claude Code 集成</div>
+      <p class="panel-hint">
+        写入 <code>~/.claude/settings.json</code>（仅需一次）：Gateway 地址、Session Hook 与 Bearer 认证。
+        安装后在「项目路由」为各目录配置 Provider；切换项目时 CC 自动上报目录并匹配路由。
       </p>
-      <div class="code-block">{{ clientSetup?.claude_code_hint }}</div>
+      <p v-if="ccIntegrationInstalled" class="panel-hint">
+        已安装。若 Gateway 地址变更，可重新安装以更新配置。
+      </p>
+      <div class="cc-integration-actions">
+        <span v-if="ccIntegrationInstalled" class="cc-installed-badge">已安装 ✓</span>
+        <button
+          v-if="!ccIntegrationInstalled"
+          class="btn btn-primary"
+          :disabled="ccInstalling"
+          @click="installCcIntegration"
+        >
+          {{ ccInstalling ? "安装中…" : "安装 Claude Code 集成" }}
+        </button>
+        <button
+          v-else
+          class="btn"
+          :disabled="ccInstalling"
+          @click="installCcIntegration"
+        >
+          {{ ccInstalling ? "更新中…" : "重新安装" }}
+        </button>
+      </div>
+      <p v-if="ccMessage" class="panel-hint cc-message">{{ ccMessage }}</p>
     </div>
     <div class="panel">
       <div class="panel-title">Codex / OpenAI 接入</div>
@@ -217,3 +219,42 @@ defineExpose({ refresh });
     <div v-else class="empty">暂无请求记录。启动 Gateway 并配置 Provider 后开始代理。</div>
   </div>
 </template>
+
+<style scoped>
+.panel-hint {
+  margin: 0 0 12px;
+  color: var(--text-dim);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.panel-hint code {
+  font-family: var(--mono);
+  font-size: 0.84rem;
+}
+
+.cc-integration-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cc-installed-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--green) 35%, transparent);
+}
+
+.cc-message {
+  margin-top: 12px;
+  margin-bottom: 0;
+  color: var(--text-muted);
+}
+</style>

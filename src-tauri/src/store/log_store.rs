@@ -7,13 +7,14 @@ use crate::error::{AppError, AppResult};
 use crate::models::{RequestLogDetailPayload, RequestLogEntry};
 
 pub const MAX_LOGS: usize = 500;
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 const LOG_SELECT: &str = "
     SELECT
         id, timestamp, method, path, client, workspace,
         profile_id, provider_id, model, status, latency_ms,
         error, input_tokens, output_tokens, total_tokens,
+        cache_read_tokens, cache_write_tokens, estimated_cost_usd,
         conversation_key, message_count, turn_number, is_multi_turn
     FROM request_logs
 ";
@@ -82,8 +83,9 @@ impl LogStore {
                 id, timestamp, method, path, client, workspace,
                 profile_id, provider_id, model, status, latency_ms,
                 error, input_tokens, output_tokens, total_tokens,
+                cache_read_tokens, cache_write_tokens, estimated_cost_usd,
                 conversation_key, message_count, turn_number, is_multi_turn
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
             ",
             params![
                 entry.id,
@@ -101,6 +103,9 @@ impl LogStore {
                 entry.input_tokens,
                 entry.output_tokens,
                 entry.total_tokens,
+                entry.cache_read_tokens,
+                entry.cache_write_tokens,
+                entry.estimated_cost_usd,
                 entry.conversation_key,
                 entry.message_count,
                 entry.turn_number,
@@ -126,10 +131,22 @@ impl LogStore {
     }
 
     pub fn list_all(&self) -> AppResult<Vec<RequestLogEntry>> {
+        self.list_filtered(None, None, None)
+    }
+
+    /// 按 RFC3339 时间戳与 Provider 筛选请求日志；各参数为空表示不限制。
+    pub fn list_filtered(
+        &self,
+        start: Option<&str>,
+        end: Option<&str>,
+        provider_id: Option<&str>,
+    ) -> AppResult<Vec<RequestLogEntry>> {
         let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let sql = format!("{LOG_SELECT} ORDER BY timestamp DESC");
+        let sql = format!(
+            "{LOG_SELECT} WHERE (?1 IS NULL OR timestamp >= ?1) AND (?2 IS NULL OR timestamp <= ?2) AND (?3 IS NULL OR provider_id = ?3) ORDER BY timestamp DESC"
+        );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([], row_to_entry)?;
+        let rows = stmt.query_map(params![start, end, provider_id], row_to_entry)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
     }
 
@@ -202,6 +219,9 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     add_column("ALTER TABLE request_logs ADD COLUMN message_count INTEGER NOT NULL DEFAULT 0")?;
     add_column("ALTER TABLE request_logs ADD COLUMN turn_number INTEGER NOT NULL DEFAULT 0")?;
     add_column("ALTER TABLE request_logs ADD COLUMN is_multi_turn INTEGER NOT NULL DEFAULT 0")?;
+    add_column("ALTER TABLE request_logs ADD COLUMN cache_read_tokens INTEGER")?;
+    add_column("ALTER TABLE request_logs ADD COLUMN cache_write_tokens INTEGER")?;
+    add_column("ALTER TABLE request_logs ADD COLUMN estimated_cost_usd REAL")?;
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS request_log_details (
@@ -234,10 +254,13 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestLogEntry> {
         input_tokens: row.get(12)?,
         output_tokens: row.get(13)?,
         total_tokens: row.get(14)?,
-        conversation_key: row.get(15)?,
-        message_count: row.get::<_, i64>(16)? as u32,
-        turn_number: row.get::<_, i64>(17)? as u32,
-        is_multi_turn: row.get::<_, i64>(18)? != 0,
+        cache_read_tokens: row.get(15)?,
+        cache_write_tokens: row.get(16)?,
+        estimated_cost_usd: row.get(17)?,
+        conversation_key: row.get(18)?,
+        message_count: row.get::<_, i64>(19)? as u32,
+        turn_number: row.get::<_, i64>(20)? as u32,
+        is_multi_turn: row.get::<_, i64>(21)? != 0,
     })
 }
 
@@ -263,6 +286,9 @@ mod tests {
             input_tokens: Some(10),
             output_tokens: Some(5),
             total_tokens: Some(15),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            estimated_cost_usd: None,
             conversation_key: Some("conv-1".into()),
             message_count: 2,
             turn_number: 1,
@@ -289,6 +315,67 @@ mod tests {
                 has_tool_use: false,
             },
         }
+    }
+
+    #[test]
+    fn list_filtered_by_timestamp_range() {
+        let dir = std::env::temp_dir().join(format!("code-flow-log-filter-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = LogStore::open(dir.join("test.db")).unwrap();
+        let detail = sample_detail();
+
+        store
+            .append(
+                &sample_entry("early", "2026-05-20T08:00:00Z"),
+                &detail,
+            )
+            .unwrap();
+        store
+            .append(
+                &sample_entry("mid", "2026-05-22T12:00:00Z"),
+                &detail,
+            )
+            .unwrap();
+        store
+            .append(
+                &sample_entry("late", "2026-05-25T18:00:00Z"),
+                &detail,
+            )
+            .unwrap();
+
+        let filtered = store
+            .list_filtered(
+                Some("2026-05-21T00:00:00Z"),
+                Some("2026-05-24T23:59:59Z"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "mid");
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn list_filtered_by_provider_id() {
+        let dir = std::env::temp_dir().join(format!("code-flow-log-provider-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = LogStore::open(dir.join("test.db")).unwrap();
+        let detail = sample_detail();
+
+        let mut openai = sample_entry("openai-req", "2026-05-22T12:00:00Z");
+        openai.provider_id = Some("openai".into());
+        let mut anthropic = sample_entry("anthropic-req", "2026-05-22T13:00:00Z");
+        anthropic.provider_id = Some("anthropic".into());
+
+        store.append(&openai, &detail).unwrap();
+        store.append(&anthropic, &detail).unwrap();
+
+        let filtered = store.list_filtered(None, None, Some("openai")).unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "openai-req");
+
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

@@ -3,14 +3,16 @@ import { computed } from "vue";
 import {
   type ChartSeriesItem,
   donutArcs,
+  formatCost,
   formatTokens,
   toDonutSegments,
+  type DonutMetric,
 } from "./chartUtils";
 
 const props = withDefaults(
   defineProps<{
     items: ChartSeriesItem[];
-    metric?: "total_tokens" | "request_count";
+    metric?: DonutMetric;
     emptyText?: string;
   }>(),
   {
@@ -24,6 +26,22 @@ const arcs = computed(() => donutArcs(segments.value));
 const total = computed(() =>
   segments.value.reduce((sum, item) => sum + item.value, 0),
 );
+
+const centerLabel = computed(() => {
+  if (props.metric === "request_count") return "请求";
+  if (props.metric === "estimated_cost_usd") return "花费";
+  return "Token";
+});
+
+function formatMetricValue(value: number) {
+  if (props.metric === "estimated_cost_usd") {
+    return formatCost(value);
+  }
+  if (props.metric === "request_count") {
+    return value.toLocaleString();
+  }
+  return formatTokens(value);
+}
 </script>
 
 <template>
@@ -45,8 +63,8 @@ const total = computed(() =>
         />
       </svg>
       <div class="donut-center">
-        <div class="donut-total">{{ formatTokens(total) }}</div>
-        <div class="donut-sub">{{ metric === "request_count" ? "请求" : "Token" }}</div>
+        <div class="donut-total">{{ formatMetricValue(total) }}</div>
+        <div class="donut-sub">{{ centerLabel }}</div>
       </div>
     </div>
     <ul class="donut-legend">
@@ -54,7 +72,7 @@ const total = computed(() =>
         <span class="legend-dot" :style="{ background: segment.color }" />
         <span class="legend-label">{{ segment.label }}</span>
         <span class="legend-value">
-          {{ metric === "request_count" ? segment.value : formatTokens(segment.value) }}
+          {{ formatMetricValue(segment.value) }}
           <span class="legend-pct">{{ (segment.percent * 100).toFixed(0) }}%</span>
         </span>
       </li>

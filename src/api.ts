@@ -13,6 +13,7 @@ import type {
   SelfCheckCommand,
   SelfCheckReport,
   UsageSummary,
+  UsageSummaryQuery,
   UpsertProjectProfilePayload,
   CcIntegrationResult,
   UpsertProviderPayload,
@@ -77,7 +78,8 @@ export const api = {
     }),
   getGatewaySelfCheckCommands: () =>
     backendInvoke<SelfCheckCommand[]>("get_gateway_self_check_commands"),
-  getUsageSummary: () => backendInvoke<UsageSummary>("get_usage_summary"),
+  getUsageSummary: (query?: UsageSummaryQuery) =>
+    backendInvoke<UsageSummary>("get_usage_summary", { query: query ?? null }),
   getVaultStatus: () => backendInvoke<VaultStatus>("get_vault_status"),
   unlockVault: (password: string, rememberInKeychain = false) =>
     backendInvoke<VaultStatus>("unlock_vault", {

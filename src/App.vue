@@ -6,6 +6,7 @@ import SystemStatusBar from "./components/SystemStatusBar.vue";
 import DashboardView from "./views/DashboardView.vue";
 import ProviderEditView from "./views/ProviderEditView.vue";
 import ProvidersView from "./views/ProvidersView.vue";
+import ProjectEditView from "./views/ProjectEditView.vue";
 import ProjectsView from "./views/ProjectsView.vue";
 import UsageView from "./views/UsageView.vue";
 import LogsView from "./views/LogsView.vue";
@@ -16,11 +17,14 @@ import { useAppearance } from "./composables/useAppearance";
 
 const store = provideAppStore();
 const nav = provideNavigation();
-const { naiveTheme } = useAppearance();
+const { naiveTheme, naiveThemeOverrides } = useAppearance();
 
 const pageTitle = computed(() => {
   if (nav.currentView.value === "provider-edit") {
     return nav.providerEditId.value ? "编辑 Provider" : "新建 Provider";
+  }
+  if (nav.currentView.value === "project-edit") {
+    return nav.projectEditId.value ? "编辑项目配置" : "新建项目配置";
   }
   return undefined;
 });
@@ -31,7 +35,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <NConfigProvider :theme="naiveTheme">
+  <NConfigProvider
+    :theme="naiveTheme"
+    :theme-overrides="naiveThemeOverrides"
+    preflight-style-disabled
+  >
     <NMessageProvider>
       <div class="app-root">
         <AppShell
@@ -41,11 +49,14 @@ onMounted(() => {
           :gateway-url="store.gateway.value.url"
           @navigate="nav.navigate"
         >
-          <SystemStatusBar v-if="nav.currentView.value !== 'provider-edit'" />
+          <SystemStatusBar
+            v-if="nav.currentView.value !== 'provider-edit' && nav.currentView.value !== 'project-edit'"
+          />
           <DashboardView v-if="nav.currentView.value === 'dashboard'" />
           <ProvidersView v-else-if="nav.currentView.value === 'providers'" />
           <ProviderEditView v-else-if="nav.currentView.value === 'provider-edit'" />
           <ProjectsView v-else-if="nav.currentView.value === 'projects'" />
+          <ProjectEditView v-else-if="nav.currentView.value === 'project-edit'" />
           <UsageView v-else-if="nav.currentView.value === 'usage'" />
           <LogsView v-else-if="nav.currentView.value === 'logs'" />
           <SettingsView v-else-if="nav.currentView.value === 'settings'" />

@@ -77,7 +77,7 @@ defineExpose({ refresh });
     <button class="btn btn-primary" @click="nav.openProviderCreate()">添加 Provider</button>
   </div>
 
-  <div class="panel">
+  <div class="panel providers-panel">
     <div class="panel-title">已注册 Provider</div>
     <table v-if="providers.length">
       <thead>
@@ -137,14 +137,14 @@ defineExpose({ refresh });
             <span v-else class="model-empty">—</span>
           </td>
           <td class="provider-actions-cell">
-            <div class="btn-row">
+            <div class="provider-actions">
               <button class="btn btn-sm" @click="nav.openProviderEdit(provider.id)">编辑</button>
               <button
                 class="btn btn-sm"
                 :disabled="testingId === provider.id"
                 @click="testProvider(provider.id)"
               >
-                {{ testingId === provider.id ? "测试中…" : "测试对话" }}
+                {{ testingId === provider.id ? "测试中…" : "测试" }}
               </button>
               <button class="btn btn-sm" @click="makeDefault(provider.id)">设为默认</button>
               <button class="btn btn-sm btn-danger" @click="removeProvider(provider.id)">删除</button>
@@ -166,3 +166,37 @@ defineExpose({ refresh });
     <div v-else class="empty">还没有 Provider。添加一个上游 API 以开始代理。</div>
   </div>
 </template>
+
+<style scoped>
+.providers-panel {
+  overflow-x: auto;
+}
+
+.provider-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(5rem, 1fr));
+  gap: 6px;
+  width: 12.5rem;
+}
+
+.provider-actions .btn {
+  text-align: center;
+  padding-left: 6px;
+  padding-right: 6px;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+@media (min-width: 1200px) {
+  .provider-actions {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 6px;
+    width: auto;
+  }
+
+  .provider-actions .btn {
+    flex: 0 0 auto;
+  }
+}
+</style>

@@ -5,6 +5,7 @@ mod provider_test;
 mod error;
 mod gateway;
 mod models;
+mod pricing;
 mod router;
 mod state;
 mod store;

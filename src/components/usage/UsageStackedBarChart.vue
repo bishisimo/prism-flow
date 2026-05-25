@@ -119,11 +119,11 @@ const scaleMax = computed(() => maxTotal(rows.value));
 }
 
 .bar-segment.input {
-  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 70%, #7c5cff));
+  background: linear-gradient(90deg, var(--accent-muted), var(--violet));
 }
 
 .bar-segment.output {
-  background: linear-gradient(90deg, var(--green), color-mix(in srgb, var(--green) 70%, #90be6d));
+  background: linear-gradient(90deg, var(--green), color-mix(in srgb, var(--green) 70%, var(--cyan)));
 }
 
 .bar-meta {

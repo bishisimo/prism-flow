@@ -94,7 +94,7 @@ function roleLabel(role: string | null | undefined) {
 }
 
 .log-role[data-role="system"] {
-  background: rgba(245, 166, 35, 0.12);
+  background: var(--amber-soft);
   color: var(--amber);
 }
 

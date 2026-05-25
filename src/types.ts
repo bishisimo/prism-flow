@@ -5,10 +5,18 @@ export type MatchRuleType = "exact_path" | "path_prefix" | "git_remote";
 /** Claude Provider 的模型分层：主模型 + Opus / Sonnet / Haiku */
 export type ClaudeModelTier = "default" | "opus" | "sonnet" | "haiku";
 
+export interface ModelPricing {
+  input_per_million: number;
+  output_per_million: number;
+  cache_read_per_million?: number;
+  cache_write_per_million?: number;
+}
+
 export interface ModelAlias {
   id: string;
   aliases: string[];
   tier?: ClaudeModelTier;
+  pricing?: ModelPricing;
 }
 
 export interface ProviderCapabilities {
@@ -128,6 +136,9 @@ export interface RequestLogEntry {
   input_tokens: number | null;
   output_tokens: number | null;
   total_tokens: number | null;
+  cache_read_tokens?: number | null;
+  cache_write_tokens?: number | null;
+  estimated_cost_usd?: number | null;
   conversation_key: string | null;
   message_count: number;
   turn_number: number;
@@ -165,6 +176,9 @@ export interface UsageTotals {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  estimated_cost_usd: number;
+  priced_request_count: number;
+  unpriced_request_count: number;
 }
 
 export interface UsageBreakdown {
@@ -174,6 +188,9 @@ export interface UsageBreakdown {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  estimated_cost_usd: number;
+  priced_request_count: number;
+  unpriced_request_count: number;
 }
 
 export interface DailyUsage {
@@ -182,6 +199,9 @@ export interface DailyUsage {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  estimated_cost_usd: number;
+  priced_request_count: number;
+  unpriced_request_count: number;
 }
 
 export interface UsageSummary {
@@ -190,6 +210,15 @@ export interface UsageSummary {
   by_model: UsageBreakdown[];
   by_client: UsageBreakdown[];
   daily: DailyUsage[];
+  range_start?: string | null;
+  range_end?: string | null;
+  filtered_provider_id?: string | null;
+}
+
+export interface UsageSummaryQuery {
+  start?: string | null;
+  end?: string | null;
+  provider_id?: string | null;
 }
 
 export interface ProviderTestResult {
@@ -235,6 +264,7 @@ export type ViewId =
   | "providers"
   | "provider-edit"
   | "projects"
+  | "project-edit"
   | "usage"
   | "logs"
   | "settings";

@@ -158,12 +158,7 @@ fn analyze_conversation(
 }
 
 fn extract_conversation_key(body: &Value, route: &ResolvedRoute, first_user: &str) -> Option<String> {
-    for key in [
-        "conversation_id",
-        "session_id",
-        "previous_response_id",
-        "response_id",
-    ] {
+    for key in ["conversation_id", "session_id"] {
         if let Some(id) = body.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
             return Some(id.to_string());
         }
@@ -528,6 +523,37 @@ mod tests {
         let detail = capture_request("/anthropic/v1/messages", &serde_json::to_vec(&body).unwrap(), &route());
         assert!(detail.analysis.has_tool_use);
         assert!(node_has_kind(&detail.request_messages[0], "tool_use"));
+    }
+
+    #[test]
+    fn conversation_key_stable_across_turns_without_session_id() {
+        let turn_one = json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hello"}]
+        });
+        let turn_two = json!({
+            "model": "gpt-4o",
+            "previous_response_id": "resp_turn_1",
+            "messages": [
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "hi"},
+                {"role": "user", "content": "again"}
+            ]
+        });
+        let first = capture_request(
+            "/v1/chat/completions",
+            &serde_json::to_vec(&turn_one).unwrap(),
+            &route(),
+        );
+        let second = capture_request(
+            "/v1/chat/completions",
+            &serde_json::to_vec(&turn_two).unwrap(),
+            &route(),
+        );
+        assert_eq!(
+            first.analysis.conversation_key,
+            second.analysis.conversation_key
+        );
     }
 
     #[test]
