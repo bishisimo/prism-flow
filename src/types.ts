@@ -1,0 +1,202 @@
+export type ProviderProtocol = "open_ai_compatible" | "anthropic_compatible";
+
+export type MatchRuleType = "exact_path" | "path_prefix" | "git_remote";
+
+/** Claude Provider 的模型分层：主模型 + Opus / Sonnet / Haiku */
+export type ClaudeModelTier = "default" | "opus" | "sonnet" | "haiku";
+
+export interface ModelAlias {
+  id: string;
+  aliases: string[];
+  tier?: ClaudeModelTier;
+}
+
+export interface ProviderCapabilities {
+  streaming: boolean;
+  tools: boolean;
+  vision: boolean;
+  max_context: number;
+}
+
+export interface Provider {
+  id: string;
+  name: string;
+  protocol: ProviderProtocol;
+  base_url: string;
+  models: ModelAlias[];
+  capabilities: ProviderCapabilities;
+  enabled: boolean;
+  has_api_key?: boolean;
+}
+
+export interface VaultStatus {
+  locked: boolean;
+  uses_master_password: boolean;
+  ready: boolean;
+}
+
+export interface BootstrapSnapshot {
+  settings: AppSettings;
+  gateway: GatewayStatus;
+  vault: VaultStatus;
+}
+
+export interface UpsertProviderPayload {
+  id?: string;
+  name: string;
+  protocol: ProviderProtocol;
+  base_url: string;
+  api_key?: string;
+  models: ModelAlias[];
+  capabilities?: ProviderCapabilities;
+  enabled: boolean;
+}
+
+export interface MatchRule {
+  rule_type: MatchRuleType;
+  pattern: string;
+}
+
+export interface ClientBinding {
+  provider_id: string;
+  model: string;
+}
+
+export interface ProjectProfile {
+  id: string;
+  name: string;
+  match_rule: MatchRule;
+  bindings: Record<string, ClientBinding>;
+  enabled: boolean;
+}
+
+export interface UpsertProjectProfilePayload {
+  id?: string;
+  name: string;
+  match_rule: MatchRule;
+  bindings: Record<string, ClientBinding>;
+  enabled: boolean;
+}
+
+export interface ResolvedRoute {
+  provider_id: string;
+  model: string;
+  profile_id: string | null;
+  profile_name: string | null;
+  workspace: string | null;
+  client: string | null;
+}
+
+export interface GatewayStatus {
+  running: boolean;
+  port: number;
+  bind_address: string;
+  url: string;
+}
+
+export type AppearanceMode = "light" | "dark" | "system";
+
+export interface AppSettings {
+  gateway_port: number;
+  auto_start_gateway: boolean;
+  bind_address: string;
+  appearance: AppearanceMode;
+}
+
+export interface RequestLogEntry {
+  id: string;
+  timestamp: string;
+  method: string;
+  path: string;
+  client: string | null;
+  workspace: string | null;
+  profile_id: string | null;
+  provider_id: string | null;
+  model: string | null;
+  status: number;
+  latency_ms: number;
+  error: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+}
+
+export interface UsageTotals {
+  request_count: number;
+  requests_with_usage: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+}
+
+export interface UsageBreakdown {
+  key: string;
+  label: string;
+  request_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+}
+
+export interface DailyUsage {
+  date: string;
+  request_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+}
+
+export interface UsageSummary {
+  totals: UsageTotals;
+  by_provider: UsageBreakdown[];
+  by_model: UsageBreakdown[];
+  by_client: UsageBreakdown[];
+  daily: DailyUsage[];
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+  models: string[];
+  probe?: string | null;
+}
+
+export interface SelfCheckItem {
+  id: string;
+  name: string;
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+}
+
+export interface SelfCheckCommand {
+  name: string;
+  command: string;
+}
+
+export interface SelfCheckReport {
+  ok: boolean;
+  timestamp: string;
+  gateway_url: string;
+  checks: SelfCheckItem[];
+  shell_commands: SelfCheckCommand[];
+}
+
+export interface ClientSetup {
+  gateway_url: string;
+  openai: Record<string, string>;
+  anthropic: Record<string, string>;
+  codex_hint: string;
+  claude_code_hint: string;
+  routing_headers?: Record<string, string>;
+}
+
+export type ViewId =
+  | "dashboard"
+  | "providers"
+  | "provider-edit"
+  | "projects"
+  | "usage"
+  | "logs"
+  | "settings";

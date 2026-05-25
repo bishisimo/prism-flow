@@ -1,16 +1,11 @@
 [package]
 name = "code-flow"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "AI coding tool proxy and control plane"
+authors = ["aiden"]
 edition = "2021"
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [lib]
-# The `_lib` suffix may seem redundant but it is necessary
-# to make the lib name unique and wouldn't conflict with the bin name.
-# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "code_flow_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
@@ -22,4 +17,21 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+futures = "0.3"
+bytes = "1"
+iota_stronghold = "2"
+rust-argon2 = "2"
+zeroize = { version = "1", features = ["zeroize_derive"] }
+rand_core = { version = "0.9", features = ["os_rng"] }
+rand_chacha = "0.9"
+thiserror = "2"
+parking_lot = "0.12"
+regex = "1"

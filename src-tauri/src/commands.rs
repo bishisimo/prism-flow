@@ -1,0 +1,386 @@
+use uuid::Uuid;
+
+use crate::diagnostics;
+use crate::error::AppResult;
+use crate::models::{
+    AppSettings, BootstrapSnapshot, ChangeVaultMasterPasswordPayload, GatewayStatus,
+    ProjectProfile, Provider, ProviderTestResult, RequestLogEntry, ResolvedRoute, RouteContext,
+    SelfCheckCommand, SelfCheckReport, SetVaultMasterPasswordPayload, UnlockVaultPayload,
+    UpsertProjectProfilePayload, UpsertProviderPayload, UsageSummary, VaultStatus,
+};
+use crate::state::SharedState;
+use crate::store::SecretStore;
+
+#[tauri::command]
+pub fn get_bootstrap(state: tauri::State<'_, SharedState>) -> BootstrapSnapshot {
+    BootstrapSnapshot {
+        settings: state.settings(),
+        gateway: state.gateway_status(),
+        vault: SecretStore::status(),
+    }
+}
+
+#[tauri::command]
+pub fn get_gateway_status(state: tauri::State<'_, SharedState>) -> GatewayStatus {
+    state.gateway_status()
+}
+
+#[tauri::command]
+pub async fn start_gateway(state: tauri::State<'_, SharedState>) -> AppResult<GatewayStatus> {
+    state.gateway.start(state.inner().clone()).await?;
+    Ok(state.gateway_status())
+}
+
+#[tauri::command]
+pub async fn stop_gateway(state: tauri::State<'_, SharedState>) -> AppResult<GatewayStatus> {
+    state.gateway.stop().await?;
+    Ok(state.gateway_status())
+}
+
+#[tauri::command]
+pub fn get_settings(state: tauri::State<'_, SharedState>) -> AppSettings {
+    state.settings()
+}
+
+#[tauri::command]
+pub fn update_settings(
+    state: tauri::State<'_, SharedState>,
+    settings: AppSettings,
+) -> AppResult<AppSettings> {
+    state.config.write(|config| {
+        config.settings = settings;
+        Ok(config.settings.clone())
+    })
+}
+
+#[tauri::command]
+pub fn list_providers(state: tauri::State<'_, SharedState>) -> Vec<Provider> {
+    state.list_providers()
+}
+
+#[tauri::command]
+pub async fn upsert_provider(
+    state: tauri::State<'_, SharedState>,
+    payload: UpsertProviderPayload,
+) -> AppResult<Provider> {
+    let provider_id = payload.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+
+    let wrote_api_key = payload
+        .api_key
+        .as_ref()
+        .map(|key| key.trim())
+        .filter(|key| !key.is_empty())
+        .is_some();
+
+    if let Some(api_key) = payload.api_key.as_ref().filter(|k| !k.is_empty()) {
+        let id = provider_id.clone();
+        let key = api_key.trim().to_string();
+        tauri::async_runtime::spawn_blocking(move || SecretStore::set_api_key(&id, &key))
+            .await
+            .map_err(|err| crate::error::AppError::Message(format!("保存 API Key 失败: {err}")))??;
+    }
+
+    let has_stored_key = if wrote_api_key {
+        true
+    } else {
+        let from_config = state.config.read(|config| {
+            config
+                .providers
+                .iter()
+                .find(|p| p.id == provider_id)
+                .map(|p| p.has_api_key)
+                .unwrap_or(false)
+        });
+        if from_config {
+            true
+        } else {
+            let id = provider_id.clone();
+            tauri::async_runtime::spawn_blocking(move || SecretStore::has_api_key(&id))
+                .await
+                .unwrap_or(false)
+        }
+    };
+
+    state.config.write(|config| {
+        let mut provider = Provider {
+            id: provider_id.clone(),
+            name: payload.name,
+            protocol: payload.protocol,
+            base_url: payload.base_url,
+            models: payload.models,
+            capabilities: payload.capabilities.unwrap_or_default(),
+            enabled: payload.enabled,
+            has_api_key: false,
+        };
+        provider.has_api_key = has_stored_key;
+
+        if let Some(index) = config.providers.iter().position(|p| p.id == provider_id) {
+            config.providers[index] = provider.clone();
+        } else {
+            config.providers.push(provider.clone());
+            if config.default_provider_id.is_none() {
+                config.default_provider_id = Some(provider_id);
+            }
+        }
+
+        Ok(provider)
+    })
+}
+
+#[tauri::command]
+pub async fn delete_provider(state: tauri::State<'_, SharedState>, id: String) -> AppResult<()> {
+    let provider_id = id.clone();
+    tauri::async_runtime::spawn_blocking(move || SecretStore::delete_api_key(&provider_id))
+        .await
+        .map_err(|err| crate::error::AppError::Message(format!("删除 API Key 失败: {err}")))??;
+
+    state.config.write(|config| {
+        config.providers.retain(|p| p.id != id);
+        if config.default_provider_id.as_deref() == Some(id.as_str()) {
+            config.default_provider_id = config.providers.first().map(|p| p.id.clone());
+        }
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn set_default_provider(
+    state: tauri::State<'_, SharedState>,
+    id: String,
+) -> AppResult<()> {
+    state.get_provider(&id)?;
+
+    state.config.write(|config| {
+        config.default_provider_id = Some(id);
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub async fn test_provider(
+    state: tauri::State<'_, SharedState>,
+    id: String,
+    api_key: Option<String>,
+) -> AppResult<ProviderTestResult> {
+    let provider = state.get_provider(&id)?;
+    let api_key = match resolve_provider_api_key(&id, api_key, &state) {
+        Ok(key) => key,
+        Err(err) => return Ok(failed_provider_test(err.to_string())),
+    };
+    let outcome = diagnostics::probe_provider_upstream(&provider, &api_key, false).await;
+    if let Some(log) = outcome.log {
+        state.append_log(log);
+    }
+    Ok(outcome.result)
+}
+
+#[tauri::command]
+pub async fn test_provider_draft(
+    state: tauri::State<'_, SharedState>,
+    payload: UpsertProviderPayload,
+) -> AppResult<ProviderTestResult> {
+    let Some(api_key) = payload
+        .api_key
+        .as_ref()
+        .map(|key| key.trim())
+        .filter(|key| !key.is_empty())
+        .map(str::to_string)
+    else {
+        return Ok(failed_provider_test(
+            "请填写 API Key 后再测试".into(),
+        ));
+    };
+
+    let provider = Provider {
+        id: payload.id.clone().unwrap_or_else(|| "draft".into()),
+        name: payload.name,
+        protocol: payload.protocol,
+        base_url: payload.base_url,
+        models: payload.models,
+        capabilities: payload.capabilities.unwrap_or_default(),
+        enabled: payload.enabled,
+        has_api_key: true,
+    };
+
+    let outcome = diagnostics::probe_provider_upstream(&provider, &api_key, true).await;
+    if let Some(log) = outcome.log {
+        state.append_log(log);
+    }
+    Ok(outcome.result)
+}
+
+fn failed_provider_test(message: String) -> ProviderTestResult {
+    ProviderTestResult {
+        ok: false,
+        latency_ms: 0,
+        message,
+        models: Vec::new(),
+        probe: None,
+    }
+}
+
+fn resolve_provider_api_key(
+    id: &str,
+    override_key: Option<String>,
+    state: &SharedState,
+) -> AppResult<String> {
+    if let Some(key) = override_key {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+
+    state.provider_api_key(id)
+}
+
+#[tauri::command]
+pub fn get_request_logs(
+    state: tauri::State<'_, SharedState>,
+    limit: Option<usize>,
+) -> Vec<RequestLogEntry> {
+    state.request_logs(limit.unwrap_or(100))
+}
+
+#[tauri::command]
+pub fn get_client_setup(state: tauri::State<'_, SharedState>) -> AppResult<serde_json::Value> {
+    let status = state.gateway_status();
+    Ok(serde_json::json!({
+        "gateway_url": status.url,
+        "openai": {
+            "OPENAI_BASE_URL": format!("{}/v1", status.url),
+            "OPENAI_API_KEY": "code-flow-local"
+        },
+        "anthropic": {
+            "ANTHROPIC_BASE_URL": format!("{}/anthropic", status.url),
+            "ANTHROPIC_API_KEY": "code-flow-local"
+        },
+        "codex_hint": "Point OPENAI_BASE_URL to the gateway /v1 endpoint; Codex uses POST /v1/responses",
+        "claude_code_hint": "Point ANTHROPIC_BASE_URL to the gateway /anthropic endpoint",
+        "routing_headers": {
+            "X-Code-Flow-Workspace": "/absolute/path/to/project",
+            "X-Code-Flow-Client": "codex | claude-code | default"
+        }
+    }))
+}
+
+#[tauri::command]
+pub fn get_default_provider_id(state: tauri::State<'_, SharedState>) -> Option<String> {
+    state.config.read(|c| c.default_provider_id.clone())
+}
+
+#[tauri::command]
+pub fn list_project_profiles(state: tauri::State<'_, SharedState>) -> Vec<ProjectProfile> {
+    state.list_project_profiles()
+}
+
+#[tauri::command]
+pub fn upsert_project_profile(
+    state: tauri::State<'_, SharedState>,
+    payload: UpsertProjectProfilePayload,
+) -> AppResult<ProjectProfile> {
+    state.upsert_project_profile(payload)
+}
+
+#[tauri::command]
+pub fn delete_project_profile(state: tauri::State<'_, SharedState>, id: String) -> AppResult<()> {
+    state.delete_project_profile(&id)
+}
+
+#[tauri::command]
+pub fn set_manual_profile(
+    state: tauri::State<'_, SharedState>,
+    id: Option<String>,
+) -> AppResult<()> {
+    state.set_manual_profile(id)
+}
+
+#[tauri::command]
+pub fn get_manual_profile_id(state: tauri::State<'_, SharedState>) -> Option<String> {
+    state.manual_profile_id()
+}
+
+#[tauri::command]
+pub fn resolve_route_preview(
+    state: tauri::State<'_, SharedState>,
+    workspace: Option<String>,
+    client: Option<String>,
+    model: Option<String>,
+) -> AppResult<ResolvedRoute> {
+    let ctx = RouteContext { client, workspace };
+    let requested = model.unwrap_or_else(|| state.default_model());
+    let (route, _provider) = state.resolve_route(&ctx, &requested)?;
+    Ok(route)
+}
+
+#[tauri::command]
+pub async fn run_gateway_self_check(
+    state: tauri::State<'_, SharedState>,
+    include_upstream: Option<bool>,
+) -> AppResult<SelfCheckReport> {
+    diagnostics::run_self_check(state.inner(), include_upstream.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub fn get_gateway_self_check_commands(
+    state: tauri::State<'_, SharedState>,
+) -> Vec<SelfCheckCommand> {
+    diagnostics::shell_commands(&state.gateway_status().url)
+}
+
+#[tauri::command]
+pub fn get_vault_status() -> VaultStatus {
+    SecretStore::status()
+}
+
+#[tauri::command]
+pub fn unlock_vault(payload: UnlockVaultPayload) -> AppResult<VaultStatus> {
+    SecretStore::unlock(&payload.password)?;
+    Ok(SecretStore::status())
+}
+
+#[tauri::command]
+pub fn lock_vault() -> AppResult<VaultStatus> {
+    SecretStore::lock()?;
+    Ok(SecretStore::status())
+}
+
+#[tauri::command]
+pub fn set_vault_master_password(
+    state: tauri::State<'_, SharedState>,
+    payload: SetVaultMasterPasswordPayload,
+) -> AppResult<VaultStatus> {
+    let provider_ids: Vec<String> = state
+        .config
+        .read(|config| config.providers.iter().map(|p| p.id.clone()).collect());
+    SecretStore::set_master_password(&payload.new_password, &provider_ids)?;
+    Ok(SecretStore::status())
+}
+
+#[tauri::command]
+pub fn change_vault_master_password(
+    state: tauri::State<'_, SharedState>,
+    payload: ChangeVaultMasterPasswordPayload,
+) -> AppResult<VaultStatus> {
+    let provider_ids: Vec<String> = state
+        .config
+        .read(|config| config.providers.iter().map(|p| p.id.clone()).collect());
+    SecretStore::change_master_password(
+        &payload.current_password,
+        &payload.new_password,
+        &provider_ids,
+    )?;
+    Ok(SecretStore::status())
+}
+
+#[tauri::command]
+pub fn get_usage_summary(state: tauri::State<'_, SharedState>) -> UsageSummary {
+    let mut summary = state.usage_summary();
+    let providers = state.list_providers();
+    for item in &mut summary.by_provider {
+        if let Some(provider) = providers.iter().find(|p| p.id == item.key) {
+            item.label = provider.name.clone();
+        }
+    }
+    summary
+}

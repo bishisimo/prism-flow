@@ -1,14 +1,98 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
+mod commands;
+mod diagnostics;
+mod provider_test;
+mod error;
+mod gateway;
+mod models;
+mod router;
+mod state;
+mod store;
+mod usage;
+
+use std::sync::Arc;
+
+use tauri::Manager;
+
+use state::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .expect("failed to resolve app data dir");
+            store::SecretStore::init(&data_dir)?;
+
+            let config_path = app
+                .path()
+                .app_config_dir()
+                .expect("failed to resolve app config dir")
+                .join("config.json");
+
+            let state = AppState::new(config_path)?;
+            let shared = Arc::new(state);
+            shared.set_app_handle(app.handle().clone());
+
+            let auto_start = shared.settings().auto_start_gateway;
+            app.manage(shared.clone());
+
+            if store::SecretStore::needs_device_warm_up() {
+                std::thread::spawn(|| {
+                    if let Err(err) = store::SecretStore::warm_up_device_vault() {
+                        tracing::error!("Vault warm-up failed: {err}");
+                    }
+                });
+            }
+
+            if auto_start {
+                let gateway_state = shared.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = gateway_state.gateway.start(gateway_state.clone()).await {
+                        tracing::error!("Failed to auto-start gateway: {err}");
+                    }
+                });
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_bootstrap,
+            commands::get_gateway_status,
+            commands::start_gateway,
+            commands::stop_gateway,
+            commands::get_settings,
+            commands::update_settings,
+            commands::list_providers,
+            commands::upsert_provider,
+            commands::delete_provider,
+            commands::set_default_provider,
+            commands::test_provider,
+            commands::test_provider_draft,
+            commands::get_request_logs,
+            commands::get_client_setup,
+            commands::get_default_provider_id,
+            commands::resolve_route_preview,
+            commands::list_project_profiles,
+            commands::upsert_project_profile,
+            commands::delete_project_profile,
+            commands::set_manual_profile,
+            commands::get_manual_profile_id,
+            commands::run_gateway_self_check,
+            commands::get_gateway_self_check_commands,
+            commands::get_usage_summary,
+            commands::get_vault_status,
+            commands::unlock_vault,
+            commands::lock_vault,
+            commands::set_vault_master_password,
+            commands::change_vault_master_password,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

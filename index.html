@@ -1,14 +1,74 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Tauri + Vue + Typescript App</title>
+    <title>Code Flow</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0c0e12;
+        color: #e8ecf4;
+        font-family: "Inter", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+      }
+
+      #app {
+        height: 100%;
+      }
+
+      .boot-fallback,
+      .boot-fatal {
+        display: grid;
+        place-items: center;
+        height: 100%;
+        background: #0c0e12;
+        color: #e8ecf4;
+      }
+
+      .boot-card {
+        text-align: center;
+      }
+
+      .boot-mark {
+        width: 44px;
+        height: 44px;
+        margin: 0 auto 14px;
+        border-radius: 10px;
+        background: linear-gradient(135deg, #5b8def, #7c5cff);
+        display: grid;
+        place-items: center;
+        font-size: 0.82rem;
+        font-weight: 800;
+        color: #fff;
+      }
+
+      .boot-title {
+        font-size: 1.05rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      .boot-sub {
+        margin-top: 8px;
+        font-size: 0.88rem;
+        color: #8b95a8;
+      }
+    </style>
   </head>
 
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div id="boot-fallback" class="boot-fallback" aria-live="polite">
+        <div class="boot-card">
+          <div class="boot-mark">CF</div>
+          <div class="boot-title">Code Flow</div>
+          <div class="boot-sub">正在启动…</div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
