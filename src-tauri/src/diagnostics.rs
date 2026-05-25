@@ -262,6 +262,7 @@ fn check_route_resolve(state: &SharedState) -> SelfCheckItem {
         profile: None,
         workspace: None,
         session_id: None,
+        thread_id: None,
     };
 
     match state.resolve_route(&ctx, "unknown") {

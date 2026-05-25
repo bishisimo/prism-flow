@@ -180,6 +180,11 @@ impl AppState {
             )
         })?;
         let provider = self.get_provider(&route.provider_id)?;
+        let route = ResolvedRoute {
+            client_session_id: ctx.session_id.clone(),
+            thread_id: ctx.thread_id.clone(),
+            ..route
+        };
         Ok((route, provider))
     }
 
@@ -371,6 +376,30 @@ impl AppState {
             });
         let mut summary =
             usage::summarize_logs(&logs, &self.config.read(|config| config.providers.clone()));
+        let persisted = self
+            .logs
+            .list_client_sessions(
+                query.start.as_deref(),
+                query.end.as_deref(),
+                query.provider_id.as_deref(),
+            )
+            .unwrap_or_else(|err| {
+                tracing::error!("Failed to read persisted client sessions: {err}");
+                Vec::new()
+            });
+        usage::merge_persisted_client_sessions(&mut summary, &persisted);
+        let persisted_conversations = self
+            .logs
+            .list_conversations(
+                query.start.as_deref(),
+                query.end.as_deref(),
+                query.provider_id.as_deref(),
+            )
+            .unwrap_or_else(|err| {
+                tracing::error!("Failed to read persisted conversations: {err}");
+                Vec::new()
+            });
+        usage::merge_persisted_conversations(&mut summary, &persisted_conversations);
         summary.range_start = query.start;
         summary.range_end = query.end;
         summary.filtered_provider_id = query.provider_id;

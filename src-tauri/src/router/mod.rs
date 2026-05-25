@@ -83,6 +83,8 @@ pub fn resolve_route(
         profile_name: None,
         workspace: ctx.workspace.clone(),
         client: ctx.client.clone(),
+        client_session_id: None,
+        thread_id: None,
     })
 }
 
@@ -130,6 +132,8 @@ fn binding_from_profile(
         profile_name: Some(profile.name.clone()),
         workspace: ctx.workspace.clone(),
         client: ctx.client.clone(),
+        client_session_id: None,
+        thread_id: None,
     })
 }
 
@@ -203,6 +207,7 @@ mod tests {
             profile: None,
             workspace: Some("/Users/dev/app".into()),
             session_id: None,
+            thread_id: None,
         };
 
         let route = resolve_route(
@@ -230,6 +235,7 @@ mod tests {
             profile: None,
             workspace: Some("/Users/dev/app/src".into()),
             session_id: None,
+            thread_id: None,
         };
 
         let route = resolve_route(
@@ -256,6 +262,7 @@ mod tests {
             profile: Some("project-b".into()),
             workspace: Some("/any/path".into()),
             session_id: None,
+            thread_id: None,
         };
 
         let route = resolve_route(
@@ -283,6 +290,7 @@ mod tests {
             profile: Some("missing".into()),
             workspace: Some("/Users/dev/app".into()),
             session_id: None,
+            thread_id: None,
         };
 
         let err = resolve_route(
@@ -308,6 +316,7 @@ mod tests {
             profile: None,
             workspace: Some("/Users/dev/app".into()),
             session_id: None,
+            thread_id: None,
         };
 
         let route = resolve_route(
@@ -336,6 +345,7 @@ mod tests {
                 profile: None,
                 workspace: None,
                 session_id: None,
+            thread_id: None,
             },
             "unknown",
         )

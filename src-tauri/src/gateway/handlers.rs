@@ -279,6 +279,8 @@ fn build_log_entry(
         cache_write_tokens: None,
         estimated_cost_usd: None,
         conversation_key: detail.analysis.conversation_key.clone(),
+        client_session_id: route.client_session_id.clone(),
+        thread_id: route.thread_id.clone(),
         message_count: detail.analysis.message_count,
         turn_number: detail.analysis.turn_number,
         is_multi_turn: detail.analysis.is_multi_turn,

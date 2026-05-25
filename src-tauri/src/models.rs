@@ -166,6 +166,12 @@ pub struct RequestLogEntry {
     pub estimated_cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_key: Option<String>,
+    /// 客户端工具级会话 ID（Claude Code session / Codex session_id header）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_session_id: Option<String>,
+    /// Codex 对话线 ID（thread_id header）；Claude Code 通常为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
     #[serde(default)]
     pub message_count: u32,
     #[serde(default)]
@@ -391,8 +397,11 @@ pub struct RouteContext {
     /// 请求头 `X-Code-Flow-Profile` 的值，对应 `ProjectProfile.id`。
     pub profile: Option<String>,
     pub workspace: Option<String>,
-    /// Claude Code 会话 ID，用于从 Hook 上报的目录映射解析 workspace。
+    /// 工具级会话 ID：Claude Code `x-claude-code-session-id` 或 Codex `session_id` header。
     pub session_id: Option<String>,
+    /// Codex 对话线 ID（`thread_id` header），用于 conversation 分组。
+    #[serde(default)]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -403,6 +412,10 @@ pub struct ResolvedRoute {
     pub profile_name: Option<String>,
     pub workspace: Option<String>,
     pub client: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -434,6 +447,53 @@ pub struct UsageBreakdown {
     pub priced_request_count: u64,
     #[serde(default)]
     pub unpriced_request_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<String>,
+    /// 该 Client Session 下 distinct conversation 数量。
+    #[serde(default)]
+    pub conversation_count: u64,
+    /// 统计来自持久化 Session 表（请求明细可能已被日志轮转裁掉）。
+    #[serde(default)]
+    pub partial_history: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientSessionRecord {
+    pub session_id: String,
+    pub client: Option<String>,
+    pub workspace: Option<String>,
+    pub profile_id: Option<String>,
+    pub provider_id: Option<String>,
+    pub started_at: String,
+    pub last_seen_at: String,
+    pub request_count: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub conversation_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationRecord {
+    pub conversation_key: String,
+    pub client: Option<String>,
+    pub workspace: Option<String>,
+    pub profile_id: Option<String>,
+    pub provider_id: Option<String>,
+    pub client_session_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub started_at: String,
+    pub last_seen_at: String,
+    pub request_count: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub estimated_cost_usd: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -467,6 +527,10 @@ pub struct UsageSummary {
     pub by_provider: Vec<UsageBreakdown>,
     pub by_model: Vec<UsageBreakdown>,
     pub by_client: Vec<UsageBreakdown>,
+    #[serde(default)]
+    pub by_client_session: Vec<UsageBreakdown>,
+    #[serde(default)]
+    pub by_conversation: Vec<UsageBreakdown>,
     pub daily: Vec<DailyUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range_start: Option<String>,

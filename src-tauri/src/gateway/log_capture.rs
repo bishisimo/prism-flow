@@ -171,6 +171,14 @@ fn extract_conversation_key(body: &Value, route: &ResolvedRoute, first_user: &st
         }
     }
 
+    if let Some(id) = route
+        .thread_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        return Some(id.to_string());
+    }
+
     if first_user.is_empty() {
         return None;
     }
@@ -489,6 +497,8 @@ mod tests {
             profile_name: None,
             workspace: Some("/tmp/project".into()),
             client: Some("codex".into()),
+            client_session_id: None,
+            thread_id: None,
         }
     }
 
@@ -554,6 +564,36 @@ mod tests {
             first.analysis.conversation_key,
             second.analysis.conversation_key
         );
+    }
+
+    #[test]
+    fn conversation_key_uses_route_thread_id_for_incremental_codex_turns() {
+        let turn_one = json!({
+            "model": "gpt-4o",
+            "input": "hello"
+        });
+        let turn_two = json!({
+            "model": "gpt-4o",
+            "input": "again"
+        });
+        let mut route = route();
+        route.thread_id = Some("thread-stable".into());
+
+        let first = capture_request(
+            "/v1/responses",
+            &serde_json::to_vec(&turn_one).unwrap(),
+            &route,
+        );
+        let second = capture_request(
+            "/v1/responses",
+            &serde_json::to_vec(&turn_two).unwrap(),
+            &route,
+        );
+        assert_eq!(
+            first.analysis.conversation_key.as_deref(),
+            Some("thread-stable")
+        );
+        assert_eq!(first.analysis.conversation_key, second.analysis.conversation_key);
     }
 
     #[test]

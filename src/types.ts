@@ -102,6 +102,8 @@ export interface ResolvedRoute {
   profile_name: string | null;
   workspace: string | null;
   client: string | null;
+  client_session_id?: string | null;
+  thread_id?: string | null;
 }
 
 export interface GatewayStatus {
@@ -140,6 +142,8 @@ export interface RequestLogEntry {
   cache_write_tokens?: number | null;
   estimated_cost_usd?: number | null;
   conversation_key: string | null;
+  client_session_id?: string | null;
+  thread_id?: string | null;
   message_count: number;
   turn_number: number;
   is_multi_turn: boolean;
@@ -191,6 +195,12 @@ export interface UsageBreakdown {
   estimated_cost_usd: number;
   priced_request_count: number;
   unpriced_request_count: number;
+  client?: string | null;
+  workspace?: string | null;
+  last_seen_at?: string | null;
+  conversation_count?: number;
+  /** 统计来自持久化 Session 表，明细可能已被日志轮转裁掉。 */
+  partial_history?: boolean;
 }
 
 export interface DailyUsage {
@@ -209,6 +219,8 @@ export interface UsageSummary {
   by_provider: UsageBreakdown[];
   by_model: UsageBreakdown[];
   by_client: UsageBreakdown[];
+  by_client_session?: UsageBreakdown[];
+  by_conversation?: UsageBreakdown[];
   daily: DailyUsage[];
   range_start?: string | null;
   range_end?: string | null;
@@ -257,6 +269,12 @@ export interface ClientSetup {
   codex_hint: string;
   claude_code_hint: string;
   routing_headers?: Record<string, string>;
+}
+
+export interface LogsFilter {
+  client_session_id?: string | null;
+  conversation_key?: string | null;
+  label?: string | null;
 }
 
 export type ViewId =

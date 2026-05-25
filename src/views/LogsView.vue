@@ -3,17 +3,21 @@ import { computed, onMounted, ref, watch } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { NSelect } from "naive-ui";
 import { api } from "../api";
+import { useNavigation } from "../composables/useNavigation";
 import LogConversationListItem from "../components/logs/LogConversationListItem.vue";
 import LogConversationPanel from "../components/logs/LogConversationPanel.vue";
 import {
+  conversationMatchesClientSession,
+  conversationMatchesConversationKey,
   groupLogsByConversation,
   latestTurn,
   type LogConversation,
 } from "../utils/logConversations";
-import type { Provider, RequestLogEntry } from "../types";
+import type { LogsFilter, Provider, RequestLogEntry } from "../types";
 
 type TurnTypeFilter = "all" | "multi" | "single";
 
+const nav = useNavigation();
 const logs = ref<RequestLogEntry[]>([]);
 const providers = ref<Provider[]>([]);
 const selectedConversationId = ref<string | null>(null);
@@ -84,11 +88,48 @@ const hasActiveFilters = computed(
   () =>
     turnTypeFilter.value !== "all" ||
     selectedProviderId.value !== null ||
-    selectedModel.value !== null,
+    selectedModel.value !== null ||
+    hasLogsScopeFilter.value,
 );
 
+const logsScopeFilter = computed(() => nav.logsFilter.value);
+
+const hasLogsScopeFilter = computed(() => Boolean(logsScopeFilter.value));
+
+const logsScopeFilterLabel = computed(() => {
+  const filter = logsScopeFilter.value;
+  if (!filter) {
+    return "";
+  }
+  if (filter.label?.trim()) {
+    return filter.label.trim();
+  }
+  if (filter.client_session_id) {
+    return `Session ${filter.client_session_id}`;
+  }
+  if (filter.conversation_key) {
+    return `Conversation ${filter.conversation_key}`;
+  }
+  return "已选范围";
+});
+
+function conversationMatchesLogsScope(conversation: LogConversation, filter: LogsFilter) {
+  if (filter.client_session_id) {
+    return conversationMatchesClientSession(conversation, filter.client_session_id);
+  }
+  if (filter.conversation_key) {
+    return conversationMatchesConversationKey(conversation, filter.conversation_key);
+  }
+  return true;
+}
+
 const filteredConversations = computed(() => {
+  const scopeFilter = logsScopeFilter.value;
   return conversations.value.filter((conversation) => {
+    if (scopeFilter && !conversationMatchesLogsScope(conversation, scopeFilter)) {
+      return false;
+    }
+
     const latest = latestTurn(conversation);
 
     if (turnTypeFilter.value === "multi" && !conversation.isMultiTurn) {
@@ -163,6 +204,39 @@ function selectConversation(conversation: LogConversation) {
   selectedTurnId.value = null;
 }
 
+function clearLogsScopeFilter() {
+  nav.clearLogsFilter();
+}
+
+function syncSelectionToScopeFilter() {
+  const filter = logsScopeFilter.value;
+  if (!filter) {
+    return;
+  }
+  const matches = filteredConversations.value;
+  if (!matches.length) {
+    selectedConversationId.value = null;
+    selectedTurnId.value = null;
+    return;
+  }
+  if (
+    selectedConversationId.value &&
+    matches.some((item) => item.id === selectedConversationId.value)
+  ) {
+    return;
+  }
+  selectedConversationId.value = matches[0].id;
+  selectedTurnId.value = null;
+}
+
+watch(logsScopeFilter, () => {
+  syncSelectionToScopeFilter();
+});
+
+watch(filteredConversations, () => {
+  syncSelectionToScopeFilter();
+});
+
 onMounted(async () => {
   await refresh();
   await listen("gateway:request_completed", () => {
@@ -175,6 +249,16 @@ defineExpose({ refresh });
 
 <template>
   <div class="logs-page">
+    <div v-if="hasLogsScopeFilter" class="panel logs-scope-banner">
+      <div class="logs-scope-copy">
+        <span class="logs-scope-label">来自用量统计</span>
+        <span class="logs-scope-text">{{ logsScopeFilterLabel }}</span>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" @click="clearLogsScopeFilter">
+        清除筛选
+      </button>
+    </div>
+
     <div v-if="conversations.length" class="panel logs-toolbar">
       <div class="toolbar-row toolbar-row-type">
         <span class="toolbar-label">类型</span>
@@ -281,6 +365,36 @@ defineExpose({ refresh });
   flex: 1;
   min-height: 0;
   gap: 0;
+}
+
+.logs-scope-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+}
+
+.logs-scope-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.logs-scope-label {
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.logs-scope-text {
+  font-size: 0.88rem;
+  color: var(--text);
+  word-break: break-all;
 }
 
 .logs-toolbar {

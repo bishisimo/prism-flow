@@ -152,3 +152,20 @@ export function maxTurnNumber(conversation: LogConversation): number {
 export function latestTurn(conversation: LogConversation): RequestLogEntry {
   return conversation.turns[conversation.turns.length - 1];
 }
+
+export function conversationMatchesClientSession(
+  conversation: LogConversation,
+  sessionId: string,
+): boolean {
+  return conversation.turns.some((turn) => turn.client_session_id === sessionId);
+}
+
+export function conversationMatchesConversationKey(
+  conversation: LogConversation,
+  conversationKey: string,
+): boolean {
+  if (conversation.conversationKey === conversationKey || conversation.id === conversationKey) {
+    return true;
+  }
+  return conversation.turns.some((turn) => turn.conversation_key === conversationKey);
+}

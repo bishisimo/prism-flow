@@ -1,5 +1,5 @@
 import { inject, provide, ref, type Ref } from "vue";
-import type { ViewId } from "../types";
+import type { LogsFilter, ViewId } from "../types";
 
 const NAV_KEY = Symbol("code-flow-navigation");
 
@@ -7,7 +7,10 @@ export interface Navigation {
   currentView: Ref<ViewId>;
   providerEditId: Ref<string | undefined>;
   projectEditId: Ref<string | undefined>;
+  logsFilter: Ref<LogsFilter | null>;
   navigate: (view: ViewId) => void;
+  openLogs: (filter?: LogsFilter | null) => void;
+  clearLogsFilter: () => void;
   openProviderCreate: () => void;
   openProviderEdit: (id: string) => void;
   closeProviderEdit: () => void;
@@ -20,6 +23,7 @@ export function provideNavigation(): Navigation {
   const currentView = ref<ViewId>("dashboard");
   const providerEditId = ref<string | undefined>(undefined);
   const projectEditId = ref<string | undefined>(undefined);
+  const logsFilter = ref<LogsFilter | null>(null);
 
   function navigate(view: ViewId) {
     if (view !== "provider-edit") {
@@ -28,7 +32,19 @@ export function provideNavigation(): Navigation {
     if (view !== "project-edit") {
       projectEditId.value = undefined;
     }
+    if (view !== "logs") {
+      logsFilter.value = null;
+    }
     currentView.value = view;
+  }
+
+  function openLogs(filter?: LogsFilter | null) {
+    logsFilter.value = filter ?? null;
+    currentView.value = "logs";
+  }
+
+  function clearLogsFilter() {
+    logsFilter.value = null;
   }
 
   function openProviderCreate() {
@@ -65,7 +81,10 @@ export function provideNavigation(): Navigation {
     currentView,
     providerEditId,
     projectEditId,
+    logsFilter,
     navigate,
+    openLogs,
+    clearLogsFilter,
     openProviderCreate,
     openProviderEdit,
     closeProviderEdit,

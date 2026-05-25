@@ -345,6 +345,7 @@ pub fn resolve_route_preview(
         profile,
         workspace,
         session_id,
+        thread_id: None,
     };
     let requested = model.unwrap_or_else(|| state.default_model());
     let (route, _provider) = state.resolve_route(&ctx, &requested)?;

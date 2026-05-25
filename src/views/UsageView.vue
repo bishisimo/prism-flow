@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { listen } from "@tauri-apps/api/event";
-import { NDatePicker } from "naive-ui";
+import { NDatePicker, NSelect } from "naive-ui";
 import { api } from "../api";
+import { useNavigation } from "../composables/useNavigation";
+import UsageBreakdownTable from "../components/usage/UsageBreakdownTable.vue";
 import UsageCostBarChart from "../components/usage/UsageCostBarChart.vue";
 import UsageDailyChart from "../components/usage/UsageDailyChart.vue";
 import UsageDonutChart from "../components/usage/UsageDonutChart.vue";
@@ -17,6 +19,14 @@ import {
 } from "../components/usage/usageRange";
 import type { Provider, UsageBreakdown, UsageSummary, UsageSummaryQuery } from "../types";
 
+type UsagePanelMode = "overview" | "sessions" | "conversations";
+
+const USAGE_PANEL_MODES: { id: UsagePanelMode; label: string }[] = [
+  { id: "overview", label: "概览" },
+  { id: "sessions", label: "Session" },
+  { id: "conversations", label: "对话" },
+];
+
 const overviewSummary = ref<UsageSummary | null>(null);
 const detailSummary = ref<UsageSummary | null>(null);
 const providers = ref<Provider[]>([]);
@@ -25,6 +35,8 @@ const detailLoading = ref(false);
 const rangePreset = ref<UsageRangePreset>("current");
 const customRange = ref<[number, number] | null>(null);
 const selectedProviderId = ref<string | null>(null);
+const usagePanelMode = ref<UsagePanelMode>("overview");
+const nav = useNavigation();
 let detailRequestSeq = 0;
 
 const timeQuery = computed<UsageSummaryQuery>(() =>
@@ -51,6 +63,18 @@ const detailsReady = computed(
 
 const isProviderDetail = computed(() => selectedProviderId.value !== null);
 
+const sessionItems = computed(() => summary.value?.by_client_session ?? []);
+
+const hasPartialHistorySessions = computed(() =>
+  sessionItems.value.some((item) => item.partial_history),
+);
+
+const conversationItems = computed(() => summary.value?.by_conversation ?? []);
+
+const hasPartialHistoryConversations = computed(() =>
+  conversationItems.value.some((item) => item.partial_history),
+);
+
 const providerNameById = computed(
   () => new Map(providers.value.map((provider) => [provider.id, provider.name])),
 );
@@ -70,32 +94,30 @@ const providerCostItems = computed(() =>
   overviewSummary.value ? withProviderNames(overviewSummary.value.by_provider) : [],
 );
 
-const providerTabs = computed(() => {
+const providerOptions = computed(() => {
   const counts = new Map(
     (overviewSummary.value?.by_provider ?? []).map((item) => [item.key, item.request_count]),
   );
   const seen = new Set<string>();
-  const tabs: { id: string; label: string; count: number }[] = [];
+  const options: { label: string; value: string }[] = [];
 
   for (const provider of providers.value) {
+    seen.add(provider.id);
     const count = counts.get(provider.id) ?? 0;
-    if (count > 0) {
-      seen.add(provider.id);
-      tabs.push({ id: provider.id, label: provider.name, count });
-    }
+    const label = count > 0 ? `${provider.name} (${count})` : provider.name;
+    options.push({ label, value: provider.id });
   }
 
   for (const item of overviewSummary.value?.by_provider ?? []) {
     if (seen.has(item.key)) continue;
-    tabs.push({
-      id: item.key,
-      label: providerLabel(item.key, item.label),
-      count: item.request_count,
+    options.push({
+      label: `${providerLabel(item.key, item.label)} (${item.request_count})`,
+      value: item.key,
     });
   }
 
-  tabs.sort((a, b) => b.count - a.count);
-  return tabs;
+  options.sort((a, b) => a.label.localeCompare(b.label, "zh-CN"));
+  return options;
 });
 
 const selectedProviderLabel = computed(() =>
@@ -201,22 +223,23 @@ function selectPreset(preset: UsageRangePreset) {
   }
 }
 
-function selectProvider(providerId: string | null) {
-  if (selectedProviderId.value === providerId) {
-    return;
-  }
-  selectedProviderId.value = providerId;
-  if (!providerId) {
-    detailRequestSeq += 1;
-    detailSummary.value = null;
-    detailLoading.value = false;
-    return;
-  }
-  void loadProviderDetail(providerId);
+function selectProviderFromChart(providerId: string) {
+  selectedProviderId.value =
+    selectedProviderId.value === providerId ? null : providerId;
 }
 
-function selectProviderFromChart(providerId: string) {
-  selectProvider(selectedProviderId.value === providerId ? null : providerId);
+function openSessionLogs(item: UsageBreakdown) {
+  nav.openLogs({
+    client_session_id: item.key,
+    label: item.label,
+  });
+}
+
+function openConversationLogs(item: UsageBreakdown) {
+  nav.openLogs({
+    conversation_key: item.key,
+    label: item.label,
+  });
 }
 
 const coverage = computed(() => {
@@ -240,6 +263,28 @@ const hasPartialUnknown = computed(
 const costLabel = computed(() =>
   hasPartialUnknown.value ? "预估花费（部分未知）" : "预估花费",
 );
+
+watch(selectedProviderId, (providerId, previous) => {
+  if (providerId === previous) {
+    return;
+  }
+  if (!providerId) {
+    detailRequestSeq += 1;
+    detailSummary.value = null;
+    detailLoading.value = false;
+    return;
+  }
+  void loadProviderDetail(providerId);
+});
+
+watch(providerOptions, (options) => {
+  if (
+    selectedProviderId.value &&
+    !options.some((option) => option.value === selectedProviderId.value)
+  ) {
+    selectedProviderId.value = null;
+  }
+});
 
 watch([rangePreset, customRange], () => {
   void refresh();
@@ -283,30 +328,39 @@ defineExpose({ refresh });
       </div>
     </div>
 
-    <div v-if="pageReady && providerTabs.length" class="toolbar-row toolbar-divider">
-      <span class="toolbar-label">Provider</span>
+    <div class="toolbar-row toolbar-divider">
+      <span class="toolbar-label">视图</span>
       <div class="toolbar-controls">
         <div class="filter-tabs">
           <button
+            v-for="item in USAGE_PANEL_MODES"
+            :key="item.id"
             type="button"
             class="filter-tab"
-            :class="{ active: !selectedProviderId }"
-            @click="selectProvider(null)"
+            :class="{ active: usagePanelMode === item.id }"
+            @click="usagePanelMode = item.id"
           >
-            全部
-          </button>
-          <button
-            v-for="tab in providerTabs"
-            :key="tab.id"
-            type="button"
-            class="filter-tab"
-            :class="{ active: selectedProviderId === tab.id }"
-            @click="selectProvider(tab.id)"
-          >
-            {{ tab.label }}
-            <span class="tab-count">{{ tab.count }}</span>
+            {{ item.label }}
           </button>
         </div>
+      </div>
+    </div>
+
+    <div
+      v-if="pageReady && providerOptions.length"
+      class="toolbar-row toolbar-divider toolbar-row-provider"
+    >
+      <span class="toolbar-label">Provider</span>
+      <div class="toolbar-controls">
+        <NSelect
+          v-model:value="selectedProviderId"
+          :options="providerOptions"
+          placeholder="全部 Provider"
+          clearable
+          filterable
+          size="small"
+          class="provider-select"
+        />
       </div>
     </div>
   </div>
@@ -356,7 +410,7 @@ defineExpose({ refresh });
       </p>
     </div>
 
-    <template v-if="!isProviderDetail">
+    <template v-if="!isProviderDetail && usagePanelMode === 'overview'">
       <div class="panel usage-charts">
         <div class="panel-title">Provider 预估花费</div>
         <p class="usage-scope-text provider-cost-note">
@@ -390,6 +444,49 @@ defineExpose({ refresh });
       </div>
     </template>
 
+    <div v-if="usagePanelMode === 'sessions'" class="panel">
+      <div class="panel-title">Client Session 用量</div>
+      <p class="usage-scope-text">
+        按工具级 Session 汇总（Claude Code session / Codex session_id）。点击行可查看对应请求日志。
+        有请求明细时以当前时间范围内的日志为准；标记「累计」的行来自本地持久化，表示 Session
+        生命周期统计，明细可能已被日志轮转裁掉。
+      </p>
+      <p v-if="hasPartialHistorySessions" class="usage-scope-text usage-scope-note">
+        当前列表含 {{ sessionItems.filter((item) => item.partial_history).length }}
+        个仅来自持久化的 Session；其 Token / 花费为累计值，不一定等于上方概览中的时间范围合计。
+      </p>
+      <UsageBreakdownTable
+        :key="`${selectedProviderId ?? 'all'}-sessions`"
+        mode="session"
+        clickable
+        :items="sessionItems"
+        empty-text="当前范围内没有可识别的 Client Session。"
+        @select="openSessionLogs"
+      />
+    </div>
+
+    <div v-if="usagePanelMode === 'conversations'" class="panel">
+      <div class="panel-title">Conversation 用量</div>
+      <p class="usage-scope-text">
+        按对话线汇总（conversation_key / Codex thread_id）。点击行可查看对应对话日志。
+        有请求明细时以当前时间范围内的日志为准；标记「累计」的行来自本地持久化，表示对话
+        生命周期统计，明细可能已被日志轮转裁掉。
+      </p>
+      <p v-if="hasPartialHistoryConversations" class="usage-scope-text usage-scope-note">
+        当前列表含 {{ conversationItems.filter((item) => item.partial_history).length }}
+        个仅来自持久化的 Conversation；其 Token / 花费为累计值，不一定等于上方概览中的时间范围合计。
+      </p>
+      <UsageBreakdownTable
+        :key="`${selectedProviderId ?? 'all'}-conversations`"
+        mode="conversation"
+        clickable
+        :items="conversationItems"
+        empty-text="当前范围内没有可归组的 Conversation。"
+        @select="openConversationLogs"
+      />
+    </div>
+
+    <template v-if="usagePanelMode === 'overview'">
     <div class="panel">
       <div class="panel-title">按日趋势</div>
       <UsageDailyChart :key="`${selectedProviderId ?? 'all'}-daily`" :items="summary.daily" />
@@ -413,6 +510,7 @@ defineExpose({ refresh });
         />
       </div>
     </div>
+    </template>
     </template>
   </template>
 
@@ -494,14 +592,10 @@ defineExpose({ refresh });
   color: var(--text);
 }
 
-.tab-count {
-  font-family: var(--mono);
-  font-size: 0.75rem;
-  color: var(--text-dim);
-}
-
-.filter-tab.active .tab-count {
-  color: var(--text-muted);
+.provider-select {
+  flex: 0 0 200px;
+  width: 200px;
+  max-width: 240px;
 }
 
 .custom-range-picker {
@@ -529,6 +623,24 @@ defineExpose({ refresh });
     border-top: none;
     border-left: 1px solid var(--border);
   }
+
+  .toolbar-row-provider {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .toolbar-row-provider .toolbar-controls {
+    flex-wrap: wrap;
+    align-items: center;
+  }
+}
+
+@media (max-width: 960px) {
+  .provider-select {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: none;
+  }
 }
 
 .usage-metrics-top {
@@ -551,6 +663,11 @@ defineExpose({ refresh });
 
 .provider-cost-note {
   margin: 0 0 12px;
+}
+
+.usage-scope-note {
+  color: var(--text-dim);
+  font-size: 0.82rem;
 }
 
 .usage-charts {

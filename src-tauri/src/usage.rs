@@ -1,11 +1,17 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::models::{
-    DailyUsage, Provider, RequestLogEntry, UsageBreakdown, UsageSummary, UsageTotals,
+    ClientSessionRecord, ConversationRecord, DailyUsage, Provider, RequestLogEntry, UsageBreakdown,
+    UsageSummary, UsageTotals,
 };
 use crate::pricing;
+
+struct BreakdownBucket {
+    breakdown: UsageBreakdown,
+    conversation_keys: HashSet<String>,
+}
 
 pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider]) -> UsageSummary {
     let mut totals = UsageTotals {
@@ -16,6 +22,8 @@ pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider]) -> Usage
     let mut by_provider: HashMap<String, UsageBreakdown> = HashMap::new();
     let mut by_model: HashMap<String, UsageBreakdown> = HashMap::new();
     let mut by_client: HashMap<String, UsageBreakdown> = HashMap::new();
+    let mut by_client_session: HashMap<String, BreakdownBucket> = HashMap::new();
+    let mut by_conversation: HashMap<String, BreakdownBucket> = HashMap::new();
     let mut by_day: HashMap<NaiveDate, DailyUsage> = HashMap::new();
 
     for log in logs {
@@ -74,13 +82,43 @@ pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider]) -> Usage
         accumulate_breakdown(
             &mut by_client,
             client_key.clone(),
-            client_key,
+            client_key.clone(),
             input,
             output,
             total,
             has_usage,
             cost,
         );
+
+        if let Some(session_id) = non_empty_option(&log.client_session_id) {
+            let label = session_group_label(&client_key, session_id);
+            accumulate_group(
+                &mut by_client_session,
+                session_id.to_string(),
+                label,
+                log,
+                input,
+                output,
+                total,
+                has_usage,
+                cost,
+            );
+        }
+
+        if let Some(conversation_key) = non_empty_option(&log.conversation_key) {
+            let label = conversation_group_label(&client_key, conversation_key);
+            accumulate_group(
+                &mut by_conversation,
+                conversation_key.to_string(),
+                label,
+                log,
+                input,
+                output,
+                total,
+                has_usage,
+                cost,
+            );
+        }
 
         if let Some(date) = parse_log_date(&log.timestamp) {
             let day = by_day.entry(date).or_insert_with(|| DailyUsage {
@@ -113,11 +151,207 @@ pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider]) -> Usage
         by_provider: sort_breakdowns(by_provider),
         by_model: sort_breakdowns(by_model),
         by_client: sort_breakdowns(by_client),
+        by_client_session: finalize_groups(by_client_session),
+        by_conversation: finalize_groups(by_conversation),
         daily,
         range_start: None,
         range_end: None,
         filtered_provider_id: None,
     }
+}
+
+/// 将持久化 Session 合并进用量汇总：补齐日志轮转后缺失的 Session 行。
+pub fn merge_persisted_client_sessions(
+    summary: &mut UsageSummary,
+    persisted: &[ClientSessionRecord],
+) {
+    if persisted.is_empty() {
+        return;
+    }
+
+    let existing: HashSet<String> = summary
+        .by_client_session
+        .iter()
+        .map(|item| item.key.clone())
+        .collect();
+
+    for session in persisted {
+        if existing.contains(&session.session_id) {
+            continue;
+        }
+
+        let client = session
+            .client
+            .clone()
+            .unwrap_or_else(|| "unknown".into());
+        let has_cost = session.estimated_cost_usd > 0.0;
+
+        summary.by_client_session.push(UsageBreakdown {
+            key: session.session_id.clone(),
+            label: session_group_label(&client, &session.session_id),
+            request_count: session.request_count,
+            input_tokens: session.input_tokens,
+            output_tokens: session.output_tokens,
+            total_tokens: session.total_tokens,
+            estimated_cost_usd: session.estimated_cost_usd,
+            priced_request_count: if has_cost { session.request_count } else { 0 },
+            unpriced_request_count: if has_cost { 0 } else { session.request_count },
+            client: session.client.clone(),
+            workspace: session.workspace.clone(),
+            last_seen_at: Some(session.last_seen_at.clone()),
+            conversation_count: session.conversation_count,
+            partial_history: true,
+        });
+    }
+
+    summary
+        .by_client_session
+        .sort_by(|a, b| b.last_seen_at.cmp(&a.last_seen_at).then_with(|| b.total_tokens.cmp(&a.total_tokens)));
+}
+
+/// 将持久化 Conversation 合并进用量汇总：补齐日志轮转后缺失的对话行。
+pub fn merge_persisted_conversations(
+    summary: &mut UsageSummary,
+    persisted: &[ConversationRecord],
+) {
+    if persisted.is_empty() {
+        return;
+    }
+
+    let existing: HashSet<String> = summary
+        .by_conversation
+        .iter()
+        .map(|item| item.key.clone())
+        .collect();
+
+    for conversation in persisted {
+        if existing.contains(&conversation.conversation_key) {
+            continue;
+        }
+
+        let client = conversation
+            .client
+            .clone()
+            .unwrap_or_else(|| "unknown".into());
+        let has_cost = conversation.estimated_cost_usd > 0.0;
+
+        summary.by_conversation.push(UsageBreakdown {
+            key: conversation.conversation_key.clone(),
+            label: conversation_group_label(&client, &conversation.conversation_key),
+            request_count: conversation.request_count,
+            input_tokens: conversation.input_tokens,
+            output_tokens: conversation.output_tokens,
+            total_tokens: conversation.total_tokens,
+            estimated_cost_usd: conversation.estimated_cost_usd,
+            priced_request_count: if has_cost {
+                conversation.request_count
+            } else {
+                0
+            },
+            unpriced_request_count: if has_cost {
+                0
+            } else {
+                conversation.request_count
+            },
+            client: conversation.client.clone(),
+            workspace: conversation.workspace.clone(),
+            last_seen_at: Some(conversation.last_seen_at.clone()),
+            conversation_count: 1,
+            partial_history: true,
+        });
+    }
+
+    summary
+        .by_conversation
+        .sort_by(|a, b| b.last_seen_at.cmp(&a.last_seen_at).then_with(|| b.total_tokens.cmp(&a.total_tokens)));
+}
+
+fn non_empty_option(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn session_group_label(client: &str, session_id: &str) -> String {
+    format!("{client} · {}", truncate_label(session_id, 14))
+}
+
+fn conversation_group_label(client: &str, conversation_key: &str) -> String {
+    if conversation_key.starts_with("fp_") {
+        format!("{client} · 对话")
+    } else {
+        format!("{client} · {}", truncate_label(conversation_key, 14))
+    }
+}
+
+fn truncate_label(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    format!("{}…", text.chars().take(max_chars).collect::<String>())
+}
+
+fn accumulate_group(
+    map: &mut HashMap<String, BreakdownBucket>,
+    key: String,
+    label: String,
+    log: &RequestLogEntry,
+    input: u64,
+    output: u64,
+    total: u64,
+    has_usage: bool,
+    cost: Option<f64>,
+) {
+    let bucket = map.entry(key.clone()).or_insert_with(|| BreakdownBucket {
+        breakdown: UsageBreakdown {
+            key,
+            label,
+            client: log.client.clone(),
+            workspace: log.workspace.clone(),
+            last_seen_at: Some(log.timestamp.clone()),
+            ..Default::default()
+        },
+        conversation_keys: HashSet::new(),
+    });
+
+    apply_usage_to_breakdown(
+        &mut bucket.breakdown,
+        input,
+        output,
+        total,
+        has_usage,
+        cost,
+    );
+    touch_group_metadata(&mut bucket.breakdown, log);
+    if let Some(conversation_key) = non_empty_option(&log.conversation_key) {
+        bucket.conversation_keys.insert(conversation_key.to_string());
+    }
+    bucket.breakdown.conversation_count = bucket.conversation_keys.len() as u64;
+}
+
+fn touch_group_metadata(breakdown: &mut UsageBreakdown, log: &RequestLogEntry) {
+    if is_newer_timestamp(log.timestamp.as_str(), breakdown.last_seen_at.as_deref()) {
+        breakdown.last_seen_at = Some(log.timestamp.clone());
+        breakdown.workspace = log.workspace.clone();
+    }
+    if breakdown.client.is_none() {
+        breakdown.client = log.client.clone();
+    }
+}
+
+fn is_newer_timestamp(candidate: &str, current: Option<&str>) -> bool {
+    match current {
+        None => true,
+        Some(existing) => candidate > existing,
+    }
+}
+
+fn finalize_groups(map: HashMap<String, BreakdownBucket>) -> Vec<UsageBreakdown> {
+    let mut items: Vec<UsageBreakdown> = map.into_values().map(|bucket| bucket.breakdown).collect();
+    items.sort_by(|a, b| {
+        b.last_seen_at
+            .cmp(&a.last_seen_at)
+            .then_with(|| b.total_tokens.cmp(&a.total_tokens))
+    });
+    items
 }
 
 fn cost_for_log(log: &RequestLogEntry, providers: &[Provider]) -> Option<f64> {
@@ -140,11 +374,22 @@ fn accumulate_breakdown(
     has_usage: bool,
     cost: Option<f64>,
 ) {
-    let entry = map.entry(key).or_insert_with(|| UsageBreakdown {
-        key: label.clone(),
+    let entry = map.entry(key.clone()).or_insert_with(|| UsageBreakdown {
+        key,
         label,
         ..Default::default()
     });
+    apply_usage_to_breakdown(entry, input, output, total, has_usage, cost);
+}
+
+fn apply_usage_to_breakdown(
+    entry: &mut UsageBreakdown,
+    input: u64,
+    output: u64,
+    total: u64,
+    has_usage: bool,
+    cost: Option<f64>,
+) {
     entry.request_count += 1;
     if has_usage {
         entry.input_tokens += input;
@@ -199,6 +444,8 @@ mod tests {
             cache_write_tokens: None,
             estimated_cost_usd: cost,
             conversation_key: None,
+            client_session_id: None,
+            thread_id: None,
             message_count: 1,
             turn_number: 1,
             is_multi_turn: false,
@@ -267,5 +514,175 @@ mod tests {
         let anthropic_only = summarize_logs(&[claude], &[]);
         assert_eq!(anthropic_only.by_model.len(), 1);
         assert_eq!(anthropic_only.by_model[0].label, "claude-sonnet-4");
+    }
+
+    #[test]
+    fn summarizes_by_client_session_and_conversation() {
+        let mut turn_one = sample_log(100, Some(0.1), "gpt-4o");
+        turn_one.id = "t1".into();
+        turn_one.timestamp = "2026-05-25T10:00:00Z".into();
+        turn_one.client_session_id = Some("sess-a".into());
+        turn_one.conversation_key = Some("conv-1".into());
+        turn_one.workspace = Some("/tmp/project".into());
+
+        let mut turn_two = sample_log(50, Some(0.05), "gpt-4o");
+        turn_two.id = "t2".into();
+        turn_two.timestamp = "2026-05-25T11:00:00Z".into();
+        turn_two.client_session_id = Some("sess-a".into());
+        turn_two.conversation_key = Some("conv-2".into());
+        turn_two.workspace = Some("/tmp/project".into());
+
+        let summary = summarize_logs(&[turn_one, turn_two], &[]);
+        assert_eq!(summary.by_client_session.len(), 1);
+        assert_eq!(summary.by_client_session[0].key, "sess-a");
+        assert_eq!(summary.by_client_session[0].total_tokens, 150);
+        assert_eq!(summary.by_client_session[0].conversation_count, 2);
+        assert_eq!(
+            summary.by_client_session[0].last_seen_at.as_deref(),
+            Some("2026-05-25T11:00:00Z")
+        );
+
+        assert_eq!(summary.by_conversation.len(), 2);
+        let conv_tokens: u64 = summary.by_conversation.iter().map(|item| item.total_tokens).sum();
+        assert_eq!(conv_tokens, 150);
+    }
+
+    fn persisted_session(session_id: &str, last_seen_at: &str, total_tokens: u64) -> ClientSessionRecord {
+        ClientSessionRecord {
+            session_id: session_id.into(),
+            client: Some("codex".into()),
+            workspace: Some("/tmp/project".into()),
+            profile_id: None,
+            provider_id: Some("p1".into()),
+            started_at: "2026-05-20T08:00:00Z".into(),
+            last_seen_at: last_seen_at.into(),
+            request_count: 3,
+            input_tokens: total_tokens / 2,
+            output_tokens: total_tokens / 2,
+            total_tokens,
+            estimated_cost_usd: 0.12,
+            conversation_count: 2,
+        }
+    }
+
+    #[test]
+    fn merge_persisted_client_sessions_adds_missing_rows() {
+        let mut turn = sample_log(100, Some(0.1), "gpt-4o");
+        turn.client_session_id = Some("sess-live".into());
+        turn.conversation_key = Some("conv-1".into());
+
+        let mut summary = summarize_logs(&[turn], &[]);
+        merge_persisted_client_sessions(
+            &mut summary,
+            &[
+                persisted_session("sess-live", "2026-05-25T10:00:00Z", 999),
+                persisted_session("sess-archived", "2026-05-18T09:00:00Z", 300),
+            ],
+        );
+
+        assert_eq!(summary.by_client_session.len(), 2);
+
+        let live = summary
+            .by_client_session
+            .iter()
+            .find(|item| item.key == "sess-live")
+            .expect("live session");
+        assert!(!live.partial_history);
+        assert_eq!(live.total_tokens, 100);
+
+        let archived = summary
+            .by_client_session
+            .iter()
+            .find(|item| item.key == "sess-archived")
+            .expect("archived session");
+        assert!(archived.partial_history);
+        assert_eq!(archived.total_tokens, 300);
+        assert_eq!(archived.conversation_count, 2);
+    }
+
+    #[test]
+    fn merge_persisted_client_sessions_sorts_by_last_seen() {
+        let mut summary = summarize_logs(&[], &[]);
+        merge_persisted_client_sessions(
+            &mut summary,
+            &[
+                persisted_session("sess-old", "2026-05-10T08:00:00Z", 50),
+                persisted_session("sess-new", "2026-05-25T18:00:00Z", 80),
+            ],
+        );
+
+        assert_eq!(summary.by_client_session[0].key, "sess-new");
+        assert_eq!(summary.by_client_session[1].key, "sess-old");
+    }
+
+    fn persisted_conversation(
+        conversation_key: &str,
+        last_seen_at: &str,
+        total_tokens: u64,
+    ) -> ConversationRecord {
+        ConversationRecord {
+            conversation_key: conversation_key.into(),
+            client: Some("codex".into()),
+            workspace: Some("/tmp/project".into()),
+            profile_id: None,
+            provider_id: Some("p1".into()),
+            client_session_id: Some("sess-a".into()),
+            thread_id: Some(conversation_key.into()),
+            started_at: "2026-05-20T08:00:00Z".into(),
+            last_seen_at: last_seen_at.into(),
+            request_count: 4,
+            input_tokens: total_tokens / 2,
+            output_tokens: total_tokens / 2,
+            total_tokens,
+            estimated_cost_usd: 0.08,
+        }
+    }
+
+    #[test]
+    fn merge_persisted_conversations_adds_missing_rows() {
+        let mut turn = sample_log(100, Some(0.1), "gpt-4o");
+        turn.conversation_key = Some("conv-live".into());
+
+        let mut summary = summarize_logs(&[turn], &[]);
+        merge_persisted_conversations(
+            &mut summary,
+            &[
+                persisted_conversation("conv-live", "2026-05-25T10:00:00Z", 999),
+                persisted_conversation("conv-archived", "2026-05-18T09:00:00Z", 200),
+            ],
+        );
+
+        assert_eq!(summary.by_conversation.len(), 2);
+
+        let live = summary
+            .by_conversation
+            .iter()
+            .find(|item| item.key == "conv-live")
+            .expect("live conversation");
+        assert!(!live.partial_history);
+        assert_eq!(live.total_tokens, 100);
+
+        let archived = summary
+            .by_conversation
+            .iter()
+            .find(|item| item.key == "conv-archived")
+            .expect("archived conversation");
+        assert!(archived.partial_history);
+        assert_eq!(archived.total_tokens, 200);
+    }
+
+    #[test]
+    fn merge_persisted_conversations_sorts_by_last_seen() {
+        let mut summary = summarize_logs(&[], &[]);
+        merge_persisted_conversations(
+            &mut summary,
+            &[
+                persisted_conversation("conv-old", "2026-05-10T08:00:00Z", 50),
+                persisted_conversation("conv-new", "2026-05-25T18:00:00Z", 80),
+            ],
+        );
+
+        assert_eq!(summary.by_conversation[0].key, "conv-new");
+        assert_eq!(summary.by_conversation[1].key, "conv-old");
     }
 }
