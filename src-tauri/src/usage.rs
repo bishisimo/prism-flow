@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use crate::models::{
     ClientSessionRecord, ConversationRecord, DailyUsage, Provider, RequestLogEntry, TimeGranularity,
@@ -13,13 +13,15 @@ struct BreakdownBucket {
     conversation_keys: HashSet<String>,
 }
 
-pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider]) -> UsageSummary {
-    summarize_logs_with_granularity(logs, providers, TimeGranularity::Daily)
+#[allow(dead_code)]
+pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider], registry: &crate::models::ModelRegistry) -> UsageSummary {
+    summarize_logs_with_granularity(logs, providers, registry, TimeGranularity::Daily)
 }
 
 pub fn summarize_logs_with_granularity(
     logs: &[RequestLogEntry],
     providers: &[Provider],
+    registry: &crate::models::ModelRegistry,
     granularity: TimeGranularity,
 ) -> UsageSummary {
     let mut totals = UsageTotals {
@@ -43,7 +45,7 @@ pub fn summarize_logs_with_granularity(
         let input = log.input_tokens.unwrap_or(0);
         let output = log.output_tokens.unwrap_or(0);
         let total = log.total_tokens.unwrap_or(input + output);
-        let cost = cost_for_log(log, providers);
+        let cost = cost_for_log(log, providers, registry);
         let is_priced = has_usage && cost.is_some();
         let is_unpriced = has_usage && cost.is_none();
 
@@ -363,14 +365,14 @@ fn finalize_groups(map: HashMap<String, BreakdownBucket>) -> Vec<UsageBreakdown>
     items
 }
 
-fn cost_for_log(log: &RequestLogEntry, providers: &[Provider]) -> Option<f64> {
+fn cost_for_log(log: &RequestLogEntry, providers: &[Provider], registry: &crate::models::ModelRegistry) -> Option<f64> {
     if log.total_tokens.is_none() {
         return None;
     }
     if let Some(cost) = log.estimated_cost_usd {
         return Some(cost);
     }
-    pricing::estimate_for_log(log, providers)
+    pricing::estimate_for_log(log, providers, registry)
 }
 
 fn accumulate_breakdown(
@@ -427,7 +429,7 @@ enum TimeBucket {
 }
 
 impl TimeBucket {
-    fn to_label(&self, granularity: TimeGranularity) -> String {
+    fn to_label(&self, _granularity: TimeGranularity) -> String {
         match self {
             TimeBucket::Day(d) => d.to_string(),
             TimeBucket::Hour(dt) => format!("{} {:02}:00", dt.date(), dt.hour()),
@@ -458,8 +460,12 @@ fn parse_log_time(timestamp: &str, granularity: TimeGranularity) -> Option<TimeB
 mod tests {
     use super::*;
     use crate::models::{
-        ModelAlias, ModelPricing, Provider, ProviderCapabilities, ProviderProtocol,
+        ModelAlias, ModelPricing, ModelRegistry, Provider, ProviderCapabilities, ProviderProtocol,
     };
+
+    fn empty_registry() -> ModelRegistry {
+        ModelRegistry { models: Vec::new() }
+    }
 
     fn sample_log(total: u64, cost: Option<f64>, model: &str) -> RequestLogEntry {
         RequestLogEntry {
@@ -500,12 +506,14 @@ mod tests {
                 id: "gpt-4o".into(),
                 aliases: vec![],
                 tier: None,
+                registry_id: None,
                 pricing: Some(ModelPricing {
                     input_per_million: 1.0,
                     output_per_million: 1.0,
                     cache_read_per_million: None,
                     cache_write_per_million: None,
                 }),
+                max_context: None,
             }],
             capabilities: ProviderCapabilities::default(),
             enabled: true,
@@ -515,7 +523,7 @@ mod tests {
 
     #[test]
     fn summarizes_token_totals() {
-        let summary = summarize_logs(&[sample_log(100, None, "gpt-4o"), sample_log(50, None, "gpt-4o")], &[]);
+        let summary = summarize_logs(&[sample_log(100, None, "gpt-4o"), sample_log(50, None, "gpt-4o")], &[], &empty_registry());
         assert_eq!(summary.totals.request_count, 2);
         assert_eq!(summary.totals.total_tokens, 150);
         assert_eq!(summary.by_model.len(), 1);
@@ -531,6 +539,7 @@ mod tests {
                 sample_log(1_000_000, None, "unknown-model"),
             ],
             &providers,
+            &empty_registry(),
         );
         assert_eq!(summary.totals.priced_request_count, 1);
         assert_eq!(summary.totals.unpriced_request_count, 1);
@@ -544,12 +553,12 @@ mod tests {
         let mut claude = sample_log(200, None, "claude-sonnet-4");
         claude.provider_id = Some("anthropic".into());
 
-        let summary = summarize_logs(&[openai], &[]);
+        let summary = summarize_logs(&[openai], &[], &empty_registry());
         assert_eq!(summary.by_model.len(), 1);
         assert_eq!(summary.by_model[0].label, "gpt-4o");
         assert_eq!(summary.totals.total_tokens, 100);
 
-        let anthropic_only = summarize_logs(&[claude], &[]);
+        let anthropic_only = summarize_logs(&[claude], &[], &empty_registry());
         assert_eq!(anthropic_only.by_model.len(), 1);
         assert_eq!(anthropic_only.by_model[0].label, "claude-sonnet-4");
     }
@@ -570,7 +579,7 @@ mod tests {
         turn_two.conversation_key = Some("conv-2".into());
         turn_two.workspace = Some("/tmp/project".into());
 
-        let summary = summarize_logs(&[turn_one, turn_two], &[]);
+        let summary = summarize_logs(&[turn_one, turn_two], &[], &empty_registry());
         assert_eq!(summary.by_client_session.len(), 1);
         assert_eq!(summary.by_client_session[0].key, "sess-a");
         assert_eq!(summary.by_client_session[0].total_tokens, 150);
@@ -611,7 +620,7 @@ mod tests {
         turn.client_session_id = Some("sess-live".into());
         turn.conversation_key = Some("conv-1".into());
 
-        let mut summary = summarize_logs(&[turn], &[]);
+        let mut summary = summarize_logs(&[turn], &[], &empty_registry());
         merge_persisted_client_sessions(
             &mut summary,
             &[
@@ -642,7 +651,7 @@ mod tests {
 
     #[test]
     fn merge_persisted_client_sessions_sorts_by_last_seen() {
-        let mut summary = summarize_logs(&[], &[]);
+        let mut summary = summarize_logs(&[], &[], &empty_registry());
         merge_persisted_client_sessions(
             &mut summary,
             &[
@@ -686,7 +695,7 @@ mod tests {
         let mut turn = sample_log(100, Some(0.1), "gpt-4o");
         turn.conversation_key = Some("conv-live".into());
 
-        let mut summary = summarize_logs(&[turn], &[]);
+        let mut summary = summarize_logs(&[turn], &[], &empty_registry());
         merge_persisted_conversations(
             &mut summary,
             &[
@@ -716,7 +725,7 @@ mod tests {
 
     #[test]
     fn merge_persisted_conversations_sorts_by_last_seen() {
-        let mut summary = summarize_logs(&[], &[]);
+        let mut summary = summarize_logs(&[], &[], &empty_registry());
         merge_persisted_conversations(
             &mut summary,
             &[

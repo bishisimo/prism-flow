@@ -26,6 +26,16 @@ const turnTypeFilter = ref<TurnTypeFilter>("all");
 const selectedProviderId = ref<string | null>(null);
 const selectedModel = ref<string | null>(null);
 
+const page = ref(1);
+const pageSize = ref(50);
+const totalLogs = ref(0);
+
+const pageSizeOptions = [20, 50, 100, 200].map((v) => ({ label: `${v} 条/页`, value: v }));
+
+const totalPages = computed(() => Math.max(1, Math.ceil(totalLogs.value / pageSize.value)));
+const pageStart = computed(() => (page.value - 1) * pageSize.value + 1);
+const pageEnd = computed(() => Math.min(page.value * pageSize.value, totalLogs.value));
+
 const conversations = computed(() => groupLogsByConversation(logs.value));
 
 const providerNameById = computed(
@@ -180,13 +190,29 @@ watch(modelOptions, (options) => {
 });
 
 async function refresh() {
-  const [logList, providerList] = await Promise.all([
-    api.getRequestLogs(200),
+  const offset = (page.value - 1) * pageSize.value;
+  const [result, providerList] = await Promise.all([
+    api.getRequestLogs(pageSize.value, offset),
     api.listProviders(),
   ]);
-  logs.value = logList;
+  logs.value = result.data;
+  totalLogs.value = result.total;
   providers.value = providerList;
   syncSelectionAfterRefresh();
+}
+
+function goToPage(target: number) {
+  if (target < 1 || target > totalPages.value) return;
+  page.value = target;
+  selectedConversationId.value = null;
+  selectedTurnId.value = null;
+  void refresh();
+}
+
+function changePageSize(size: number) {
+  pageSize.value = size;
+  page.value = 1;
+  void refresh();
 }
 
 function syncSelectionAfterRefresh() {
@@ -343,6 +369,38 @@ defineExpose({ refresh });
             />
           </div>
           <div v-else class="filter-empty">无匹配</div>
+
+          <div v-if="totalPages > 1" class="pagination-bar">
+            <div class="pagination-info">
+              {{ pageStart }}–{{ pageEnd }} / {{ totalLogs }}
+            </div>
+            <div class="pagination-controls">
+              <button
+                type="button"
+                class="page-btn"
+                :disabled="page <= 1"
+                @click="goToPage(page - 1)"
+              >
+                ‹
+              </button>
+              <span class="page-indicator">{{ page }} / {{ totalPages }}</span>
+              <button
+                type="button"
+                class="page-btn"
+                :disabled="page >= totalPages"
+                @click="goToPage(page + 1)"
+              >
+                ›
+              </button>
+            </div>
+            <NSelect
+              :value="pageSize"
+              :options="pageSizeOptions"
+              size="tiny"
+              class="page-size-select"
+              @update:value="changePageSize"
+            />
+          </div>
         </aside>
 
         <section class="logs-main">
@@ -622,6 +680,64 @@ defineExpose({ refresh });
   }
 }
 
+.pagination-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.pagination-info {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.page-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.page-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-elevated));
+  color: var(--text);
+}
+
+.page-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.page-indicator {
+  min-width: 36px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.page-size-select {
+  flex: 0 0 90px;
+  width: 90px;
+}
+
 @media (max-width: 960px) {
   .logs-page {
     flex: none;
@@ -645,6 +761,11 @@ defineExpose({ refresh });
     flex: 1 1 100%;
     width: 100%;
     max-width: none;
+  }
+
+  .page-size-select {
+    flex: 1;
+    width: 100%;
   }
 }
 </style>

@@ -18,6 +18,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   auto_start_gateway: true,
   bind_address: "127.0.0.1",
   appearance: readCachedAppearance(),
+  archive_after_days: 0,
 };
 
 const DEFAULT_GATEWAY = (settings: AppSettings): GatewayStatus => ({

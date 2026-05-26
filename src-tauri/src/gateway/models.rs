@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use serde_json::{json, Value};
 
-use crate::models::{ClaudeModelTier, Provider};
+use crate::models::{ClaudeModelTier, ModelRegistry, Provider};
 
 const TIER_DISCOVERY: [(ClaudeModelTier, &str); 4] = [
     (ClaudeModelTier::Default, "Claude 主模型"),
@@ -11,14 +11,34 @@ const TIER_DISCOVERY: [(ClaudeModelTier, &str); 4] = [
     (ClaudeModelTier::Haiku, "Claude Haiku"),
 ];
 
+/// 模型的上下文窗口解析：ModelAlias.max_context → 注册表 → provider fallback。
+fn resolve_model_max_context(
+    model: &crate::models::ModelAlias,
+    provider: &Provider,
+    registry: &ModelRegistry,
+) -> Option<u32> {
+    if let Some(ctx) = model.max_context {
+        return Some(ctx);
+    }
+    if let Some(ref reg_id) = model.registry_id {
+        if let Some(def) = registry.get(reg_id) {
+            if let Some(ctx) = def.max_context {
+                return Some(ctx);
+            }
+        }
+    }
+    Some(provider.capabilities.max_context)
+}
+
 /// OpenAI 风格的模型列表（Codex / OpenAI 客户端）。
-pub fn openai_model_list(providers: &[Provider]) -> Value {
+pub fn openai_model_list(providers: &[Provider], registry: &ModelRegistry) -> Value {
     let mut data = Vec::new();
     for provider in providers.iter().filter(|p| p.enabled) {
         for model in &provider.models {
             if model.id.trim().is_empty() {
                 continue;
             }
+            let max_context = resolve_model_max_context(model, provider, registry);
             data.push(json!({
                 "id": model.id,
                 "object": "model",
@@ -26,6 +46,7 @@ pub fn openai_model_list(providers: &[Provider]) -> Value {
                 "provider_id": provider.id,
                 "aliases": model.aliases,
                 "tier": model.tier,
+                "max_context": max_context,
             }));
         }
     }
@@ -33,7 +54,7 @@ pub fn openai_model_list(providers: &[Provider]) -> Value {
 }
 
 /// Claude Code Gateway 模型发现：ID 须以 `claude` 或 `anthropic` 开头。
-pub fn anthropic_discovery_model_list(providers: &[Provider]) -> Value {
+pub fn anthropic_discovery_model_list(providers: &[Provider], _registry: &ModelRegistry) -> Value {
     let mut seen = HashSet::new();
     let mut data = Vec::new();
 
@@ -81,7 +102,7 @@ pub fn anthropic_discovery_model_list(providers: &[Provider]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ModelAlias, ProviderCapabilities, ProviderProtocol};
+    use crate::models::{ModelAlias, ModelRegistry, ProviderCapabilities, ProviderProtocol};
 
     fn sample_provider() -> Provider {
         Provider {
@@ -94,13 +115,17 @@ mod tests {
                     id: "gpt-4o".into(),
                     aliases: vec!["default".into()],
                     tier: Some(ClaudeModelTier::Default),
+                    registry_id: None,
                     pricing: None,
+                    max_context: None,
                 },
                 ModelAlias {
                     id: "gpt-4.1".into(),
                     aliases: vec!["sonnet".into()],
                     tier: Some(ClaudeModelTier::Sonnet),
+                    registry_id: None,
                     pricing: None,
+                    max_context: None,
                 },
             ],
             capabilities: ProviderCapabilities::default(),
@@ -111,7 +136,7 @@ mod tests {
 
     #[test]
     fn discovery_lists_claude_tier_ids() {
-        let body = anthropic_discovery_model_list(&[sample_provider()]);
+        let body = anthropic_discovery_model_list(&[sample_provider()], &ModelRegistry::default());
         let ids: Vec<String> = body["data"]
             .as_array()
             .unwrap()

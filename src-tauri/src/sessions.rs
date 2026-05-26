@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 
 use crate::error::AppResult;
 use crate::models::{
-    ClientSessionOverview, ClientSessionRecord, LogContentNode, Provider,
+    ClientSessionOverview, ClientSessionRecord, LogContentNode, ModelRegistry, Provider,
     RequestLogDetailPayload, SessionActivityStatus, SessionConversationOverview,
 };
 use crate::store::LogStore;
@@ -13,6 +13,7 @@ const IDLE_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 pub fn list_client_session_overviews(
     logs: &LogStore,
     providers: &[Provider],
+    registry: &ModelRegistry,
     limit: usize,
 ) -> AppResult<Vec<ClientSessionOverview>> {
     let now = Utc::now();
@@ -20,7 +21,7 @@ pub fn list_client_session_overviews(
     let mut overviews = Vec::with_capacity(sessions.len().min(limit));
 
     for session in sessions.into_iter().take(limit) {
-        overviews.push(build_session_overview(logs, providers, &session, now)?);
+        overviews.push(build_session_overview(logs, providers, registry, &session, now)?);
     }
 
     Ok(overviews)
@@ -29,6 +30,7 @@ pub fn list_client_session_overviews(
 fn build_session_overview(
     logs: &LogStore,
     providers: &[Provider],
+    registry: &ModelRegistry,
     session: &ClientSessionRecord,
     now: DateTime<Utc>,
 ) -> AppResult<ClientSessionOverview> {
@@ -38,7 +40,7 @@ fn build_session_overview(
     let model = latest_log.as_ref().and_then(|log| log.model.clone());
     let context_usage_percent = latest_log
         .as_ref()
-        .and_then(|log| context_usage_for_log(log, provider));
+        .and_then(|log| context_usage_for_log(log, provider, registry));
 
     let conversations = logs.list_conversations_for_session(&session.session_id)?;
     let mut conversation_overviews = Vec::with_capacity(conversations.len());
@@ -46,6 +48,7 @@ fn build_session_overview(
         conversation_overviews.push(build_conversation_overview(
             logs,
             provider,
+            registry,
             &conversation,
         )?);
     }
@@ -78,13 +81,14 @@ fn build_session_overview(
 fn build_conversation_overview(
     logs: &LogStore,
     provider: Option<&Provider>,
+    registry: &ModelRegistry,
     conversation: &crate::models::ConversationRecord,
 ) -> AppResult<SessionConversationOverview> {
     let latest_log = logs.latest_log_for_conversation(&conversation.conversation_key)?;
     let model = latest_log.as_ref().and_then(|log| log.model.clone());
     let context_usage_percent = latest_log
         .as_ref()
-        .and_then(|log| context_usage_for_log(log, provider));
+        .and_then(|log| context_usage_for_log(log, provider, registry));
 
     let summary = if let Some(earliest) = logs.earliest_log_for_conversation(&conversation.conversation_key)? {
         logs.get_detail(&earliest.id)?
@@ -190,15 +194,66 @@ pub fn session_status(last_seen_at: &str, now: DateTime<Utc>) -> SessionActivity
 fn context_usage_for_log(
     log: &crate::models::RequestLogEntry,
     provider: Option<&Provider>,
+    registry: &ModelRegistry,
 ) -> Option<f64> {
     let input = log.input_tokens.unwrap_or(0);
     let cache_read = log.cache_read_tokens.unwrap_or(0);
     let cache_write = log.cache_write_tokens.unwrap_or(0);
-    let max_context = provider?.capabilities.max_context as u64;
+
+    let model_name = log.model.as_deref().unwrap_or("");
+
+    // Per-model max_context resolution: ModelAlias.max_context → registry → provider fallback
+    let max_context = resolve_max_context(model_name, provider, registry);
+
     if max_context == 0 {
         return None;
     }
     Some((((input + cache_read + cache_write) as f64 / max_context as f64) * 100.0).min(100.0))
+}
+
+/// 解析模型的上下文窗口大小：ModelAlias.max_context → 注册表 → ProviderCapabilities.max_context。
+fn resolve_max_context(
+    model_name: &str,
+    provider: Option<&Provider>,
+    registry: &ModelRegistry,
+) -> u64 {
+    // 1. Check provider's model alias for max_context override
+    if let Some(p) = provider {
+        for alias in &p.models {
+            if alias.id == model_name
+                || alias.aliases.iter().any(|a| a == model_name)
+            {
+                if let Some(ctx) = alias.max_context {
+                    return ctx as u64;
+                }
+                // Also check registry via registry_id
+                if let Some(ref reg_id) = alias.registry_id {
+                    if let Some(def) = registry.get(reg_id) {
+                        if let Some(ctx) = def.max_context {
+                            return ctx as u64;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Try registry by alias match
+        if let Some(def) = registry.find_by_alias(model_name) {
+            if let Some(ctx) = def.max_context {
+                return ctx as u64;
+            }
+        }
+
+        // 3. Fallback to provider capabilities
+        return p.capabilities.max_context as u64;
+    }
+
+    // No provider — try registry only
+    if let Some(def) = registry.find_by_alias(model_name) {
+        return def.max_context.unwrap_or(128_000) as u64;
+    }
+
+    128_000
 }
 
 #[cfg(test)]

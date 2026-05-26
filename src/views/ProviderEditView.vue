@@ -13,9 +13,11 @@ import {
   modelsWithPricing,
   normalizeClaudeModels,
   presetsForProtocol,
+  registryModelsForProtocol,
 } from "../providerPresets";
 import type {
   ClaudeModelTier,
+  ModelDefinition,
   Provider,
   ProviderTestResult,
   UpsertProviderPayload,
@@ -28,6 +30,19 @@ const testingForm = ref(false);
 const formNotice = ref("");
 const formTestResult = ref<ProviderTestResult | null>(null);
 const storedHasKey = ref(false);
+const registryModels = ref<ModelDefinition[]>([]);
+
+async function loadRegistry() {
+  try {
+    registryModels.value = await api.listModelDefinitions();
+  } catch {
+    registryModels.value = [];
+  }
+}
+
+const registryOptions = computed(() =>
+  registryModelsForProtocol(registryModels.value, form.protocol),
+);
 
 const form = reactive<UpsertProviderPayload>({
   name: "",
@@ -238,6 +253,42 @@ function fillFormPricingPresets() {
   fillPricingPresets(form.models, form.protocol);
 }
 
+function applyRegistryToModel(modelIndex: number, registryId: string) {
+  const def = registryModels.value.find((m) => m.id === registryId);
+  if (!def) return;
+  const model = form.models[modelIndex];
+  if (!model) return;
+  model.registry_id = def.id;
+  model.id = def.aliases[0] ?? def.id;
+  if (def.aliases.length > 1) {
+    model.aliases = [...def.aliases.slice(1)];
+  }
+  if (def.pricing) {
+    model.pricing = { ...def.pricing };
+  }
+  if (def.max_context) {
+    model.max_context = def.max_context;
+  }
+}
+
+function applyRegistryToTier(tier: ClaudeModelTier, registryId: string) {
+  const def = registryModels.value.find((m) => m.id === registryId);
+  if (!def) return;
+  const slot = form.models.find((m) => m.tier === tier);
+  if (!slot) return;
+  slot.registry_id = def.id;
+  slot.id = def.aliases[0] ?? def.id;
+  if (def.aliases.length > 1) {
+    slot.aliases = [...def.aliases.slice(1)];
+  }
+  if (def.pricing) {
+    slot.pricing = { ...def.pricing };
+  }
+  if (def.max_context) {
+    slot.max_context = def.max_context;
+  }
+}
+
 watch(
   () => form.protocol,
   (_next, prev) => {
@@ -256,6 +307,7 @@ watch(
 
 onMounted(() => {
   void loadForm();
+  void loadRegistry();
 });
 </script>
 
@@ -337,6 +389,22 @@ onMounted(() => {
                 />
               </label>
               <label>
+                从注册表选择
+                <select
+                  :value="slot.registry_id ?? ''"
+                  @change="applyRegistryToTier(slot.tier!, ($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="">— 手动配置 —</option>
+                  <option
+                    v-for="def in registryOptions"
+                    :key="def.id"
+                    :value="def.id"
+                  >
+                    {{ def.display_name }}
+                  </option>
+                </select>
+              </label>
+              <label>
                 路由别名
                 <input
                   :value="slot.aliases.join(', ')"
@@ -351,6 +419,16 @@ onMounted(() => {
                         .filter(Boolean),
                     )
                   "
+                />
+              </label>
+              <label>
+                上下文窗口
+                <input
+                  v-model.number="slot.max_context"
+                  type="number"
+                  min="0"
+                  step="1000"
+                  placeholder="留空则使用 provider 默认值"
                 />
               </label>
             </div>
@@ -423,6 +501,22 @@ onMounted(() => {
                   <input v-model="model.id" placeholder="例如 gpt-4o" />
                 </label>
                 <label>
+                  从注册表选择
+                  <select
+                    :value="model.registry_id ?? ''"
+                    @change="applyRegistryToModel(index, ($event.target as HTMLSelectElement).value)"
+                  >
+                    <option value="">— 手动配置 —</option>
+                    <option
+                      v-for="def in registryOptions"
+                      :key="def.id"
+                      :value="def.id"
+                    >
+                      {{ def.display_name }}
+                    </option>
+                  </select>
+                </label>
+                <label>
                   别名
                   <input
                     :value="model.aliases.join(', ')"
@@ -433,6 +527,16 @@ onMounted(() => {
                         .map((part) => part.trim())
                         .filter(Boolean)
                     "
+                  />
+                </label>
+                <label>
+                  上下文窗口
+                  <input
+                    v-model.number="model.max_context"
+                    type="number"
+                    min="0"
+                    step="1000"
+                    placeholder="留空则使用 provider 默认值"
                   />
                 </label>
               </div>
@@ -560,5 +664,24 @@ onMounted(() => {
   display: grid;
   gap: 12px;
   min-width: 0;
+}
+
+.model-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.model-field-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+  color: var(--text-dim);
+}
+
+.model-field-grid input,
+.model-field-grid select {
+  width: 100%;
 }
 </style>

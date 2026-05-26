@@ -3,10 +3,12 @@ import { onMounted, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
 import { useAppStore } from "../composables/useAppStore";
+import UsageThroughputChart from "../components/usage/UsageThroughputChart.vue";
 import type {
   ClientSetup,
   RequestLogEntry,
   SelfCheckReport,
+  UsageSummary,
 } from "../types";
 
 const store = useAppStore();
@@ -25,11 +27,18 @@ const codexIntegrationInstalled = ref(false);
 const codexInstalling = ref(false);
 const codexMessage = ref("");
 const message = ref("");
+const usageSummary = ref<UsageSummary | null>(null);
+
+function recentStart() {
+  const d = new Date();
+  d.setHours(d.getHours() - 2, 0, 0, 0);
+  return d.toISOString();
+}
 
 async function refresh() {
   await store.refreshGateway();
   clientSetup.value = await api.getClientSetup();
-  logs.value = await api.getRequestLogs(8);
+  logs.value = (await api.getRequestLogs(8)).data;
   const [profiles, providers] = await Promise.all([
     api.listProjectProfiles(),
     api.listProviders(),
@@ -38,6 +47,10 @@ async function refresh() {
   providerCount.value = providers.filter((p) => p.enabled).length;
   ccIntegrationInstalled.value = await api.getClaudeCodeIntegrationInstalled();
   codexIntegrationInstalled.value = await api.getCodexIntegrationInstalled();
+  usageSummary.value = await api.getUsageSummary({
+    start: recentStart(),
+    granularity: "minute",
+  });
 }
 
 async function installCcIntegration() {
@@ -227,6 +240,11 @@ defineExpose({ refresh });
         <p v-if="codexMessage" class="panel-hint cc-message">{{ codexMessage }}</p>
       </div>
     </div>
+  </div>
+
+  <div v-if="usageSummary" class="panel">
+    <div class="panel-title">实时流量</div>
+    <UsageThroughputChart :items="usageSummary.daily" />
   </div>
 
   <div class="panel">
@@ -426,4 +444,5 @@ defineExpose({ refresh });
   margin-top: auto;
   min-height: 20px;
 }
+
 </style>

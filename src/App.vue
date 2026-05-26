@@ -4,6 +4,7 @@ import { NConfigProvider, NMessageProvider } from "naive-ui";
 import AppShell from "./components/AppShell.vue";
 import SystemStatusBar from "./components/SystemStatusBar.vue";
 import DashboardView from "./views/DashboardView.vue";
+import ModelRegistryView from "./views/ModelRegistryView.vue";
 import ProviderEditView from "./views/ProviderEditView.vue";
 import ProvidersView from "./views/ProvidersView.vue";
 import ProjectEditView from "./views/ProjectEditView.vue";
@@ -56,6 +57,7 @@ onMounted(() => {
           <DashboardView v-if="nav.currentView.value === 'dashboard'" />
           <ProvidersView v-else-if="nav.currentView.value === 'providers'" />
           <ProviderEditView v-else-if="nav.currentView.value === 'provider-edit'" />
+          <ModelRegistryView v-else-if="nav.currentView.value === 'model-registry'" />
           <ProjectsView v-else-if="nav.currentView.value === 'projects'" />
           <ProjectEditView v-else-if="nav.currentView.value === 'project-edit'" />
           <UsageView v-else-if="nav.currentView.value === 'usage'" />

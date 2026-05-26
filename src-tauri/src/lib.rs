@@ -56,6 +56,9 @@ pub fn run() {
             let shared = Arc::new(state);
             shared.set_app_handle(app.handle().clone());
 
+            // 启动时自动归档过期日志
+            shared.run_archive();
+
             let auto_start = shared.settings().auto_start_gateway;
             app.manage(shared.clone());
 
@@ -107,6 +110,14 @@ pub fn run() {
             commands::disable_vault_master_password,
             commands::set_vault_master_password,
             commands::change_vault_master_password,
+            commands::get_model_registry,
+            commands::list_model_definitions,
+            commands::upsert_model_definition,
+            commands::delete_model_definition,
+            commands::sync_models_to_registry,
+            commands::run_log_archive,
+            commands::run_log_archive_before,
+            commands::get_db_size,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -4,9 +4,10 @@ use crate::diagnostics;
 use crate::error::AppResult;
 use crate::models::{
     AppSettings, BootstrapSnapshot, ChangeVaultMasterPasswordPayload, GatewayStatus,
-    ProjectProfile, Provider, ProviderTestResult, RequestLogDetailView, RequestLogEntry, ResolvedRoute, RouteContext,
+    ModelDefinition, ModelRegistry, PagedRequestLogs, ProjectProfile, Provider, ProviderTestResult,
+    RequestLogDetailView, ResolvedRoute, RouteContext,
     SelfCheckCommand, SelfCheckReport, SetVaultMasterPasswordPayload, UnlockVaultPayload,
-    DisableVaultMasterPasswordPayload,
+    DisableVaultMasterPasswordPayload, UpsertModelDefinitionPayload,
     UpsertProjectProfilePayload, ResolveRoutePreviewArgs, UpsertProviderPayload, UsageSummary,
     UsageSummaryQuery, VaultStatus, ClientSessionOverview,
 };
@@ -125,6 +126,9 @@ pub async fn upsert_provider(
             }
         }
 
+        // Auto-sync provider models to registry
+        config.model_registry.sync_from_providers(&mut config.providers);
+
         Ok(provider)
     })
 }
@@ -240,8 +244,10 @@ fn resolve_provider_api_key(
 pub fn get_request_logs(
     state: tauri::State<'_, SharedState>,
     limit: Option<usize>,
-) -> Vec<RequestLogEntry> {
-    state.request_logs(limit.unwrap_or(100))
+    offset: Option<usize>,
+) -> PagedRequestLogs {
+    let (data, total) = state.request_logs(limit.unwrap_or(50), offset.unwrap_or(0));
+    PagedRequestLogs { data, total }
 }
 
 #[tauri::command]
@@ -466,4 +472,85 @@ pub fn list_client_session_overviews(
     limit: Option<usize>,
 ) -> AppResult<Vec<ClientSessionOverview>> {
     state.list_client_session_overviews(limit.unwrap_or(100))
+}
+
+#[tauri::command]
+pub fn get_model_registry(state: tauri::State<'_, SharedState>) -> ModelRegistry {
+    state.model_registry()
+}
+
+#[tauri::command]
+pub fn list_model_definitions(state: tauri::State<'_, SharedState>) -> Vec<ModelDefinition> {
+    state.model_registry().models
+}
+
+#[tauri::command]
+pub fn upsert_model_definition(
+    state: tauri::State<'_, SharedState>,
+    payload: UpsertModelDefinitionPayload,
+) -> AppResult<ModelDefinition> {
+    let model_id = payload.id.clone().unwrap_or_else(|| payload.display_name.to_lowercase().replace(' ', "-"));
+
+    state.config.write(|config| {
+        let def = ModelDefinition {
+            id: model_id.clone(),
+            display_name: payload.display_name,
+            family: payload.family,
+            aliases: payload.aliases,
+            protocol: payload.protocol,
+            pricing: payload.pricing,
+            max_context: payload.max_context,
+            max_output: payload.max_output,
+            supports_streaming: payload.supports_streaming,
+            supports_tools: payload.supports_tools,
+            supports_vision: payload.supports_vision,
+            deprecated: payload.deprecated,
+            successor: payload.successor,
+        };
+
+        if let Some(index) = config.model_registry.models.iter().position(|m| m.id == model_id) {
+            config.model_registry.models[index] = def.clone();
+        } else {
+            config.model_registry.models.push(def.clone());
+        }
+
+        Ok(def)
+    })
+}
+
+#[tauri::command]
+pub fn delete_model_definition(
+    state: tauri::State<'_, SharedState>,
+    id: String,
+) -> AppResult<()> {
+    state.config.write(|config| {
+        config.model_registry.models.retain(|m| m.id != id);
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn sync_models_to_registry(state: tauri::State<'_, SharedState>) -> AppResult<usize> {
+    state.config.write(|config| {
+        let created = config.model_registry.sync_from_providers(&mut config.providers);
+        Ok(created)
+    })
+}
+
+#[tauri::command]
+pub fn run_log_archive(state: tauri::State<'_, SharedState>) -> usize {
+    state.run_archive()
+}
+
+#[tauri::command]
+pub fn run_log_archive_before(
+    state: tauri::State<'_, SharedState>,
+    before: String,
+) -> usize {
+    state.archive_before(&before)
+}
+
+#[tauri::command]
+pub fn get_db_size(state: tauri::State<'_, SharedState>) -> u64 {
+    state.db_size()
 }

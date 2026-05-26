@@ -1,6 +1,7 @@
 import type {
   ClaudeModelTier,
   ModelAlias,
+  ModelDefinition,
   ModelPricing,
   Provider,
   ProviderProtocol,
@@ -81,6 +82,14 @@ export const CLAUDE_TIER_DEFS: Record<ClaudeModelTier, ClaudeTierDefinition> = {
     placeholder: "填写当前 Haiku 上游 ID",
   },
 };
+
+/** 返回全部注册表模型（同步已按 provider 独立生成条目）。 */
+export function registryModelsForProtocol(
+  registry: ModelDefinition[],
+  _protocol: ProviderProtocol,
+): ModelDefinition[] {
+  return registry;
+}
 
 export const OPENAI_MODEL_PRESETS: ModelAlias[] = [
   { id: "gpt-4o", aliases: ["gpt-4o"], pricing: { ...OPENAI_PRICING["gpt-4o"] } },

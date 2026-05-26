@@ -6,8 +6,7 @@ use rusqlite::{params, Connection};
 use crate::error::{AppError, AppResult};
 use crate::models::{ClientSessionRecord, ConversationRecord, RequestLogDetailPayload, RequestLogEntry};
 
-pub const MAX_LOGS: usize = 500;
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 7;
 
 const LOG_SELECT: &str = "
     SELECT
@@ -22,15 +21,17 @@ const LOG_SELECT: &str = "
 
 pub struct LogStore {
     conn: Mutex<Connection>,
+    db_path: std::path::PathBuf,
 }
 
 impl LogStore {
     pub fn open(db_path: impl AsRef<Path>) -> AppResult<Self> {
-        if let Some(parent) = db_path.as_ref().parent() {
+        let path = db_path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
 
-        let conn = Connection::open(db_path.as_ref())?;
+        let conn = Connection::open(&path)?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -72,7 +73,19 @@ impl LogStore {
 
         Ok(Self {
             conn: Mutex::new(conn),
+            db_path: path,
         })
+    }
+
+    /// 返回数据库文件总大小（含 WAL），单位字节。
+    pub fn db_size(&self) -> u64 {
+        let mut size = std::fs::metadata(&self.db_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        // WAL 文件可能是独立文件
+        let wal_path = self.db_path.with_extension("db-wal");
+        size += std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        size
     }
 
     pub fn append(&self, entry: &RequestLogEntry, detail: &RequestLogDetailPayload) -> AppResult<()> {
@@ -124,7 +137,6 @@ impl LogStore {
         tx.commit()?;
         Self::upsert_client_session(&conn, entry)?;
         Self::upsert_conversation(&conn, entry)?;
-        Self::trim(&conn, MAX_LOGS)?;
         Ok(())
     }
 
@@ -329,12 +341,45 @@ impl LogStore {
         Ok(())
     }
 
-    pub fn list(&self, limit: usize) -> AppResult<Vec<RequestLogEntry>> {
+    pub fn list(&self, limit: usize, offset: usize) -> AppResult<Vec<RequestLogEntry>> {
         let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let sql = format!("{LOG_SELECT} ORDER BY timestamp DESC LIMIT ?1");
+        let sql = format!("{LOG_SELECT} ORDER BY timestamp DESC LIMIT ?1 OFFSET ?2");
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([limit as i64], row_to_entry)?;
+        let rows = stmt.query_map(params![limit as i64, offset as i64], row_to_entry)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+    }
+
+    pub fn count(&self) -> AppResult<i64> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        conn.query_row("SELECT COUNT(*) FROM request_logs", [], |row| row.get(0))
+            .map_err(AppError::from)
+    }
+
+    #[allow(dead_code)]
+    pub fn count_filtered(
+        &self,
+        start: Option<&str>,
+        end: Option<&str>,
+        provider_id: Option<&str>,
+    ) -> AppResult<i64> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM request_logs WHERE (?1 IS NULL OR timestamp >= ?1) AND (?2 IS NULL OR timestamp <= ?2) AND (?3 IS NULL OR provider_id = ?3)",
+            params![start, end, provider_id],
+            |row| row.get(0),
+        )
+        .map_err(AppError::from)
+    }
+
+    /// 删除 timestamp 早于 `before` 的请求日志（级联删除 request_log_details）。
+    /// 返回删除的行数。
+    pub fn archive_old_logs(&self, before: &str) -> AppResult<usize> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let deleted = conn.execute(
+            "DELETE FROM request_logs WHERE timestamp < ?1",
+            [before],
+        )?;
+        Ok(deleted)
     }
 
     /// 按 RFC3339 时间戳与 Provider 筛选请求日志；各参数为空表示不限制。
@@ -543,20 +588,6 @@ impl LogStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
     }
 
-    fn trim(conn: &Connection, max: usize) -> AppResult<()> {
-        conn.execute(
-            "
-            DELETE FROM request_logs
-            WHERE id IN (
-                SELECT id FROM request_logs
-                ORDER BY timestamp ASC
-                LIMIT MAX(0, (SELECT COUNT(*) FROM request_logs) - ?1)
-            )
-            ",
-            [max as i64],
-        )?;
-        Ok(())
-    }
 }
 
 fn migrate(conn: &Connection) -> AppResult<()> {
@@ -656,6 +687,12 @@ fn migrate(conn: &Connection) -> AppResult<()> {
             ON conversations(provider_id);
         CREATE INDEX IF NOT EXISTS idx_conversations_client_session
             ON conversations(client_session_id);
+        ",
+    )?;
+    conn.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_request_logs_provider_id
+            ON request_logs(provider_id);
         ",
     )?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1164,7 +1201,7 @@ mod tests {
         std::fs::copy(&src, &db_path).unwrap();
 
         let store = LogStore::open(&db_path).expect("user db copy should migrate");
-        let _ = store.list(10).expect("list logs");
+        let _ = store.list(10, 0).expect("list logs");
         let _ = store
             .list_client_sessions(None, None, None)
             .expect("list sessions");
@@ -1195,7 +1232,7 @@ mod tests {
                 .unwrap();
         }
 
-        let logs = store.list(2).unwrap();
+        let logs = store.list(2, 0).unwrap();
         assert_eq!(logs.len(), 2);
         assert_eq!(logs[0].id, "log-2");
         assert!(logs[0].is_multi_turn);

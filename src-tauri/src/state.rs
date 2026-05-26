@@ -36,8 +36,14 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config_path: std::path::PathBuf, db_path: std::path::PathBuf) -> AppResult<Self> {
+        let config = ConfigStore::load(config_path)?;
+        // Startup auto-sync: link any unregistered provider models to the registry
+        config.write(|c| {
+            c.model_registry.sync_from_providers(&mut c.providers);
+            Ok(())
+        })?;
         Ok(Self {
-            config: ConfigStore::load(config_path)?,
+            config,
             logs: LogStore::open(db_path)?,
             gateway: GatewayHandle::new(),
             app_handle: RwLock::new(None),
@@ -76,6 +82,10 @@ impl AppState {
             Ok(())
         });
         self.config.read(|c| c.providers.clone())
+    }
+
+    pub fn model_registry(&self) -> crate::models::ModelRegistry {
+        self.config.read(|c| c.model_registry.clone())
     }
 
     pub fn list_project_profiles(&self) -> Vec<ProjectProfile> {
@@ -314,8 +324,10 @@ impl AppState {
     }
 
     pub fn append_log(&self, mut entry: RequestLogEntry, detail: crate::models::RequestLogDetailPayload) {
-        let providers = self.config.read(|config| config.providers.clone());
-        crate::pricing::apply_estimated_cost(&mut entry, &providers);
+        let (providers, registry) = self.config.read(|config| {
+            (config.providers.clone(), config.model_registry.clone())
+        });
+        crate::pricing::apply_estimated_cost(&mut entry, &providers, &registry);
 
         if let Err(err) = self.logs.append(&entry, &detail) {
             tracing::error!("Failed to append request log: {err}");
@@ -346,11 +358,16 @@ impl AppState {
         })
     }
 
-    pub fn request_logs(&self, limit: usize) -> Vec<RequestLogEntry> {
-        self.logs.list(limit).unwrap_or_else(|err| {
+    pub fn request_logs(&self, limit: usize, offset: usize) -> (Vec<RequestLogEntry>, i64) {
+        let count = self.logs.count().unwrap_or_else(|err| {
+            tracing::error!("Failed to count request logs: {err}");
+            0
+        });
+        let logs = self.logs.list(limit, offset).unwrap_or_else(|err| {
             tracing::error!("Failed to read request logs: {err}");
             Vec::new()
-        })
+        });
+        (logs, count)
     }
 
     pub fn usage_summary(
@@ -368,8 +385,11 @@ impl AppState {
                 tracing::error!("Failed to read request logs for usage summary: {err}");
                 Vec::new()
             });
+        let (providers, registry) = self.config.read(|config| {
+            (config.providers.clone(), config.model_registry.clone())
+        });
         let mut summary =
-            usage::summarize_logs_with_granularity(&logs, &self.config.read(|config| config.providers.clone()), query.granularity);
+            usage::summarize_logs_with_granularity(&logs, &providers, &registry, query.granularity);
         let persisted = self
             .logs
             .list_client_sessions(
@@ -401,8 +421,54 @@ impl AppState {
     }
 
     pub fn list_client_session_overviews(&self, limit: usize) -> AppResult<Vec<crate::models::ClientSessionOverview>> {
-        let providers = self.config.read(|config| config.providers.clone());
-        sessions::list_client_session_overviews(&self.logs, &providers, limit)
+        let (providers, registry) = self.config.read(|config| {
+            (config.providers.clone(), config.model_registry.clone())
+        });
+        sessions::list_client_session_overviews(&self.logs, &providers, &registry, limit)
+    }
+
+    /// 删除 archive_after_days 天前的请求日志明细，统计信息保留在聚合表中。
+    pub fn run_archive(&self) -> usize {
+        let days = self.config.read(|c| c.settings.archive_after_days);
+        if days == 0 {
+            return 0;
+        }
+        let cutoff = (chrono::Utc::now() - chrono::Duration::days(days as i64))
+            .format("%Y-%m-%dT%H:%M:%S%.fZ")
+            .to_string();
+        match self.logs.archive_old_logs(&cutoff) {
+            Ok(count) => {
+                if count > 0 {
+                    tracing::info!("Archived {count} request logs older than {days} days");
+                }
+                count
+            }
+            Err(err) => {
+                tracing::error!("Failed to archive old logs: {err}");
+                0
+            }
+        }
+    }
+
+    /// 删除指定日期之前的请求日志明细。
+    pub fn archive_before(&self, before: &str) -> usize {
+        match self.logs.archive_old_logs(before) {
+            Ok(count) => {
+                if count > 0 {
+                    tracing::info!("Archived {count} request logs before {before}");
+                }
+                count
+            }
+            Err(err) => {
+                tracing::error!("Failed to archive logs before {before}: {err}");
+                0
+            }
+        }
+    }
+
+    /// 返回数据库文件大小（字节）。
+    pub fn db_size(&self) -> u64 {
+        self.logs.db_size()
     }
 }
 

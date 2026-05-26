@@ -2,6 +2,7 @@
 import { onMounted, reactive, ref } from "vue";
 import { useMessage } from "naive-ui";
 import SettingsAppearancePanel from "../components/settings/SettingsAppearancePanel.vue";
+import SettingsArchivePanel from "../components/settings/SettingsArchivePanel.vue";
 import SettingsGatewayPanel from "../components/settings/SettingsGatewayPanel.vue";
 import SettingsStoragePanel from "../components/settings/SettingsStoragePanel.vue";
 import SettingsVaultPanel from "../components/settings/SettingsVaultPanel.vue";
@@ -9,13 +10,14 @@ import { useAppearance } from "../composables/useAppearance";
 import { api } from "../api";
 import type { AppearanceMode, AppSettings, GatewayStatus, VaultStatus } from "../types";
 
-type SettingsSection = "appearance" | "gateway" | "vault" | "storage";
+type SettingsSection = "appearance" | "gateway" | "vault" | "archive" | "storage";
 
 const iconMap: Record<SettingsSection, string> = {
   appearance: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`,
   gateway: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>`,
   vault: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
   storage: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>`,
+  archive: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>`,
 };
 
 const menuItems: {
@@ -26,6 +28,7 @@ const menuItems: {
   { id: "appearance", label: "外观", desc: "主题与配色" },
   { id: "gateway", label: "Gateway", desc: "地址与启动" },
   { id: "vault", label: "安全与凭证", desc: "API Key 加密" },
+  { id: "archive", label: "日志归档", desc: "清理过期日志" },
   { id: "storage", label: "数据存储", desc: "文件位置" },
 ];
 
@@ -35,6 +38,7 @@ const settings = reactive<AppSettings>({
   auto_start_gateway: true,
   bind_address: "127.0.0.1",
   appearance: "dark",
+  archive_after_days: 0,
 });
 const gateway = ref<GatewayStatus | null>(null);
 const vaultStatus = ref<VaultStatus>({
@@ -98,6 +102,17 @@ function onVaultUpdated(status: VaultStatus) {
   vaultStatus.value = status;
 }
 
+async function onArchiveUpdate(days: number) {
+  settings.archive_after_days = days;
+  try {
+    await api.updateSettings({ ...settings });
+    message.success(days === 0 ? "已关闭自动归档" : `已设置 ${days} 天后自动归档`);
+  } catch (err) {
+    message.error(String(err));
+    await refresh();
+  }
+}
+
 onMounted(refresh);
 
 defineExpose({ refresh });
@@ -148,6 +163,11 @@ defineExpose({ refresh });
         v-else-if="activeSection === 'vault'"
         ref="vaultPanelRef"
         @updated="onVaultUpdated"
+      />
+      <SettingsArchivePanel
+        v-else-if="activeSection === 'archive'"
+        :archive-after-days="settings.archive_after_days"
+        @update="onArchiveUpdate"
       />
       <SettingsStoragePanel v-else-if="activeSection === 'storage'" />
     </div>

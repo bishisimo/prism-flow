@@ -16,7 +16,45 @@ export interface ModelAlias {
   id: string;
   aliases: string[];
   tier?: ClaudeModelTier;
+  registry_id?: string;
   pricing?: ModelPricing;
+  max_context?: number;
+}
+
+export interface ModelDefinition {
+  id: string;
+  display_name: string;
+  family: string;
+  aliases: string[];
+  protocol?: ProviderProtocol;
+  pricing?: ModelPricing;
+  max_context?: number;
+  max_output?: number;
+  supports_streaming?: boolean;
+  supports_tools?: boolean;
+  supports_vision?: boolean;
+  deprecated: boolean;
+  successor?: string;
+}
+
+export interface ModelRegistry {
+  models: ModelDefinition[];
+}
+
+export interface UpsertModelDefinitionPayload {
+  id?: string;
+  display_name: string;
+  family: string;
+  aliases?: string[];
+  protocol?: ProviderProtocol;
+  pricing?: ModelPricing;
+  max_context?: number;
+  max_output?: number;
+  supports_streaming?: boolean;
+  supports_tools?: boolean;
+  supports_vision?: boolean;
+  deprecated?: boolean;
+  successor?: string;
 }
 
 export interface ProviderCapabilities {
@@ -126,6 +164,7 @@ export interface AppSettings {
   auto_start_gateway: boolean;
   bind_address: string;
   appearance: AppearanceMode;
+  archive_after_days: number;
 }
 
 export interface RequestLogEntry {
@@ -153,6 +192,11 @@ export interface RequestLogEntry {
   message_count: number;
   turn_number: number;
   is_multi_turn: boolean;
+}
+
+export interface PagedRequestLogs {
+  data: RequestLogEntry[];
+  total: number;
 }
 
 export interface LogContentNode {
@@ -331,6 +375,7 @@ export type ViewId =
   | "provider-edit"
   | "projects"
   | "project-edit"
+  | "model-registry"
   | "usage"
   | "sessions"
   | "logs"

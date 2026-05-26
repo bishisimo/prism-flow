@@ -5,16 +5,19 @@ import type {
   ClientSetup,
   ClientSessionOverview,
   GatewayStatus,
+  ModelDefinition,
+  ModelRegistry,
   ProjectProfile,
   Provider,
   ProviderTestResult,
-  RequestLogEntry,
+  PagedRequestLogs,
   RequestLogDetailView,
   ResolvedRoute,
   SelfCheckCommand,
   SelfCheckReport,
   UsageSummary,
   UsageSummaryQuery,
+  UpsertModelDefinitionPayload,
   UpsertProjectProfilePayload,
   CcIntegrationResult,
   CodexIntegrationResult,
@@ -40,8 +43,8 @@ export const api = {
     backendInvoke<ProviderTestResult>("test_provider", { id, apiKey: apiKey || null }),
   testProviderDraft: (payload: UpsertProviderPayload) =>
     backendInvoke<ProviderTestResult>("test_provider_draft", { payload }),
-  getRequestLogs: (limit?: number) =>
-    backendInvoke<RequestLogEntry[]>("get_request_logs", { limit }),
+  getRequestLogs: (limit?: number, offset?: number) =>
+    backendInvoke<PagedRequestLogs>("get_request_logs", { limit: limit ?? null, offset: offset ?? null }),
   getRequestLogDetail: (id: string) =>
     backendInvoke<RequestLogDetailView>("get_request_log_detail", { id }),
   getClientSetup: () => backendInvoke<ClientSetup>("get_client_setup"),
@@ -90,6 +93,10 @@ export const api = {
     backendInvoke<ClientSessionOverview[]>("list_client_session_overviews", {
       limit: limit ?? null,
     }),
+  runLogArchive: () => backendInvoke<number>("run_log_archive"),
+  runLogArchiveBefore: (before: string) =>
+    backendInvoke<number>("run_log_archive_before", { before }),
+  getDbSize: () => backendInvoke<number>("get_db_size"),
   getVaultStatus: () => backendInvoke<VaultStatus>("get_vault_status"),
   unlockVault: (password: string, rememberInKeychain = false) =>
     backendInvoke<VaultStatus>("unlock_vault", {
@@ -111,4 +118,12 @@ export const api = {
         new_password: newPassword,
       },
     }),
+  getModelRegistry: () => backendInvoke<ModelRegistry>("get_model_registry"),
+  listModelDefinitions: () => backendInvoke<ModelDefinition[]>("list_model_definitions"),
+  upsertModelDefinition: (payload: UpsertModelDefinitionPayload) =>
+    backendInvoke<ModelDefinition>("upsert_model_definition", { payload }),
+  deleteModelDefinition: (id: string) =>
+    backendInvoke<void>("delete_model_definition", { id }),
+  syncModelsToRegistry: () =>
+    backendInvoke<number>("sync_models_to_registry"),
 };
