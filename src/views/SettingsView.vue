@@ -130,7 +130,6 @@ defineExpose({ refresh });
       <SettingsGatewayPanel
         v-else-if="activeSection === 'gateway'"
         :settings="settings"
-        :gateway="gateway"
         :saving="saving"
         @save="saveGatewaySettings"
       />

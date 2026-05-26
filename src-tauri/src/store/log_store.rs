@@ -429,14 +429,15 @@ impl LogStore {
         let mut stmt = conn.prepare(
             "
             SELECT
-                conversation_key, client, workspace, profile_id, provider_id,
-                client_session_id, thread_id,
-                started_at, last_seen_at,
-                request_count, input_tokens, output_tokens, total_tokens,
-                estimated_cost_usd
-            FROM conversations
-            WHERE client_session_id = ?1
-            ORDER BY last_seen_at DESC
+                c.conversation_key, c.client, c.workspace, c.profile_id, c.provider_id,
+                c.client_session_id, c.thread_id,
+                c.started_at, c.last_seen_at,
+                c.request_count, c.input_tokens, c.output_tokens, c.total_tokens,
+                c.estimated_cost_usd
+            FROM client_session_conversations j
+            JOIN conversations c ON c.conversation_key = j.conversation_key
+            WHERE j.session_id = ?1
+            ORDER BY c.last_seen_at DESC
             ",
         )?;
         let rows = stmt.query_map([session_id], conversation_row_mapper)?;

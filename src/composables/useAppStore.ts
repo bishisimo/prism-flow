@@ -76,6 +76,12 @@ function createAppStore() {
       const snapshot = await api.getBootstrap();
       applySnapshot(snapshot);
       phase.value = "ready";
+
+      if (snapshot.settings.auto_start_gateway && !snapshot.gateway.running) {
+        setTimeout(() => {
+          void refreshGateway();
+        }, 1500);
+      }
     } catch (error) {
       applyOfflineDefaults(formatBackendError(error));
     }

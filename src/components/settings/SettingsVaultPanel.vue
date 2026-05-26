@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { CSSProperties, onMounted, ref } from "vue";
 import {
   NButton,
   NCheckbox,
@@ -33,6 +33,24 @@ const confirmMasterPassword = ref("");
 const currentMasterPassword = ref("");
 const changeMasterPassword = ref("");
 const confirmChangeMasterPassword = ref("");
+
+const showInfo = ref(false);
+const infoTooltipStyle = ref<CSSProperties>({});
+
+function onInfoEnter(e: MouseEvent) {
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  infoTooltipStyle.value = {
+    position: "fixed",
+    top: `${rect.bottom + 6}px`,
+    left: `${rect.left + rect.width / 2}px`,
+    transform: "translateX(-50%)",
+  };
+  showInfo.value = true;
+}
+
+function onInfoLeave() {
+  showInfo.value = false;
+}
 
 async function refresh() {
   vaultStatus.value = await api.getVaultStatus();
@@ -165,7 +183,12 @@ defineExpose({ refresh });
     </header>
 
     <div class="vault-status-row">
-      <NText>凭证库状态</NText>
+      <div class="vault-status-label">
+        <NText>凭证库状态</NText>
+        <span class="info-trigger" @mouseenter="onInfoEnter" @mouseleave="onInfoLeave">
+          <span class="info-icon">?</span>
+        </span>
+      </div>
       <NSpace :size="8">
         <NTag :type="vaultStatus.locked ? 'warning' : 'success'" size="small">
           {{ vaultStatus.locked ? "已锁定" : "已解锁" }}
@@ -177,10 +200,16 @@ defineExpose({ refresh });
       </NSpace>
     </div>
 
-    <NText depth="3" class="settings-hint block">
-      API Key 保存在本机 Stronghold 快照，不会写入配置文件。
-      启用主密码后，Gateway 在解锁前无法转发请求。
-    </NText>
+    <Teleport to="body">
+      <div
+        v-if="showInfo"
+        class="info-tooltip-fixed"
+        :style="infoTooltipStyle"
+      >
+        API Key 保存在本机 Stronghold 快照，不会写入配置文件。
+        启用主密码后，Gateway 在解锁前无法转发请求。
+      </div>
+    </Teleport>
 
     <template v-if="vaultStatus.uses_master_password && vaultStatus.locked">
       <NForm label-placement="top" class="vault-form">
@@ -299,9 +328,35 @@ defineExpose({ refresh });
   font-size: 13px;
 }
 
-.settings-hint.block {
-  display: block;
-  margin-bottom: 16px;
+.vault-status-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.info-trigger {
+  display: inline-flex;
+  cursor: help;
+}
+
+.info-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  color: var(--bg);
+  font-size: 0.6rem;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0.6;
+  transition: opacity var(--transition);
+}
+
+.info-trigger:hover .info-icon {
+  opacity: 1;
 }
 
 .vault-status-row {
@@ -339,5 +394,21 @@ defineExpose({ refresh });
     flex-direction: column;
     align-items: flex-start;
   }
+}
+</style>
+
+<style>
+.info-tooltip-fixed {
+  width: 260px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  z-index: 9999;
+  pointer-events: none;
 }
 </style>

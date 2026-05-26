@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { NButton, NCheckbox, NForm, NFormItem, NInput, NInputNumber, NSpace, NText } from "naive-ui";
-import type { AppSettings, GatewayStatus } from "../../types";
+import type { AppSettings } from "../../types";
 
 defineProps<{
   settings: AppSettings;
-  gateway: GatewayStatus | null;
   saving: boolean;
 }>();
 
@@ -44,9 +43,6 @@ const emit = defineEmits<{
         <NButton type="primary" :loading="saving" @click="emit('save')">
           保存设置
         </NButton>
-        <NText depth="3" class="settings-hint">
-          当前 Gateway URL：{{ gateway?.url ?? "—" }}
-        </NText>
         <NText depth="3" class="settings-hint">
           修改端口后若 Gateway 已在运行，需重启 Gateway 才能生效。
         </NText>

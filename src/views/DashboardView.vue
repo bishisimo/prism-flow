@@ -2,14 +2,14 @@
 import { onMounted, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
+import { useAppStore } from "../composables/useAppStore";
 import type {
   ClientSetup,
-  GatewayStatus,
   RequestLogEntry,
   SelfCheckReport,
 } from "../types";
 
-const gateway = ref<GatewayStatus | null>(null);
+const store = useAppStore();
 const clientSetup = ref<ClientSetup | null>(null);
 const logs = ref<RequestLogEntry[]>([]);
 const profileCount = ref(0);
@@ -24,7 +24,7 @@ const ccMessage = ref("");
 const message = ref("");
 
 async function refresh() {
-  gateway.value = await api.getGatewayStatus();
+  await store.refreshGateway();
   clientSetup.value = await api.getClientSetup();
   logs.value = await api.getRequestLogs(8);
   const [profiles, providers] = await Promise.all([
@@ -67,9 +67,12 @@ async function toggleGateway() {
   loading.value = true;
   message.value = "";
   try {
-    gateway.value = gateway.value?.running
-      ? await api.stopGateway()
-      : await api.startGateway();
+    if (store.gateway.value.running) {
+      await api.stopGateway();
+    } else {
+      await api.startGateway();
+    }
+    store.refreshGateway();
     clientSetup.value = await api.getClientSetup();
   } catch (err) {
     message.value = String(err);
@@ -91,7 +94,7 @@ defineExpose({ refresh });
 <template>
   <div class="grid-3">
     <div class="metric">
-      <div class="metric-val">{{ gateway?.running ? "运行中" : "已停止" }}</div>
+      <div class="metric-val">{{ store.gateway.value.running ? "运行中" : "已停止" }}</div>
       <div class="metric-label">Gateway 状态</div>
     </div>
     <div class="metric">
@@ -110,11 +113,11 @@ defineExpose({ refresh });
       <div class="btn-row">
         <button
           class="btn"
-          :class="gateway?.running ? 'btn-danger' : 'btn-primary'"
+          :class="store.gateway.value.running ? 'btn-danger' : 'btn-primary'"
           :disabled="loading"
           @click="toggleGateway"
         >
-          {{ gateway?.running ? "停止 Gateway" : "启动 Gateway" }}
+          {{ store.gateway.value.running ? "停止 Gateway" : "启动 Gateway" }}
         </button>
         <button class="btn btn-primary" :disabled="checking" @click="runSelfCheck">
           {{ checking ? "自检中…" : "运行自检" }}
@@ -137,15 +140,17 @@ defineExpose({ refresh });
 
   <div class="grid-2">
     <div class="panel">
-      <div class="panel-title">Claude Code 集成</div>
-      <p class="panel-hint">
-        写入 <code>~/.claude/settings.json</code>（仅需一次）：Gateway 地址、Session Hook 与 Bearer 认证。
-        安装后在「项目路由」为各目录配置 Provider；切换项目时 CC 自动上报目录并匹配路由。
-      </p>
-      <p v-if="ccIntegrationInstalled" class="panel-hint">
-        已安装。若 Gateway 地址变更，可重新安装以更新配置。
-      </p>
-      <div class="cc-integration-actions">
+      <div class="panel-title">
+        <span>Claude Code 集成</span>
+        <span class="info-trigger">
+          <span class="info-icon">?</span>
+          <span class="info-tooltip">
+            写入 <code>~/.claude/settings.json</code>（仅需一次）：Gateway 地址、Session Hook 与 Bearer 认证。
+            安装后在「项目路由」为各目录配置 Provider；切换项目时 CC 自动上报目录并匹配路由。
+          </span>
+        </span>
+      </div>
+      <div class="cc-status-row">
         <span v-if="ccIntegrationInstalled" class="cc-installed-badge">已安装 ✓</span>
         <button
           v-if="!ccIntegrationInstalled"
@@ -164,6 +169,7 @@ defineExpose({ refresh });
           {{ ccInstalling ? "更新中…" : "重新安装" }}
         </button>
       </div>
+      <p v-if="ccIntegrationInstalled" class="cc-status-hint">若 Gateway 地址变更，可重新安装以更新配置。</p>
       <p v-if="ccMessage" class="panel-hint cc-message">{{ ccMessage }}</p>
     </div>
     <div class="panel">
@@ -256,23 +262,93 @@ defineExpose({ refresh });
   word-break: break-word;
 }
 
-.panel-hint {
-  margin: 0 0 12px;
-  color: var(--text-dim);
-  font-size: 0.82rem;
-  line-height: 1.5;
-}
-
-.panel-hint code {
-  font-family: var(--mono);
-  font-size: 0.84rem;
-}
-
-.cc-integration-actions {
+.panel-title {
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.info-trigger {
+  position: relative;
+  display: inline-flex;
+  cursor: help;
+}
+
+.info-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  color: var(--bg);
+  font-size: 0.6rem;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0.6;
+  transition: opacity var(--transition);
+}
+
+.info-trigger:hover .info-icon {
+  opacity: 1;
+}
+
+.info-tooltip {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 260px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 400;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--transition);
+  z-index: 100;
+}
+
+.info-tooltip::before {
+  content: "";
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-bottom-color: var(--border);
+}
+
+.info-trigger:hover .info-tooltip {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.info-tooltip code {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--accent);
+}
+
+.cc-status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.cc-status-hint {
+  margin: 8px 0 0;
+  color: var(--text-dim);
+  font-size: 0.82rem;
 }
 
 .cc-installed-badge {

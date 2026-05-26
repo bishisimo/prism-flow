@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NForm, NFormItem, NRadioButton, NRadioGroup, NText } from "naive-ui";
+import { NForm, NFormItem, NRadioButton, NRadioGroup } from "naive-ui";
 import type { AppearanceMode } from "../../types";
 
 defineProps<{
@@ -36,9 +36,6 @@ const emit = defineEmits<{
         </NRadioGroup>
       </NFormItem>
     </NForm>
-    <NText depth="3" class="settings-hint">
-      外观设置会保存在应用配置中，下次启动时自动恢复。
-    </NText>
   </div>
 </template>
 
@@ -59,9 +56,4 @@ const emit = defineEmits<{
   line-height: 1.5;
 }
 
-.settings-hint {
-  display: block;
-  font-size: 13px;
-  margin-top: 12px;
-}
 </style>

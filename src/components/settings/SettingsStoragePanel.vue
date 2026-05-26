@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { NText } from "naive-ui";
 </script>
 
 <template>
@@ -9,26 +8,32 @@ import { NText } from "naive-ui";
       <p class="settings-panel-desc">配置文件与密钥的本地存放位置。</p>
     </header>
 
-    <div class="storage-block">
-      <h3 class="storage-label">Provider 配置</h3>
-      <NText depth="3" class="storage-text">
-        保存在系统应用配置目录的 <code>config.json</code>，包含 Base URL、模型列表等（不含 API Key）。
-      </NText>
-    </div>
-
-    <div class="storage-block">
-      <h3 class="storage-label">API Key</h3>
-      <NText depth="3" class="storage-text">
-        单独保存在 Stronghold 加密快照 <code>secrets.hold</code>，不会写入配置文件。
-      </NText>
-    </div>
-
-    <div class="storage-block">
-      <h3 class="storage-label">请求日志</h3>
-      <NText depth="3" class="storage-text">
-        保存在应用数据目录的 <code>code-flow.db</code>。
-      </NText>
-    </div>
+    <table class="storage-table">
+      <thead>
+        <tr>
+          <th>数据类型</th>
+          <th>存储位置</th>
+          <th>说明</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="storage-tag config">Provider 配置</span></td>
+          <td><code>config.json</code></td>
+          <td>Base URL、模型列表等（不含 API Key）</td>
+        </tr>
+        <tr>
+          <td><span class="storage-tag key">API Key</span></td>
+          <td><code>secrets.hold</code></td>
+          <td>Stronghold 加密快照，不写入配置文件</td>
+        </tr>
+        <tr>
+          <td><span class="storage-tag log">请求日志</span></td>
+          <td><code>code-flow.db</code></td>
+          <td>SQLite 数据库</td>
+        </tr>
+      </tbody>
+    </table>
   </div>
 </template>
 
@@ -49,31 +54,65 @@ import { NText } from "naive-ui";
   line-height: 1.5;
 }
 
-.storage-block {
-  padding: 14px 16px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius);
-  background: var(--bg-panel);
-  margin-bottom: 12px;
-}
-
-.storage-block:last-child {
-  margin-bottom: 0;
-}
-
-.storage-label {
+.storage-table {
+  width: 100%;
+  border-collapse: collapse;
   font-size: 13px;
+}
+
+.storage-table th {
+  text-align: left;
+  padding: 8px 12px;
   font-weight: 600;
-  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
 }
 
-.storage-text {
-  font-size: 13px;
-  line-height: 1.6;
+.storage-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
 }
 
-.storage-text code {
+.storage-table tr:last-child td {
+  border-bottom: none;
+}
+
+.storage-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.storage-tag.config {
+  background: rgba(59, 130, 246, 0.1);
+  color: #3b82f6;
+}
+
+.storage-tag.key {
+  background: rgba(234, 179, 8, 0.1);
+  color: #eab308;
+}
+
+.storage-tag.log {
+  background: rgba(34, 197, 94, 0.1);
+  color: #22c55e;
+}
+
+.storage-table code {
   font-family: var(--mono);
   font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--bg-panel);
+}
+
+.storage-table td:last-child {
+  color: var(--text-muted);
 }
 </style>
