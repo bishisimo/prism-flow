@@ -11,6 +11,13 @@ import type { AppearanceMode, AppSettings, GatewayStatus, VaultStatus } from "..
 
 type SettingsSection = "appearance" | "gateway" | "vault" | "storage";
 
+const iconMap: Record<SettingsSection, string> = {
+  appearance: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`,
+  gateway: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>`,
+  vault: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+  storage: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>`,
+};
+
 const menuItems: {
   id: SettingsSection;
   label: string;
@@ -99,6 +106,7 @@ defineExpose({ refresh });
 <template>
   <div class="settings-layout">
     <nav class="settings-menu" aria-label="设置模块">
+      <div class="settings-menu-header">设置</div>
       <button
         v-for="item in menuItems"
         :key="item.id"
@@ -107,16 +115,19 @@ defineExpose({ refresh });
         :class="{ active: activeSection === item.id }"
         @click="selectSection(item.id)"
       >
-        <span class="settings-menu-label">
-          {{ item.label }}
-          <span
-            v-if="item.id === 'vault' && vaultStatus.locked"
-            class="settings-menu-badge"
-          >
-            已锁定
+        <span class="settings-menu-icon" v-html="iconMap[item.id]" />
+        <span class="settings-menu-text">
+          <span class="settings-menu-label">
+            {{ item.label }}
+            <span
+              v-if="item.id === 'vault' && vaultStatus.locked"
+              class="settings-menu-badge"
+            >
+              已锁定
+            </span>
           </span>
+          <span class="settings-menu-desc">{{ item.desc }}</span>
         </span>
-        <span class="settings-menu-desc">{{ item.desc }}</span>
       </button>
     </nav>
 
@@ -146,7 +157,7 @@ defineExpose({ refresh });
 <style scoped>
 .settings-layout {
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-columns: 220px minmax(0, 1fr);
   gap: 0;
   min-height: 360px;
   border: 1px solid var(--border-subtle);
@@ -158,29 +169,40 @@ defineExpose({ refresh });
 .settings-menu {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 12px 10px;
+  gap: 2px;
+  padding: 14px 10px;
   border-right: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
 }
 
+.settings-menu-header {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+  padding: 4px 14px 10px;
+}
+
 .settings-menu-item {
   display: flex;
-  flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
+  gap: 10px;
   width: 100%;
   padding: 10px 12px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-muted);
   text-align: left;
-  transition: background 0.15s, color 0.15s;
+  transition:
+    background var(--transition),
+    color var(--transition);
+  position: relative;
 }
 
 .settings-menu-item:hover {
-  background: var(--accent-soft);
+  background: var(--bg-hover);
   color: var(--text);
 }
 
@@ -189,22 +211,60 @@ defineExpose({ refresh });
   color: var(--text);
 }
 
-.settings-menu-item.active .settings-menu-label {
+.settings-menu-item.active::before {
+  content: "";
+  position: absolute;
+  inset: 6px auto 6px 0;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+
+.settings-menu-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  opacity: 0.6;
+  transition: opacity var(--transition), color var(--transition);
+}
+
+.settings-menu-item:hover .settings-menu-icon,
+.settings-menu-item.active .settings-menu-icon {
+  opacity: 1;
+}
+
+.settings-menu-item.active .settings-menu-icon {
   color: var(--accent);
-  font-weight: 600;
+}
+
+.settings-menu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .settings-menu-label {
   font-size: 13px;
+  font-weight: 500;
   line-height: 1.3;
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
+.settings-menu-item.active .settings-menu-label {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .settings-menu-desc {
   font-size: 11px;
-  opacity: 0.85;
+  color: var(--text-dim);
   line-height: 1.3;
 }
 
@@ -239,11 +299,29 @@ defineExpose({ refresh });
     border-right: none;
     border-bottom: 1px solid var(--border-subtle);
     padding: 8px;
+    gap: 4px;
+  }
+
+  .settings-menu-header {
+    display: none;
   }
 
   .settings-menu-item {
     flex: 0 0 auto;
-    min-width: 120px;
+    min-width: 100px;
+    padding: 8px 12px;
+  }
+
+  .settings-menu-item.active::before {
+    inset: auto auto 0 6px;
+    right: 6px;
+    width: auto;
+    height: 3px;
+    border-radius: 3px 3px 0 0;
+  }
+
+  .settings-menu-icon {
+    display: none;
   }
 
   .settings-content {

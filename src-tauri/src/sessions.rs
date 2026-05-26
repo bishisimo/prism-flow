@@ -67,6 +67,8 @@ fn build_session_overview(
         request_count: session.request_count,
         input_tokens: session.input_tokens,
         output_tokens: session.output_tokens,
+        cache_read_tokens: session.cache_read_tokens,
+        cache_write_tokens: session.cache_write_tokens,
         total_tokens: session.total_tokens,
         estimated_cost_usd: session.estimated_cost_usd,
         conversations: conversation_overviews,
@@ -95,7 +97,7 @@ fn build_conversation_overview(
     Ok(SessionConversationOverview {
         conversation_key: conversation.conversation_key.clone(),
         summary,
-        turn_count: conversation.request_count,
+        turn_count: conversation.turn_count.max(1),
         model,
         input_tokens: conversation.input_tokens,
         output_tokens: conversation.output_tokens,
@@ -239,6 +241,7 @@ mod tests {
                 is_multi_turn: false,
                 has_system: false,
                 has_tool_use: false,
+                debug_client_session_id: None,
             },
         };
         assert_eq!(

@@ -21,6 +21,9 @@ const selfCheck = ref<SelfCheckReport | null>(null);
 const ccIntegrationInstalled = ref(false);
 const ccInstalling = ref(false);
 const ccMessage = ref("");
+const codexIntegrationInstalled = ref(false);
+const codexInstalling = ref(false);
+const codexMessage = ref("");
 const message = ref("");
 
 async function refresh() {
@@ -34,6 +37,7 @@ async function refresh() {
   profileCount.value = profiles.filter((p) => p.enabled).length;
   providerCount.value = providers.filter((p) => p.enabled).length;
   ccIntegrationInstalled.value = await api.getClaudeCodeIntegrationInstalled();
+  codexIntegrationInstalled.value = await api.getCodexIntegrationInstalled();
 }
 
 async function installCcIntegration() {
@@ -47,6 +51,20 @@ async function installCcIntegration() {
     ccMessage.value = String(err);
   } finally {
     ccInstalling.value = false;
+  }
+}
+
+async function installCodexIntegration() {
+  codexInstalling.value = true;
+  codexMessage.value = "";
+  try {
+    const result = await api.installCodexIntegration();
+    codexIntegrationInstalled.value = result.ok;
+    codexMessage.value = result.message;
+  } catch (err) {
+    codexMessage.value = String(err);
+  } finally {
+    codexInstalling.value = false;
   }
 }
 
@@ -139,7 +157,7 @@ defineExpose({ refresh });
   </div>
 
   <div class="grid-2">
-    <div class="panel">
+    <div class="panel integration-card">
       <div class="panel-title">
         <span>Claude Code 集成</span>
         <span class="info-trigger">
@@ -169,14 +187,44 @@ defineExpose({ refresh });
           {{ ccInstalling ? "更新中…" : "重新安装" }}
         </button>
       </div>
-      <p v-if="ccIntegrationInstalled" class="cc-status-hint">若 Gateway 地址变更，可重新安装以更新配置。</p>
-      <p v-if="ccMessage" class="panel-hint cc-message">{{ ccMessage }}</p>
+      <div class="integration-card-footer">
+        <p v-if="ccIntegrationInstalled" class="cc-status-hint">若 Gateway 地址变更，可重新安装以更新配置。</p>
+        <p v-if="ccMessage" class="panel-hint cc-message">{{ ccMessage }}</p>
+      </div>
     </div>
-    <div class="panel">
-      <div class="panel-title">Codex / OpenAI 接入</div>
-      <div class="code-block">{{ clientSetup?.codex_hint }}</div>
-      <div class="code-block" style="margin-top: 10px">
-        OPENAI_BASE_URL={{ clientSetup?.openai.OPENAI_BASE_URL }}
+    <div class="panel integration-card">
+      <div class="panel-title">
+        <span>Codex / OpenAI 接入</span>
+        <span class="info-trigger">
+          <span class="info-icon">?</span>
+          <span class="info-tooltip">
+            写入 <code>~/.codex/config.toml</code> 的 <code>base_url</code> 指向 Gateway。
+            安装后 Codex 自动通过网关路由请求。
+          </span>
+        </span>
+      </div>
+      <div class="cc-status-row">
+        <span v-if="codexIntegrationInstalled" class="cc-installed-badge">已安装 ✓</span>
+        <button
+          v-if="!codexIntegrationInstalled"
+          class="btn btn-primary"
+          :disabled="codexInstalling"
+          @click="installCodexIntegration"
+        >
+          {{ codexInstalling ? "安装中…" : "安装 Codex 集成" }}
+        </button>
+        <button
+          v-else
+          class="btn"
+          :disabled="codexInstalling"
+          @click="installCodexIntegration"
+        >
+          {{ codexInstalling ? "更新中…" : "重新安装" }}
+        </button>
+      </div>
+      <div class="integration-card-footer">
+        <p v-if="codexIntegrationInstalled" class="cc-status-hint">若 Gateway 地址变更，可重新安装以更新配置。</p>
+        <p v-if="codexMessage" class="panel-hint cc-message">{{ codexMessage }}</p>
       </div>
     </div>
   </div>
@@ -367,5 +415,15 @@ defineExpose({ refresh });
   margin-top: 12px;
   margin-bottom: 0;
   color: var(--text-muted);
+}
+
+.integration-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.integration-card-footer {
+  margin-top: auto;
+  min-height: 20px;
 }
 </style>

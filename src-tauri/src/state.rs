@@ -277,6 +277,14 @@ impl AppState {
         crate::cc_integration::is_global_integration_installed()
     }
 
+    pub fn install_codex_integration(&self) -> AppResult<crate::codex_integration::CodexIntegrationResult> {
+        crate::codex_integration::install_codex_integration(&self.gateway_status().url)
+    }
+
+    pub fn codex_integration_installed(&self) -> bool {
+        crate::codex_integration::is_codex_integration_installed(&self.gateway_status().url)
+    }
+
     pub fn delete_project_profile(&self, id: &str) -> AppResult<()> {
         self.config.write(|config| {
             config.project_profiles.retain(|p| p.id != id);

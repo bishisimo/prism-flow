@@ -95,6 +95,12 @@ export interface CcIntegrationResult {
   message: string;
 }
 
+export interface CodexIntegrationResult {
+  ok: boolean;
+  settings_path: string;
+  message: string;
+}
+
 export interface ResolvedRoute {
   provider_id: string;
   model: string;
@@ -164,6 +170,7 @@ export interface ConversationAnalysis {
   is_multi_turn: boolean;
   has_system: boolean;
   has_tool_use: boolean;
+  debug_client_session_id?: string | null;
 }
 
 export interface RequestLogDetailView {
@@ -308,6 +315,8 @@ export interface ClientSessionOverview {
   request_count: number;
   input_tokens: number;
   output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
   total_tokens: number;
   estimated_cost_usd: number;
   conversations: SessionConversationOverview[];

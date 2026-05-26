@@ -140,6 +140,8 @@ impl LogStore {
 
         let input = entry.input_tokens.unwrap_or(0) as i64;
         let output = entry.output_tokens.unwrap_or(0) as i64;
+        let cache_read = entry.cache_read_tokens.unwrap_or(0) as i64;
+        let cache_write = entry.cache_write_tokens.unwrap_or(0) as i64;
         let total = entry.total_tokens.unwrap_or(input as u64 + output as u64) as i64;
         let cost = entry.estimated_cost_usd.unwrap_or(0.0);
 
@@ -148,8 +150,9 @@ impl LogStore {
             INSERT INTO client_sessions (
                 session_id, client, workspace, profile_id, provider_id,
                 started_at, last_seen_at,
-                request_count, input_tokens, output_tokens, total_tokens, estimated_cost_usd
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, ?7, ?8, ?9, ?10)
+                request_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                total_tokens, estimated_cost_usd
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?12)
             ON CONFLICT(session_id) DO UPDATE SET
                 client = COALESCE(excluded.client, client_sessions.client),
                 workspace = CASE
@@ -180,6 +183,8 @@ impl LogStore {
                 request_count = client_sessions.request_count + 1,
                 input_tokens = client_sessions.input_tokens + excluded.input_tokens,
                 output_tokens = client_sessions.output_tokens + excluded.output_tokens,
+                cache_read_tokens = client_sessions.cache_read_tokens + excluded.cache_read_tokens,
+                cache_write_tokens = client_sessions.cache_write_tokens + excluded.cache_write_tokens,
                 total_tokens = client_sessions.total_tokens + excluded.total_tokens,
                 estimated_cost_usd = client_sessions.estimated_cost_usd + excluded.estimated_cost_usd
             ",
@@ -192,6 +197,8 @@ impl LogStore {
                 entry.timestamp,
                 input,
                 output,
+                cache_read,
+                cache_write,
                 total,
                 cost,
             ],
@@ -240,6 +247,7 @@ impl LogStore {
         let output = entry.output_tokens.unwrap_or(0) as i64;
         let total = entry.total_tokens.unwrap_or(input as u64 + output as u64) as i64;
         let cost = entry.estimated_cost_usd.unwrap_or(0.0);
+        let turn_num = entry.turn_number as i64;
 
         conn.execute(
             "
@@ -247,8 +255,8 @@ impl LogStore {
                 conversation_key, client, workspace, profile_id, provider_id,
                 client_session_id, thread_id,
                 started_at, last_seen_at,
-                request_count, input_tokens, output_tokens, total_tokens, estimated_cost_usd
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 1, ?9, ?10, ?11, ?12)
+                request_count, turn_count, input_tokens, output_tokens, total_tokens, estimated_cost_usd
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 1, ?13, ?9, ?10, ?11, ?12)
             ON CONFLICT(conversation_key) DO UPDATE SET
                 client = COALESCE(excluded.client, conversations.client),
                 workspace = CASE
@@ -287,6 +295,7 @@ impl LogStore {
                     ELSE conversations.started_at
                 END,
                 request_count = conversations.request_count + 1,
+                turn_count = MAX(conversations.turn_count, excluded.turn_count),
                 input_tokens = conversations.input_tokens + excluded.input_tokens,
                 output_tokens = conversations.output_tokens + excluded.output_tokens,
                 total_tokens = conversations.total_tokens + excluded.total_tokens,
@@ -305,6 +314,7 @@ impl LogStore {
                 output,
                 total,
                 cost,
+                turn_num,
             ],
         )?;
 
@@ -348,8 +358,8 @@ impl LogStore {
             SELECT
                 session_id, client, workspace, profile_id, provider_id,
                 started_at, last_seen_at,
-                request_count, input_tokens, output_tokens, total_tokens,
-                estimated_cost_usd, conversation_count
+                request_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                total_tokens, estimated_cost_usd, conversation_count
             FROM client_sessions
             WHERE (?1 IS NULL OR last_seen_at >= ?1)
               AND (?2 IS NULL OR last_seen_at <= ?2)
@@ -369,9 +379,11 @@ impl LogStore {
                 request_count: row.get::<_, i64>(7)? as u64,
                 input_tokens: row.get::<_, i64>(8)? as u64,
                 output_tokens: row.get::<_, i64>(9)? as u64,
-                total_tokens: row.get::<_, i64>(10)? as u64,
-                estimated_cost_usd: row.get(11)?,
-                conversation_count: row.get::<_, i64>(12)? as u64,
+                cache_read_tokens: row.get::<_, Option<i64>>(10)?.unwrap_or(0) as u64,
+                cache_write_tokens: row.get::<_, Option<i64>>(11)?.unwrap_or(0) as u64,
+                total_tokens: row.get::<_, i64>(12)? as u64,
+                estimated_cost_usd: row.get(13)?,
+                conversation_count: row.get::<_, i64>(14)? as u64,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
@@ -391,7 +403,7 @@ impl LogStore {
                 conversation_key, client, workspace, profile_id, provider_id,
                 client_session_id, thread_id,
                 started_at, last_seen_at,
-                request_count, input_tokens, output_tokens, total_tokens,
+                request_count, turn_count, input_tokens, output_tokens, total_tokens,
                 estimated_cost_usd
             FROM conversations
             WHERE (?1 IS NULL OR last_seen_at >= ?1)
@@ -412,10 +424,11 @@ impl LogStore {
                 started_at: row.get(7)?,
                 last_seen_at: row.get(8)?,
                 request_count: row.get::<_, i64>(9)? as u64,
-                input_tokens: row.get::<_, i64>(10)? as u64,
-                output_tokens: row.get::<_, i64>(11)? as u64,
-                total_tokens: row.get::<_, i64>(12)? as u64,
-                estimated_cost_usd: row.get(13)?,
+                turn_count: row.get::<_, i64>(10)? as u64,
+                input_tokens: row.get::<_, i64>(11)? as u64,
+                output_tokens: row.get::<_, i64>(12)? as u64,
+                total_tokens: row.get::<_, i64>(13)? as u64,
+                estimated_cost_usd: row.get(14)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
@@ -432,7 +445,7 @@ impl LogStore {
                 c.conversation_key, c.client, c.workspace, c.profile_id, c.provider_id,
                 c.client_session_id, c.thread_id,
                 c.started_at, c.last_seen_at,
-                c.request_count, c.input_tokens, c.output_tokens, c.total_tokens,
+                c.request_count, c.turn_count, c.input_tokens, c.output_tokens, c.total_tokens,
                 c.estimated_cost_usd
             FROM client_session_conversations j
             JOIN conversations c ON c.conversation_key = j.conversation_key
@@ -535,6 +548,8 @@ impl LogStore {
 fn migrate(conn: &Connection) -> AppResult<()> {
     let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version >= SCHEMA_VERSION {
+        // Ensure columns from a partially-applied migration exist.
+        ensure_columns(conn)?;
         return Ok(());
     }
 
@@ -595,6 +610,8 @@ fn migrate(conn: &Connection) -> AppResult<()> {
         ",
     )?;
     add_column("ALTER TABLE client_sessions ADD COLUMN provider_id TEXT")?;
+    add_column("ALTER TABLE client_sessions ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0")?;
+    add_column("ALTER TABLE client_sessions ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0")?;
     conn.execute_batch(
         "
         CREATE INDEX IF NOT EXISTS idx_client_sessions_provider
@@ -611,6 +628,7 @@ fn migrate(conn: &Connection) -> AppResult<()> {
             started_at TEXT NOT NULL,
             last_seen_at TEXT NOT NULL,
             request_count INTEGER NOT NULL DEFAULT 0,
+            turn_count INTEGER NOT NULL DEFAULT 0,
             input_tokens INTEGER NOT NULL DEFAULT 0,
             output_tokens INTEGER NOT NULL DEFAULT 0,
             total_tokens INTEGER NOT NULL DEFAULT 0,
@@ -628,6 +646,35 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// Idempotently add columns that may be missing from a partially-applied migration.
+fn ensure_columns(conn: &Connection) -> AppResult<()> {
+    let has_column = |table: &str, col: &str| -> bool {
+        conn.prepare(&format!("SELECT {col} FROM {table} LIMIT 0"))
+            .is_ok()
+    };
+
+    let add_column = |sql: &str| {
+        if let Err(err) = conn.execute(sql, []) {
+            let message = err.to_string();
+            if !message.contains("duplicate column") {
+                return Err(AppError::Database(err));
+            }
+        }
+        Ok(())
+    };
+
+    if !has_column("client_sessions", "cache_read_tokens") {
+        add_column("ALTER TABLE client_sessions ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0")?;
+    }
+    if !has_column("client_sessions", "cache_write_tokens") {
+        add_column("ALTER TABLE client_sessions ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0")?;
+    }
+    if !has_column("conversations", "turn_count") {
+        add_column("ALTER TABLE conversations ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(())
+}
+
 fn conversation_row_mapper(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRecord> {
     Ok(ConversationRecord {
         conversation_key: row.get(0)?,
@@ -640,10 +687,11 @@ fn conversation_row_mapper(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversa
         started_at: row.get(7)?,
         last_seen_at: row.get(8)?,
         request_count: row.get::<_, i64>(9)? as u64,
-        input_tokens: row.get::<_, i64>(10)? as u64,
-        output_tokens: row.get::<_, i64>(11)? as u64,
-        total_tokens: row.get::<_, i64>(12)? as u64,
-        estimated_cost_usd: row.get(13)?,
+        turn_count: row.get::<_, i64>(10)? as u64,
+        input_tokens: row.get::<_, i64>(11)? as u64,
+        output_tokens: row.get::<_, i64>(12)? as u64,
+        total_tokens: row.get::<_, i64>(13)? as u64,
+        estimated_cost_usd: row.get(14)?,
     })
 }
 
@@ -727,6 +775,7 @@ mod tests {
                 is_multi_turn: false,
                 has_system: false,
                 has_tool_use: false,
+                debug_client_session_id: None,
             },
         }
     }

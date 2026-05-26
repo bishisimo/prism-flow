@@ -83,8 +83,8 @@ pub fn resolve_route(
         profile_name: None,
         workspace: ctx.workspace.clone(),
         client: ctx.client.clone(),
-        client_session_id: None,
-        thread_id: None,
+        client_session_id: ctx.session_id.clone(),
+        thread_id: ctx.thread_id.clone(),
     })
 }
 
@@ -132,8 +132,8 @@ fn binding_from_profile(
         profile_name: Some(profile.name.clone()),
         workspace: ctx.workspace.clone(),
         client: ctx.client.clone(),
-        client_session_id: None,
-        thread_id: None,
+        client_session_id: ctx.session_id.clone(),
+        thread_id: ctx.thread_id.clone(),
     })
 }
 

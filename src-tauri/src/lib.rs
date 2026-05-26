@@ -1,4 +1,5 @@
 mod cc_integration;
+mod codex_integration;
 mod commands;
 mod diagnostics;
 mod provider_test;
@@ -91,6 +92,8 @@ pub fn run() {
             commands::upsert_project_profile,
             commands::install_claude_code_integration,
             commands::get_claude_code_integration_installed,
+            commands::install_codex_integration,
+            commands::get_codex_integration_installed,
             commands::delete_project_profile,
             commands::set_manual_profile,
             commands::get_manual_profile_id,

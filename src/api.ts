@@ -17,6 +17,7 @@ import type {
   UsageSummaryQuery,
   UpsertProjectProfilePayload,
   CcIntegrationResult,
+  CodexIntegrationResult,
   UpsertProviderPayload,
   VaultStatus,
 } from "./types";
@@ -52,6 +53,10 @@ export const api = {
     backendInvoke<CcIntegrationResult>("install_claude_code_integration"),
   getClaudeCodeIntegrationInstalled: () =>
     backendInvoke<boolean>("get_claude_code_integration_installed"),
+  installCodexIntegration: () =>
+    backendInvoke<CodexIntegrationResult>("install_codex_integration"),
+  getCodexIntegrationInstalled: () =>
+    backendInvoke<boolean>("get_codex_integration_installed"),
   deleteProjectProfile: (id: string) =>
     backendInvoke<void>("delete_project_profile", { id }),
   setManualProfile: (id: string | null) =>

@@ -139,7 +139,14 @@ fn analyze_conversation(
         .iter()
         .take(messages.len().saturating_sub(1))
         .any(|m| m.role.as_deref() == Some("assistant"));
-    let is_multi_turn = message_count > 1 || has_prior_assistant || turn_number > 1;
+    let user_assistant_count = messages
+        .iter()
+        .filter(|m| {
+            matches!(m.role.as_deref(), Some("user") | Some("assistant"))
+        })
+        .count() as u32;
+    let is_multi_turn =
+        user_assistant_count > 1 || has_prior_assistant || turn_number > 1;
 
     let first_user = messages
         .iter()
@@ -154,6 +161,7 @@ fn analyze_conversation(
         is_multi_turn,
         has_system,
         has_tool_use,
+        debug_client_session_id: route.client_session_id.clone(),
     }
 }
 
@@ -177,6 +185,14 @@ fn extract_conversation_key(body: &Value, route: &ResolvedRoute, first_user: &st
         .filter(|s| !s.is_empty())
     {
         return Some(id.to_string());
+    }
+
+    if let Some(id) = route
+        .client_session_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("sess:{id}"));
     }
 
     if first_user.is_empty() {
@@ -594,6 +610,44 @@ mod tests {
             Some("thread-stable")
         );
         assert_eq!(first.analysis.conversation_key, second.analysis.conversation_key);
+    }
+
+    #[test]
+    fn conversation_key_uses_client_session_id_for_claude_code() {
+        let turn_one = json!({
+            "model": "claude-sonnet-4-20250514",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "hello"}]}
+            ]
+        });
+        let turn_two = json!({
+            "model": "claude-sonnet-4-20250514",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+                {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
+                {"role": "user", "content": [{"type": "text", "text": "do more"}]}
+            ]
+        });
+        let turn_three = json!({
+            "model": "claude-sonnet-4-20250514",
+            "messages": [
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "tu1", "content": "file content"}
+                ]},
+                {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+                {"role": "user", "content": [{"type": "text", "text": "next"}]}
+            ]
+        });
+        let mut r = route();
+        r.client_session_id = Some("cc-sess-abc".into());
+
+        let first = capture_request("/anthropic/v1/messages", &serde_json::to_vec(&turn_one).unwrap(), &r);
+        let second = capture_request("/anthropic/v1/messages", &serde_json::to_vec(&turn_two).unwrap(), &r);
+        let third = capture_request("/anthropic/v1/messages", &serde_json::to_vec(&turn_three).unwrap(), &r);
+
+        assert_eq!(first.analysis.conversation_key.as_deref(), Some("sess:cc-sess-abc"));
+        assert_eq!(first.analysis.conversation_key, second.analysis.conversation_key);
+        assert_eq!(second.analysis.conversation_key, third.analysis.conversation_key);
     }
 
     #[test]

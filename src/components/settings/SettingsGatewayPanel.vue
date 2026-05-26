@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NButton, NCheckbox, NForm, NFormItem, NInput, NInputNumber, NSpace, NText } from "naive-ui";
+import { NButton, NCheckbox, NForm, NFormItem, NInput, NInputNumber, NText } from "naive-ui";
 import type { AppSettings } from "../../types";
 
 defineProps<{
@@ -19,35 +19,56 @@ const emit = defineEmits<{
       <p class="settings-panel-desc">本地代理监听地址与启动行为。</p>
     </header>
 
-    <NForm label-placement="top">
-      <div class="settings-grid">
-        <NFormItem label="绑定地址">
-          <NInput v-model:value="settings.bind_address" />
-        </NFormItem>
-        <NFormItem label="端口">
-          <NInputNumber
-            v-model:value="settings.gateway_port"
-            :min="1024"
-            :max="65535"
-            :show-button="false"
-            style="width: 100%"
-          />
-        </NFormItem>
-        <NFormItem label="启动选项" class="span-2">
+    <div class="gateway-sections">
+      <section class="gateway-section">
+        <div class="section-header">
+          <svg class="section-icon" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span class="section-title">监听配置</span>
+        </div>
+        <NForm label-placement="top" class="gateway-form">
+          <div class="settings-grid">
+            <NFormItem label="绑定地址">
+              <NInput
+                v-model:value="settings.bind_address"
+                placeholder="127.0.0.1"
+              />
+            </NFormItem>
+            <NFormItem label="端口">
+              <NInputNumber
+                v-model:value="settings.gateway_port"
+                :min="1024"
+                :max="65535"
+                :show-button="false"
+                placeholder="8787"
+                style="width: 100%"
+              />
+            </NFormItem>
+          </div>
+        </NForm>
+      </section>
+
+      <section class="gateway-section">
+        <div class="section-header">
+          <svg class="section-icon" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span class="section-title">启动行为</span>
+        </div>
+        <label class="checkbox-card">
           <NCheckbox v-model:checked="settings.auto_start_gateway">
             应用启动时自动启动 Gateway
           </NCheckbox>
-        </NFormItem>
-      </div>
-      <NSpace vertical :size="8" style="margin-top: 4px">
+          <span class="checkbox-hint">开启后每次打开应用将自动启动代理服务</span>
+        </label>
+      </section>
+
+      <div class="gateway-actions">
         <NButton type="primary" :loading="saving" @click="emit('save')">
           保存设置
         </NButton>
         <NText depth="3" class="settings-hint">
           修改端口后若 Gateway 已在运行，需重启 Gateway 才能生效。
         </NText>
-      </NSpace>
-    </NForm>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -68,8 +89,39 @@ const emit = defineEmits<{
   line-height: 1.5;
 }
 
-.settings-hint {
+.gateway-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.gateway-section {
+  padding: 16px 18px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.section-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.section-icon {
+  color: var(--accent);
+  opacity: 0.8;
+}
+
+.section-title {
   font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.gateway-form {
+  margin: 0;
 }
 
 .settings-grid {
@@ -80,6 +132,31 @@ const emit = defineEmits<{
 
 .settings-grid .span-2 {
   grid-column: span 2;
+}
+
+.checkbox-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.checkbox-hint {
+  font-size: 12px;
+  color: var(--text-dim);
+  padding-left: 24px;
+  line-height: 1.4;
+}
+
+.gateway-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.settings-hint {
+  font-size: 13px;
 }
 
 @media (max-width: 720px) {

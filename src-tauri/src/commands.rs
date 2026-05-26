@@ -308,6 +308,20 @@ pub fn get_claude_code_integration_installed(
 }
 
 #[tauri::command]
+pub fn install_codex_integration(
+    state: tauri::State<'_, SharedState>,
+) -> AppResult<crate::codex_integration::CodexIntegrationResult> {
+    state.install_codex_integration()
+}
+
+#[tauri::command]
+pub fn get_codex_integration_installed(
+    state: tauri::State<'_, SharedState>,
+) -> bool {
+    state.codex_integration_installed()
+}
+
+#[tauri::command]
 pub fn delete_project_profile(state: tauri::State<'_, SharedState>, id: String) -> AppResult<()> {
     state.delete_project_profile(&id)
 }

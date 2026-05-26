@@ -13,6 +13,9 @@ pub enum AppError {
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 
+    #[error("TOML error: {0}")]
+    Toml(String),
+
     #[error("HTTP client error: {0}")]
     Http(#[from] reqwest::Error),
 

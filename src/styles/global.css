@@ -338,6 +338,10 @@ button {
   gap: 16px;
 }
 
+.grid-2 > .panel + .panel {
+  margin-top: 0;
+}
+
 .grid-3 {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

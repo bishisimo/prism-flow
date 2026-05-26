@@ -24,6 +24,8 @@ async function refresh() {
     } else if (!selectedId.value && sessions.value.length) {
       selectedId.value = sessions.value[0].session_id;
     }
+  } catch (err) {
+    console.error("Failed to load sessions:", err);
   } finally {
     loading.value = false;
   }
@@ -68,12 +70,6 @@ function openSessionLogs() {
   });
 }
 
-function openConversationLogs(conversationKey: string, summary: string) {
-  nav.openLogs({
-    conversation_key: conversationKey,
-    label: summary,
-  });
-}
 
 watch(
   () => nav.sessionFocusId.value,
@@ -119,145 +115,145 @@ onMounted(async () => {
               <span class="session-project">
                 {{ session.project_label ?? "未知项目" }}
               </span>
-              <span :class="statusClass(session.status)">{{ statusLabel(session.status) }}</span>
+              <span :class="statusClass(session.status)">
+                {{ statusLabel(session.status) }}
+              </span>
+            </div>
+            <div class="session-item-bar">
+              <div class="session-item-bar-fill" :style="{ width: (session.context_usage_percent ?? 0) + '%' }"></div>
             </div>
             <div class="session-item-meta">
               <span>{{ session.client ?? "—" }}</span>
-              <span>{{ formatContextPercent(session.context_usage_percent) }}</span>
+              <span class="session-item-tokens">{{ session.request_count }} req · {{ formatTokens(session.total_tokens) }}</span>
             </div>
-            <div class="session-item-sub">
-              {{ session.model ?? "—" }} · {{ formatTokens(session.total_tokens) }} tokens
+            <div class="session-item-foot">
+              <span class="session-item-model">{{ session.model ?? "—" }}</span>
+              <span class="muted">{{ formatSeenAt(session.last_seen_at) }}</span>
             </div>
-            <div class="session-item-sub muted">{{ formatSeenAt(session.last_seen_at) }}</div>
           </button>
         </div>
       </aside>
 
       <section v-if="selectedSession" class="sessions-detail">
-        <div class="panel">
+        <div class="panel detail-panel">
+          <div class="detail-accent-bar"></div>
           <div class="detail-head">
-            <div>
-              <div class="panel-title">Session 详情</div>
+            <div class="detail-head-left">
+              <div class="detail-breadcrumb">
+                <span class="detail-breadcrumb-icon">◎</span>
+                <span>Session</span>
+                <span class="detail-breadcrumb-sep">›</span>
+                <span class="mono detail-breadcrumb-id">{{ selectedSession.session_id }}</span>
+              </div>
               <h2 class="detail-title">
                 {{ selectedSession.project_label ?? "未知项目" }}
               </h2>
-              <div class="detail-sub mono">{{ selectedSession.session_id }}</div>
+              <div class="detail-meta-row">
+                <span :class="statusClass(selectedSession.status)">
+                  <span class="status-dot"></span>{{ statusLabel(selectedSession.status) }}
+                </span>
+                <span class="detail-meta-sep">·</span>
+                <span class="detail-meta-text">{{ selectedSession.client ?? "—" }}</span>
+                <span class="detail-meta-sep">·</span>
+                <span class="detail-meta-text">{{ selectedSession.model ?? "—" }}</span>
+              </div>
             </div>
-            <div class="detail-actions">
-              <span :class="statusClass(selectedSession.status)">
-                {{ statusLabel(selectedSession.status) }}
-              </span>
-              <button type="button" class="btn btn-sm session-logs-btn" @click="openSessionLogs">
-                查看请求日志
-              </button>
+            <button type="button" class="btn btn-sm session-logs-btn" @click="openSessionLogs">
+              查看请求日志 →
+            </button>
+          </div>
+
+          <div class="metrics-grid">
+            <div class="metric-card metric-accent">
+              <div class="metric-card-icon">◔</div>
+              <div class="metric-card-body">
+                <div class="metric-val">{{ formatContextPercent(selectedSession.context_usage_percent) }}</div>
+                <div class="metric-label">上下文占用</div>
+              </div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-card-icon">◈</div>
+              <div class="metric-card-body">
+                <div class="metric-val">{{ selectedSession.conversation_count }}</div>
+                <div class="metric-label">对话数</div>
+              </div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-card-icon">↗</div>
+              <div class="metric-card-body">
+                <div class="metric-val">{{ selectedSession.request_count }}</div>
+                <div class="metric-label">请求数</div>
+              </div>
+            </div>
+            <div class="metric-card metric-cost">
+              <div class="metric-card-icon">$</div>
+              <div class="metric-card-body">
+                <div class="metric-val">{{ formatCost(selectedSession.estimated_cost_usd) }}</div>
+                <div class="metric-label">预估花费</div>
+              </div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-card-icon">↙</div>
+              <div class="metric-card-body">
+                <div class="metric-val">{{ formatTokens(selectedSession.input_tokens) }}</div>
+                <div class="metric-label">输入 Token</div>
+              </div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-card-icon">↗</div>
+              <div class="metric-card-body">
+                <div class="metric-val">{{ formatTokens(selectedSession.output_tokens) }}</div>
+                <div class="metric-label">输出 Token</div>
+              </div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-card-icon">↓</div>
+              <div class="metric-card-body">
+                <div class="metric-val">{{ formatTokens(selectedSession.cache_read_tokens) }}</div>
+                <div class="metric-label">缓存读取</div>
+              </div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-card-icon">↑</div>
+              <div class="metric-card-body">
+                <div class="metric-val">{{ formatTokens(selectedSession.cache_write_tokens) }}</div>
+                <div class="metric-label">缓存写入</div>
+              </div>
             </div>
           </div>
 
-          <div class="grid-3 detail-metrics">
-            <div class="metric">
-              <div class="metric-val">{{ formatContextPercent(selectedSession.context_usage_percent) }}</div>
-              <div class="metric-label">上下文占用（估算）</div>
-            </div>
-            <div class="metric">
-              <div class="metric-val">{{ selectedSession.model ?? "—" }}</div>
-              <div class="metric-label">最近模型</div>
-            </div>
-            <div class="metric">
-              <div class="metric-val">{{ selectedSession.conversation_count }}</div>
-              <div class="metric-label">对话数</div>
-            </div>
-            <div class="metric">
-              <div class="metric-val">{{ selectedSession.request_count }}</div>
-              <div class="metric-label">请求数</div>
-            </div>
-            <div class="metric">
-              <div class="metric-val">{{ formatTokens(selectedSession.input_tokens) }}</div>
-              <div class="metric-label">输入 Token</div>
-            </div>
-            <div class="metric">
-              <div class="metric-val">{{ formatTokens(selectedSession.output_tokens) }}</div>
-              <div class="metric-label">输出 Token</div>
-            </div>
-          </div>
-
-          <dl class="detail-grid">
-            <div>
-              <dt>项目路径</dt>
-              <dd :title="selectedSession.workspace ?? undefined">
+          <div class="detail-info-grid">
+            <div class="detail-info-item">
+              <span class="detail-info-label">项目路径</span>
+              <span class="detail-info-value mono" :title="selectedSession.workspace ?? undefined">
                 {{ selectedSession.workspace ?? "—" }}
-              </dd>
+              </span>
             </div>
-            <div>
-              <dt>Client</dt>
-              <dd>{{ selectedSession.client ?? "—" }}</dd>
+            <div class="detail-info-item">
+              <span class="detail-info-label">Provider</span>
+              <span class="detail-info-value">
+                {{ selectedSession.provider_name ?? selectedSession.provider_id ?? "—" }}
+              </span>
             </div>
-            <div>
-              <dt>Provider</dt>
-              <dd>{{ selectedSession.provider_name ?? selectedSession.provider_id ?? "—" }}</dd>
+            <div class="detail-info-item">
+              <span class="detail-info-label">Profile</span>
+              <span class="detail-info-value">{{ selectedSession.profile_id ?? "—" }}</span>
             </div>
-            <div>
-              <dt>Profile</dt>
-              <dd>{{ selectedSession.profile_id ?? "—" }}</dd>
+            <div class="detail-info-item">
+              <span class="detail-info-label">总 Token</span>
+              <span class="detail-info-value">{{ formatTokens(selectedSession.total_tokens) }}</span>
             </div>
-            <div>
-              <dt>开始时间</dt>
-              <dd>{{ formatSeenAt(selectedSession.started_at) }}</dd>
+            <div class="detail-info-item">
+              <span class="detail-info-label">开始时间</span>
+              <span class="detail-info-value">{{ formatSeenAt(selectedSession.started_at) }}</span>
             </div>
-            <div>
-              <dt>最近活跃</dt>
-              <dd>{{ formatSeenAt(selectedSession.last_seen_at) }}</dd>
+            <div class="detail-info-item">
+              <span class="detail-info-label">最近活跃</span>
+              <span class="detail-info-value">{{ formatSeenAt(selectedSession.last_seen_at) }}</span>
             </div>
-            <div>
-              <dt>总 Token</dt>
-              <dd>{{ formatTokens(selectedSession.total_tokens) }}</dd>
-            </div>
-            <div>
-              <dt>预估花费</dt>
-              <dd>{{ formatCost(selectedSession.estimated_cost_usd) }}</dd>
-            </div>
-          </dl>
+          </div>
         </div>
 
-        <div class="panel">
-          <div class="panel-title">对话 · {{ selectedSession.conversations.length }}</div>
-          <div v-if="!selectedSession.conversations.length" class="sessions-empty-inline">
-            该 Session 下暂无对话记录。
-          </div>
-          <div v-else class="usage-table-wrap">
-            <table class="usage-table">
-              <thead>
-                <tr>
-                  <th>总结</th>
-                  <th>轮次</th>
-                  <th>模型</th>
-                  <th>上下文</th>
-                  <th>输入</th>
-                  <th>输出</th>
-                  <th>最近活跃</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="conversation in selectedSession.conversations"
-                  :key="conversation.conversation_key"
-                  class="usage-table-row clickable"
-                  @click="openConversationLogs(conversation.conversation_key, conversation.summary)"
-                >
-                  <td>
-                    <div class="usage-table-primary">{{ conversation.summary }}</div>
-                    <div class="usage-table-sub mono">{{ conversation.conversation_key }}</div>
-                  </td>
-                  <td>{{ conversation.turn_count }}</td>
-                  <td>{{ conversation.model ?? "—" }}</td>
-                  <td>{{ formatContextPercent(conversation.context_usage_percent) }}</td>
-                  <td>{{ formatTokens(conversation.input_tokens) }}</td>
-                  <td>{{ formatTokens(conversation.output_tokens) }}</td>
-                  <td>{{ formatSeenAt(conversation.last_seen_at) }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
       </section>
     </div>
   </div>
@@ -273,24 +269,22 @@ onMounted(async () => {
   overflow: hidden;
 }
 
-.sessions-empty,
-.sessions-empty-inline {
+.sessions-empty {
   color: var(--text-muted);
   font-size: 0.88rem;
-}
-
-.sessions-empty {
   flex-shrink: 0;
 }
 
 .sessions-layout {
   display: grid;
-  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+  grid-template-columns: minmax(260px, 300px) minmax(0, 1fr);
   gap: 16px;
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
+
+/* ── Sidebar list ─────────────────────────────── */
 
 .sessions-list {
   display: flex;
@@ -314,28 +308,41 @@ onMounted(async () => {
   margin-right: -4px;
 }
 
+.sessions-list-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.sessions-list-scroll::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+
 .session-item {
   width: 100%;
   text-align: left;
   padding: 12px 14px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
   border: 1px solid var(--border-subtle);
-  border-radius: calc(var(--radius) - 2px);
+  border-left: 3px solid transparent;
+  border-radius: var(--radius-sm);
   background: transparent;
   cursor: pointer;
   transition:
     border-color var(--transition),
-    background var(--transition);
+    background var(--transition),
+    box-shadow var(--transition);
 }
 
 .session-item:hover {
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  border-left-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
 }
 
 .session-item.active {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .session-item-head {
@@ -348,24 +355,66 @@ onMounted(async () => {
 .session-project {
   font-weight: 600;
   color: var(--text);
-  font-size: 0.9rem;
+  font-size: 0.88rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.session-item-meta,
-.session-item-sub {
+.session-item-bar {
+  height: 3px;
+  margin-top: 10px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--border-subtle));
+  overflow: hidden;
+}
+
+.session-item-bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent-muted), var(--accent));
+  transition: width 0.4s ease;
+}
+
+.session-item-meta {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 6px;
-  font-size: 0.78rem;
+  margin-top: 8px;
+  font-size: 0.76rem;
   color: var(--text-muted);
 }
 
-.session-item-sub.muted {
-  margin-top: 4px;
+.session-item-tokens {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-dim);
+}
+
+.session-item-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
   font-size: 0.72rem;
   color: var(--text-dim);
 }
+
+.session-item-model {
+  max-width: 140px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.muted {
+  color: var(--text-dim);
+}
+
+/* ── Detail panel ─────────────────────────────── */
 
 .sessions-detail {
   display: flex;
@@ -379,82 +428,222 @@ onMounted(async () => {
   margin-right: -4px;
 }
 
+.sessions-detail::-webkit-scrollbar {
+  width: 4px;
+}
+.sessions-detail::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+
+.detail-panel {
+  position: relative;
+  overflow: hidden;
+}
+
+.detail-accent-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--gradient-brand);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
 .detail-head {
   display: flex;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 16px;
+  margin-bottom: 20px;
+}
+
+.detail-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.74rem;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+}
+
+.detail-breadcrumb-icon {
+  color: var(--accent);
+  font-size: 0.82rem;
+}
+
+.detail-breadcrumb-sep {
+  opacity: 0.4;
+}
+
+.detail-breadcrumb-id {
+  font-size: 0.68rem;
+  opacity: 0.7;
+  max-width: 200px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .detail-title {
-  margin: 4px 0 0;
-  font-size: 1.25rem;
+  margin: 0;
+  font-size: 1.3rem;
   font-weight: 700;
   letter-spacing: -0.02em;
+  line-height: 1.3;
 }
 
-.detail-sub {
-  margin-top: 6px;
-  font-size: 0.76rem;
-  color: var(--text-dim);
-  word-break: break-all;
-}
-
-.detail-actions {
+.detail-meta-row {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 10px;
-  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 0.78rem;
+}
+
+.detail-meta-sep {
+  color: var(--border);
+  font-size: 0.6rem;
+}
+
+.detail-meta-text {
+  color: var(--text-muted);
 }
 
 .session-logs-btn {
-  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg-elevated));
+  flex-shrink: 0;
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
   color: var(--accent);
   box-shadow: none;
+  font-size: 0.78rem;
+  transition:
+    background var(--transition),
+    border-color var(--transition),
+    box-shadow var(--transition);
 }
 
 .session-logs-btn:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 58%, var(--border));
-  background: color-mix(in srgb, var(--accent) 16%, var(--bg-elevated));
-  color: var(--accent);
-  box-shadow: 0 1px 6px color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-elevated));
+  color: var(--accent-hover);
+  box-shadow: 0 1px 8px color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
-.detail-metrics {
-  margin-bottom: 16px;
-}
+/* ── Metric cards ─────────────────────────────── */
 
-.detail-grid {
+.metrics-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px 20px;
-  margin: 0;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  margin-bottom: 20px;
 }
 
-.detail-grid dt {
-  font-size: 0.72rem;
+.metric-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--gradient-surface);
+  transition: border-color var(--transition);
+}
+
+.metric-card:hover {
+  border-color: var(--border);
+}
+
+.metric-card-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-size: 0.85rem;
+  flex-shrink: 0;
+}
+
+.metric-accent .metric-card-icon {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.metric-cost .metric-card-icon {
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  color: var(--amber);
+}
+
+.metric-card-body {
+  min-width: 0;
+}
+
+.metric-val {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+
+.metric-label {
+  font-size: 0.68rem;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-top: 2px;
+}
+
+/* ── Detail info grid ─────────────────────────── */
+
+.detail-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 1px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+}
+
+.detail-info-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 16px;
+  background: color-mix(in srgb, var(--bg-panel) 80%, var(--bg-elevated));
+}
+
+.detail-info-label {
+  font-size: 0.68rem;
+  font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-dim);
 }
 
-.detail-grid dd {
-  margin: 4px 0 0;
-  font-size: 0.86rem;
+.detail-info-value {
+  font-size: 0.84rem;
   color: var(--text-muted);
   word-break: break-word;
+  line-height: 1.4;
 }
+
+/* ── Status pills ─────────────────────────────── */
 
 .status-pill {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+  gap: 5px;
+  padding: 2px 10px 2px 8px;
   border-radius: 999px;
   font-size: 0.72rem;
   font-weight: 500;
   border: 1px solid var(--border);
+  white-space: nowrap;
 }
 
 .status-active {
@@ -474,58 +663,10 @@ onMounted(async () => {
 }
 
 .mono {
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--mono, ui-monospace, monospace);
 }
 
-.usage-table-wrap {
-  overflow-x: auto;
-}
-
-.usage-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.84rem;
-}
-
-.usage-table th,
-.usage-table td {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-  text-align: left;
-  vertical-align: top;
-}
-
-.usage-table th {
-  font-size: 0.72rem;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-dim);
-}
-
-.usage-table td {
-  color: var(--text-muted);
-}
-
-.usage-table-primary {
-  color: var(--text);
-  font-weight: 500;
-}
-
-.usage-table-sub {
-  margin-top: 4px;
-  font-size: 0.72rem;
-  color: var(--text-dim);
-  word-break: break-all;
-}
-
-.usage-table-row.clickable {
-  cursor: pointer;
-}
-
-.usage-table-row.clickable:hover td {
-  background: color-mix(in srgb, var(--accent) 5%, transparent);
-}
+/* ── Responsive ───────────────────────────────── */
 
 @media (max-width: 960px) {
   .sessions-page {
@@ -545,7 +686,11 @@ onMounted(async () => {
     overflow: visible;
   }
 
-  .detail-grid {
+  .metrics-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .detail-info-grid {
     grid-template-columns: 1fr;
   }
 }

@@ -200,6 +200,8 @@ pub struct ConversationAnalysis {
     pub is_multi_turn: bool,
     pub has_system: bool,
     pub has_tool_use: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debug_client_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -473,6 +475,8 @@ pub struct ClientSessionRecord {
     pub request_count: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
     pub total_tokens: u64,
     pub estimated_cost_usd: f64,
     pub conversation_count: u64,
@@ -490,6 +494,7 @@ pub struct ConversationRecord {
     pub started_at: String,
     pub last_seen_at: String,
     pub request_count: u64,
+    pub turn_count: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
@@ -535,6 +540,8 @@ pub struct ClientSessionOverview {
     pub request_count: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
     pub total_tokens: u64,
     pub estimated_cost_usd: f64,
     pub conversations: Vec<SessionConversationOverview>,
