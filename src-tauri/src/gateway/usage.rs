@@ -62,11 +62,6 @@ fn parse_usage_object(usage: &Value) -> Option<TokenUsage> {
         .get("output_tokens")
         .or_else(|| usage.get("completion_tokens"))
         .and_then(|v| v.as_u64())?;
-    let total = usage
-        .get("total_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(input + output);
-
     let cache_read = usage
         .get("cache_read_input_tokens")
         .and_then(|v| v.as_u64())
@@ -82,6 +77,11 @@ fn parse_usage_object(usage: &Value) -> Option<TokenUsage> {
         .get("cache_creation_input_tokens")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
+
+    let total = usage
+        .get("total_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(input + output + cache_read + cache_write);
 
     Some(TokenUsage {
         input_tokens: input,

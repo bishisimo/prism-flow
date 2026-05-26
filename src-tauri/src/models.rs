@@ -497,6 +497,8 @@ pub struct ConversationRecord {
     pub turn_count: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
     pub total_tokens: u64,
     pub estimated_cost_usd: f64,
 }
@@ -562,6 +564,15 @@ pub struct DailyUsage {
     pub unpriced_request_count: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TimeGranularity {
+    #[default]
+    Daily,
+    Hourly,
+    Minute,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UsageSummaryQuery {
     #[serde(default)]
@@ -570,6 +581,8 @@ pub struct UsageSummaryQuery {
     pub end: Option<String>,
     #[serde(default)]
     pub provider_id: Option<String>,
+    #[serde(default)]
+    pub granularity: TimeGranularity,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

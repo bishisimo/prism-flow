@@ -23,9 +23,13 @@ function barHeight(value: number) {
   return `${Math.max(4, (value / scaleMax.value) * 100)}%`;
 }
 
-function shortDate(date: string) {
-  const parts = date.split("-");
-  return parts.length === 3 ? `${parts[1]}/${parts[2]}` : date;
+function shortLabel(date: string) {
+  const spaceIdx = date.indexOf(" ");
+  if (spaceIdx === -1) {
+    const parts = date.split("-");
+    return parts.length === 3 ? `${parts[1]}/${parts[2]}` : date;
+  }
+  return date.slice(spaceIdx + 1);
 }
 </script>
 
@@ -44,7 +48,7 @@ function shortDate(date: string) {
             <div class="daily-segment input" :style="{ height: barHeight(row.input_tokens) }" />
           </div>
         </div>
-        <div class="daily-label">{{ shortDate(row.date) }}</div>
+        <div class="daily-label">{{ shortLabel(row.date) }}</div>
         <div class="daily-meta">{{ row.request_count }} 次</div>
       </div>
     </div>

@@ -13,11 +13,12 @@ import { formatCost, formatTokens, type ChartSeriesItem } from "../components/us
 import {
   defaultCustomRange,
   formatUsageRangeLabel,
+  isCalendarPreset,
   resolveUsageRange,
   USAGE_RANGE_PRESETS,
   type UsageRangePreset,
 } from "../components/usage/usageRange";
-import type { Provider, UsageBreakdown, UsageSummary, UsageSummaryQuery } from "../types";
+import type { Provider, TimeGranularity, UsageBreakdown, UsageSummary, UsageSummaryQuery } from "../types";
 
 type UsagePanelMode = "overview" | "sessions" | "conversations";
 
@@ -32,10 +33,11 @@ const detailSummary = ref<UsageSummary | null>(null);
 const providers = ref<Provider[]>([]);
 const loading = ref(false);
 const detailLoading = ref(false);
-const rangePreset = ref<UsageRangePreset>("current");
+const rangePreset = ref<UsageRangePreset>("today");
 const customRange = ref<[number, number] | null>(null);
 const selectedProviderId = ref<string | null>(null);
 const usagePanelMode = ref<UsagePanelMode>("overview");
+const granularity = ref<TimeGranularity>("daily");
 const nav = useNavigation();
 let detailRequestSeq = 0;
 
@@ -50,6 +52,39 @@ const rangeLabel = computed(() =>
 const customRangeIncomplete = computed(
   () => rangePreset.value === "custom" && (!timeQuery.value.start || !timeQuery.value.end),
 );
+
+const GRANULARITY_OPTIONS: { id: TimeGranularity; label: string }[] = [
+  { id: "daily", label: "按日" },
+  { id: "hourly", label: "按时" },
+];
+
+const trendTitle = computed(() => {
+  const g = GRANULARITY_OPTIONS.find((o) => o.id === granularity.value);
+  return `${g?.label ?? "按日"}趋势`;
+});
+
+function autoGranularity() {
+  const preset = rangePreset.value;
+  if (preset === "today" || preset === "day") {
+    granularity.value = "hourly";
+    return;
+  }
+  if (isCalendarPreset(preset)) {
+    granularity.value = "daily";
+    return;
+  }
+  const q = timeQuery.value;
+  if (q.start && q.end) {
+    const ms = new Date(q.end).getTime() - new Date(q.start).getTime();
+    const hours = ms / 3_600_000;
+    if (hours <= 24) granularity.value = "hourly";
+    else granularity.value = "daily";
+  } else {
+    granularity.value = "daily";
+  }
+}
+
+watch([rangePreset, customRange], () => { autoGranularity(); }, { immediate: true });
 
 const summary = computed(() =>
   selectedProviderId.value ? detailSummary.value : overviewSummary.value,
@@ -132,11 +167,12 @@ function buildSummaryQuery(providerId: string | null = null): UsageSummaryQuery 
     start: time.start ?? null,
     end: time.end ?? null,
     provider_id: providerId,
+    granularity: granularity.value,
   };
 }
 
 function hasSummaryFilters(query: UsageSummaryQuery): boolean {
-  return Boolean(query.start || query.end || query.provider_id);
+  return Boolean(query.start || query.end || query.provider_id || (query.granularity && query.granularity !== "daily"));
 }
 
 async function requestUsageSummary(providerId: string | null = null) {
@@ -287,6 +323,10 @@ watch([rangePreset, customRange], () => {
   void refresh();
 });
 
+watch(granularity, () => {
+  void refresh();
+});
+
 onMounted(async () => {
   await refresh();
   await listen("gateway:request_completed", () => {
@@ -302,18 +342,13 @@ defineExpose({ refresh });
     <div class="toolbar-row">
       <span class="toolbar-label">时间</span>
       <div class="toolbar-controls">
-        <div class="filter-tabs">
-          <button
-            v-for="item in USAGE_RANGE_PRESETS"
-            :key="item.id"
-            type="button"
-            class="filter-tab"
-            :class="{ active: rangePreset === item.id }"
-            @click="selectPreset(item.id)"
-          >
-            {{ item.label }}
-          </button>
-        </div>
+        <NSelect
+          :value="rangePreset"
+          :options="USAGE_RANGE_PRESETS.map(p => ({ label: p.label, value: p.id }))"
+          size="small"
+          class="preset-select"
+          @update:value="selectPreset"
+        />
         <NDatePicker
           v-if="rangePreset === 'custom'"
           v-model:value="customRange"
@@ -389,21 +424,23 @@ defineExpose({ refresh });
 
     <div class="panel usage-scope">
       <div class="panel-title">{{ isProviderDetail ? "Provider 使用详情" : "统计范围" }}</div>
-      <p class="usage-scope-text">时间范围：{{ rangeLabel }}</p>
-      <p v-if="selectedProviderLabel" class="usage-scope-text">
-        Provider：{{ selectedProviderLabel }}
-      </p>
-      <p class="usage-scope-text">
-        共 {{ summary.totals.request_count }} 条请求日志，其中
-        {{ summary.totals.requests_with_usage }} 条包含 usage（覆盖率 {{ coverage }}）。
-      </p>
-      <p v-if="summary.totals.requests_with_usage" class="usage-scope-text">
-        已定价 {{ summary.totals.priced_request_count }} /
-        {{ summary.totals.requests_with_usage }} 条含 usage 请求（定价覆盖率
-        {{ pricingCoverage }}）。
-        <template v-if="hasPartialUnknown">
-          {{ summary.totals.unpriced_request_count }} 条因未配置单价未计入花费。
-        </template>
+      <p class="usage-scope-text">时间范围：{{ rangeLabel }}<template v-if="selectedProviderLabel"> · Provider：{{ selectedProviderLabel }}</template></p>
+      <div class="grid-3 usage-scope-grid">
+        <div class="metric">
+          <div class="metric-val">{{ summary.totals.request_count }}</div>
+          <div class="metric-label">请求数</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">{{ coverage }}</div>
+          <div class="metric-label">Usage 覆盖率</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">{{ pricingCoverage }}</div>
+          <div class="metric-label">定价覆盖率</div>
+        </div>
+      </div>
+      <p v-if="hasPartialUnknown" class="usage-scope-text usage-scope-note">
+        {{ summary.totals.unpriced_request_count }} 条因未配置单价未计入花费。
       </p>
     </div>
 
@@ -485,8 +522,20 @@ defineExpose({ refresh });
 
     <template v-if="usagePanelMode === 'overview'">
     <div class="panel">
-      <div class="panel-title">按日趋势</div>
-      <UsageDailyChart :key="`${selectedProviderId ?? 'all'}-daily`" :items="summary.daily" />
+      <div class="panel-title-row">
+        <div class="panel-title">{{ trendTitle }}</div>
+        <div class="filter-tabs">
+          <button
+            v-for="opt in GRANULARITY_OPTIONS"
+            :key="opt.id"
+            type="button"
+            class="filter-tab"
+            :class="{ active: granularity === opt.id }"
+            @click="granularity = opt.id"
+          >{{ opt.label }}</button>
+        </div>
+      </div>
+      <UsageDailyChart :key="`${selectedProviderId ?? 'all'}-${granularity}-daily`" :items="summary.daily" />
     </div>
 
     <div class="grid-2 usage-charts">
@@ -555,6 +604,17 @@ defineExpose({ refresh });
   min-width: 0;
 }
 
+.panel-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.panel-title-row .panel-title {
+  margin-bottom: 0;
+}
+
 .filter-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -593,6 +653,11 @@ defineExpose({ refresh });
   flex: 0 0 200px;
   width: 200px;
   max-width: 240px;
+}
+
+.preset-select {
+  flex: 0 0 140px;
+  width: 140px;
 }
 
 .custom-range-picker {
@@ -646,6 +711,10 @@ defineExpose({ refresh });
 
 .usage-scope {
   margin-bottom: 16px;
+}
+
+.usage-scope-grid {
+  margin-top: 10px;
 }
 
 .usage-scope-text {

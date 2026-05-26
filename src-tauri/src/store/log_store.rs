@@ -142,7 +142,7 @@ impl LogStore {
         let output = entry.output_tokens.unwrap_or(0) as i64;
         let cache_read = entry.cache_read_tokens.unwrap_or(0) as i64;
         let cache_write = entry.cache_write_tokens.unwrap_or(0) as i64;
-        let total = entry.total_tokens.unwrap_or(input as u64 + output as u64) as i64;
+        let total = entry.total_tokens.unwrap_or(input as u64 + output as u64 + cache_read as u64 + cache_write as u64) as i64;
         let cost = entry.estimated_cost_usd.unwrap_or(0.0);
 
         conn.execute(
@@ -245,7 +245,9 @@ impl LogStore {
 
         let input = entry.input_tokens.unwrap_or(0) as i64;
         let output = entry.output_tokens.unwrap_or(0) as i64;
-        let total = entry.total_tokens.unwrap_or(input as u64 + output as u64) as i64;
+        let cache_read = entry.cache_read_tokens.unwrap_or(0) as i64;
+        let cache_write = entry.cache_write_tokens.unwrap_or(0) as i64;
+        let total = entry.total_tokens.unwrap_or(input as u64 + output as u64 + cache_read as u64 + cache_write as u64) as i64;
         let cost = entry.estimated_cost_usd.unwrap_or(0.0);
         let turn_num = entry.turn_number as i64;
 
@@ -255,8 +257,10 @@ impl LogStore {
                 conversation_key, client, workspace, profile_id, provider_id,
                 client_session_id, thread_id,
                 started_at, last_seen_at,
-                request_count, turn_count, input_tokens, output_tokens, total_tokens, estimated_cost_usd
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 1, ?13, ?9, ?10, ?11, ?12)
+                request_count, turn_count, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens,
+                total_tokens, estimated_cost_usd
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 1, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
             ON CONFLICT(conversation_key) DO UPDATE SET
                 client = COALESCE(excluded.client, conversations.client),
                 workspace = CASE
@@ -298,23 +302,27 @@ impl LogStore {
                 turn_count = MAX(conversations.turn_count, excluded.turn_count),
                 input_tokens = conversations.input_tokens + excluded.input_tokens,
                 output_tokens = conversations.output_tokens + excluded.output_tokens,
+                cache_read_tokens = conversations.cache_read_tokens + excluded.cache_read_tokens,
+                cache_write_tokens = conversations.cache_write_tokens + excluded.cache_write_tokens,
                 total_tokens = conversations.total_tokens + excluded.total_tokens,
                 estimated_cost_usd = conversations.estimated_cost_usd + excluded.estimated_cost_usd
             ",
             params![
-                conversation_key,
-                entry.client,
-                entry.workspace,
-                entry.profile_id,
-                entry.provider_id,
-                entry.client_session_id,
-                entry.thread_id,
-                entry.timestamp,
-                input,
-                output,
-                total,
-                cost,
-                turn_num,
+                conversation_key,       // ?1
+                entry.client,           // ?2
+                entry.workspace,        // ?3
+                entry.profile_id,       // ?4
+                entry.provider_id,      // ?5
+                entry.client_session_id,// ?6
+                entry.thread_id,        // ?7
+                entry.timestamp,        // ?8
+                turn_num,               // ?9
+                input,                  // ?10
+                output,                 // ?11
+                cache_read,             // ?12
+                cache_write,            // ?13
+                total,                  // ?14
+                cost,                   // ?15
             ],
         )?;
 
@@ -403,7 +411,9 @@ impl LogStore {
                 conversation_key, client, workspace, profile_id, provider_id,
                 client_session_id, thread_id,
                 started_at, last_seen_at,
-                request_count, turn_count, input_tokens, output_tokens, total_tokens,
+                request_count, turn_count, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens,
+                total_tokens,
                 estimated_cost_usd
             FROM conversations
             WHERE (?1 IS NULL OR last_seen_at >= ?1)
@@ -427,8 +437,10 @@ impl LogStore {
                 turn_count: row.get::<_, i64>(10)? as u64,
                 input_tokens: row.get::<_, i64>(11)? as u64,
                 output_tokens: row.get::<_, i64>(12)? as u64,
-                total_tokens: row.get::<_, i64>(13)? as u64,
-                estimated_cost_usd: row.get(14)?,
+                cache_read_tokens: row.get::<_, i64>(13)? as u64,
+                cache_write_tokens: row.get::<_, i64>(14)? as u64,
+                total_tokens: row.get::<_, i64>(15)? as u64,
+                estimated_cost_usd: row.get(16)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
@@ -445,7 +457,9 @@ impl LogStore {
                 c.conversation_key, c.client, c.workspace, c.profile_id, c.provider_id,
                 c.client_session_id, c.thread_id,
                 c.started_at, c.last_seen_at,
-                c.request_count, c.turn_count, c.input_tokens, c.output_tokens, c.total_tokens,
+                c.request_count, c.turn_count, c.input_tokens, c.output_tokens,
+                c.cache_read_tokens, c.cache_write_tokens,
+                c.total_tokens,
                 c.estimated_cost_usd
             FROM client_session_conversations j
             JOIN conversations c ON c.conversation_key = j.conversation_key
@@ -631,6 +645,8 @@ fn migrate(conn: &Connection) -> AppResult<()> {
             turn_count INTEGER NOT NULL DEFAULT 0,
             input_tokens INTEGER NOT NULL DEFAULT 0,
             output_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_write_tokens INTEGER NOT NULL DEFAULT 0,
             total_tokens INTEGER NOT NULL DEFAULT 0,
             estimated_cost_usd REAL NOT NULL DEFAULT 0
         );
@@ -672,6 +688,36 @@ fn ensure_columns(conn: &Connection) -> AppResult<()> {
     if !has_column("conversations", "turn_count") {
         add_column("ALTER TABLE conversations ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 0")?;
     }
+    if !has_column("conversations", "cache_read_tokens") {
+        add_column("ALTER TABLE conversations ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0")?;
+    }
+    if !has_column("conversations", "cache_write_tokens") {
+        add_column("ALTER TABLE conversations ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0")?;
+    }
+
+    // One-time recompute: fix total_tokens that was missing cache_read + cache_write
+    conn.execute_batch(
+        "
+        UPDATE client_sessions SET total_tokens = (
+            SELECT COALESCE(SUM(
+                COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)
+                + COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0)
+            ), 0)
+            FROM request_logs WHERE client_session_id = client_sessions.session_id
+        )
+        WHERE session_id IN (SELECT DISTINCT client_session_id FROM request_logs WHERE client_session_id IS NOT NULL);
+
+        UPDATE conversations SET total_tokens = (
+            SELECT COALESCE(SUM(
+                COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)
+                + COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0)
+            ), 0)
+            FROM request_logs WHERE conversation_key = conversations.conversation_key
+        )
+        WHERE conversation_key IN (SELECT DISTINCT conversation_key FROM request_logs WHERE conversation_key IS NOT NULL);
+        ",
+    )?;
+
     Ok(())
 }
 
@@ -690,8 +736,10 @@ fn conversation_row_mapper(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversa
         turn_count: row.get::<_, i64>(10)? as u64,
         input_tokens: row.get::<_, i64>(11)? as u64,
         output_tokens: row.get::<_, i64>(12)? as u64,
-        total_tokens: row.get::<_, i64>(13)? as u64,
-        estimated_cost_usd: row.get(14)?,
+        cache_read_tokens: row.get::<_, i64>(13)? as u64,
+        cache_write_tokens: row.get::<_, i64>(14)? as u64,
+        total_tokens: row.get::<_, i64>(15)? as u64,
+        estimated_cost_usd: row.get(16)?,
     })
 }
 

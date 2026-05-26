@@ -234,10 +234,13 @@ export interface UsageSummary {
   filtered_provider_id?: string | null;
 }
 
+export type TimeGranularity = "daily" | "hourly" | "minute";
+
 export interface UsageSummaryQuery {
   start?: string | null;
   end?: string | null;
   provider_id?: string | null;
+  granularity?: TimeGranularity;
 }
 
 export interface ProviderTestResult {

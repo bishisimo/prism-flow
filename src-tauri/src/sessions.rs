@@ -191,12 +191,14 @@ fn context_usage_for_log(
     log: &crate::models::RequestLogEntry,
     provider: Option<&Provider>,
 ) -> Option<f64> {
-    let input = log.input_tokens?;
+    let input = log.input_tokens.unwrap_or(0);
+    let cache_read = log.cache_read_tokens.unwrap_or(0);
+    let cache_write = log.cache_write_tokens.unwrap_or(0);
     let max_context = provider?.capabilities.max_context as u64;
     if max_context == 0 {
         return None;
     }
-    Some(((input as f64 / max_context as f64) * 100.0).min(100.0))
+    Some((((input + cache_read + cache_write) as f64 / max_context as f64) * 100.0).min(100.0))
 }
 
 #[cfg(test)]

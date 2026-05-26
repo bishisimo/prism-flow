@@ -67,12 +67,30 @@ export function conversationPreview(conversation: LogConversation): string {
   return latest.model ?? latest.path;
 }
 
-export function conversationTokenTotal(conversation: LogConversation): number {
-  return conversation.turns.reduce((sum, turn) => sum + (turn.total_tokens ?? 0), 0);
-}
-
 export function conversationCostTotal(conversation: LogConversation): number {
   return conversation.turns.reduce((sum, turn) => sum + (turn.estimated_cost_usd ?? 0), 0);
+}
+
+export interface TokenBreakdown {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+}
+
+export function conversationTokenBreakdown(conversation: LogConversation): TokenBreakdown {
+  let input = 0;
+  let output = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
+  for (const turn of conversation.turns) {
+    input += turn.input_tokens ?? 0;
+    output += turn.output_tokens ?? 0;
+    cacheRead += turn.cache_read_tokens ?? 0;
+    cacheWrite += turn.cache_write_tokens ?? 0;
+  }
+  return { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite };
 }
 
 export function conversationDurationLabel(conversation: LogConversation): string {

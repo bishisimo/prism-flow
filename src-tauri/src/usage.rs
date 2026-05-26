@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 
 use crate::models::{
-    ClientSessionRecord, ConversationRecord, DailyUsage, Provider, RequestLogEntry, UsageBreakdown,
-    UsageSummary, UsageTotals,
+    ClientSessionRecord, ConversationRecord, DailyUsage, Provider, RequestLogEntry, TimeGranularity,
+    UsageBreakdown, UsageSummary, UsageTotals,
 };
 use crate::pricing;
 
@@ -14,6 +14,14 @@ struct BreakdownBucket {
 }
 
 pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider]) -> UsageSummary {
+    summarize_logs_with_granularity(logs, providers, TimeGranularity::Daily)
+}
+
+pub fn summarize_logs_with_granularity(
+    logs: &[RequestLogEntry],
+    providers: &[Provider],
+    granularity: TimeGranularity,
+) -> UsageSummary {
     let mut totals = UsageTotals {
         request_count: logs.len() as u64,
         ..Default::default()
@@ -24,7 +32,7 @@ pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider]) -> Usage
     let mut by_client: HashMap<String, UsageBreakdown> = HashMap::new();
     let mut by_client_session: HashMap<String, BreakdownBucket> = HashMap::new();
     let mut by_conversation: HashMap<String, BreakdownBucket> = HashMap::new();
-    let mut by_day: HashMap<NaiveDate, DailyUsage> = HashMap::new();
+    let mut by_time: HashMap<TimeBucket, DailyUsage> = HashMap::new();
 
     for log in logs {
         let has_usage = log.total_tokens.is_some();
@@ -120,9 +128,10 @@ pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider]) -> Usage
             );
         }
 
-        if let Some(date) = parse_log_date(&log.timestamp) {
-            let day = by_day.entry(date).or_insert_with(|| DailyUsage {
-                date: date.to_string(),
+        if let Some(bucket) = parse_log_time(&log.timestamp, granularity) {
+            let label = bucket.to_label(granularity);
+            let day = by_time.entry(bucket).or_insert_with(|| DailyUsage {
+                date: label,
                 ..Default::default()
             });
             day.request_count += 1;
@@ -140,7 +149,7 @@ pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider]) -> Usage
         }
     }
 
-    let mut daily: Vec<DailyUsage> = by_day.into_values().collect();
+    let mut daily: Vec<DailyUsage> = by_time.into_values().collect();
     daily.sort_by(|a, b| b.date.cmp(&a.date));
     if daily.len() > 90 {
         daily.truncate(90);
@@ -410,10 +419,39 @@ fn sort_breakdowns(map: HashMap<String, UsageBreakdown>) -> Vec<UsageBreakdown> 
     items
 }
 
-fn parse_log_date(timestamp: &str) -> Option<NaiveDate> {
-    DateTime::parse_from_rfc3339(timestamp)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc).date_naive())
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum TimeBucket {
+    Day(NaiveDate),
+    Hour(NaiveDateTime),
+    Minute(NaiveDateTime),
+}
+
+impl TimeBucket {
+    fn to_label(&self, granularity: TimeGranularity) -> String {
+        match self {
+            TimeBucket::Day(d) => d.to_string(),
+            TimeBucket::Hour(dt) => format!("{} {:02}:00", dt.date(), dt.hour()),
+            TimeBucket::Minute(dt) => format!("{} {:02}:{:02}", dt.date(), dt.hour(), dt.minute()),
+        }
+    }
+}
+
+fn parse_log_time(timestamp: &str, granularity: TimeGranularity) -> Option<TimeBucket> {
+    let dt = DateTime::parse_from_rfc3339(timestamp)
+        .ok()?
+        .with_timezone(&Local)
+        .naive_local();
+    match granularity {
+        TimeGranularity::Daily => Some(TimeBucket::Day(dt.date())),
+        TimeGranularity::Hourly => Some(TimeBucket::Hour(NaiveDateTime::new(
+            dt.date(),
+            NaiveTime::from_hms_opt(dt.hour(), 0, 0).unwrap_or(NaiveTime::default()),
+        ))),
+        TimeGranularity::Minute => Some(TimeBucket::Minute(NaiveDateTime::new(
+            dt.date(),
+            NaiveTime::from_hms_opt(dt.hour(), dt.minute(), 0).unwrap_or(NaiveTime::default()),
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -636,6 +674,8 @@ mod tests {
             turn_count: 2,
             input_tokens: total_tokens / 2,
             output_tokens: total_tokens / 2,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             total_tokens,
             estimated_cost_usd: 0.08,
         }

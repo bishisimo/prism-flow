@@ -369,7 +369,7 @@ impl AppState {
                 Vec::new()
             });
         let mut summary =
-            usage::summarize_logs(&logs, &self.config.read(|config| config.providers.clone()));
+            usage::summarize_logs_with_granularity(&logs, &self.config.read(|config| config.providers.clone()), query.granularity);
         let persisted = self
             .logs
             .list_client_sessions(
