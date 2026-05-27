@@ -450,21 +450,24 @@ fn pick_probe_model(provider: &Provider) -> Option<String> {
             ClaudeModelTier::Opus,
             ClaudeModelTier::Haiku,
         ] {
-            if let Some(model) = provider
+            if let Some(alias) = provider
                 .models
                 .iter()
-                .find(|entry| entry.tier.as_ref() == Some(&tier) && !entry.id.trim().is_empty())
+                .find(|entry| entry.tier.as_ref() == Some(&tier))
             {
-                return Some(model.id.trim().to_string());
+                let id = alias.upstream_id.clone().unwrap_or_else(|| alias.registry_id.clone());
+                if !id.is_empty() {
+                    return Some(id);
+                }
             }
         }
     }
 
     provider
         .models
-        .iter()
-        .find(|entry| !entry.id.trim().is_empty())
-        .map(|entry| entry.id.trim().to_string())
+        .first()
+        .map(|alias| alias.upstream_id.clone().unwrap_or_else(|| alias.registry_id.clone()))
+        .filter(|id| !id.is_empty())
 }
 
 fn format_http_error(status: u16, body: &str) -> String {
@@ -508,6 +511,17 @@ mod tests {
     use super::*;
     use crate::models::ModelAlias;
 
+    fn make_test_alias(registry_id: &str, tier: Option<ClaudeModelTier>) -> ModelAlias {
+        ModelAlias {
+            registry_id: registry_id.into(),
+            upstream_id: None,
+            tier,
+            is_customized: false,
+            pricing: None,
+            max_context: None,
+        }
+    }
+
     #[test]
     fn picks_anthropic_default_tier_first() {
         let provider = Provider {
@@ -516,22 +530,8 @@ mod tests {
             protocol: ProviderProtocol::AnthropicCompatible,
             base_url: "https://api.anthropic.com".into(),
             models: vec![
-                ModelAlias {
-                    id: "claude-haiku-id".into(),
-                    aliases: vec![],
-                    tier: Some(ClaudeModelTier::Haiku),
-                    registry_id: None,
-                    pricing: None,
-                    max_context: None,
-                },
-                ModelAlias {
-                    id: "claude-default-id".into(),
-                    aliases: vec![],
-                    tier: Some(ClaudeModelTier::Default),
-                    registry_id: None,
-                    pricing: None,
-                    max_context: None,
-                },
+                make_test_alias("claude-haiku-id", Some(ClaudeModelTier::Haiku)),
+                make_test_alias("claude-default-id", Some(ClaudeModelTier::Default)),
             ],
             capabilities: Default::default(),
             enabled: true,
@@ -548,14 +548,7 @@ mod tests {
             name: "OpenAI".into(),
             protocol: ProviderProtocol::OpenAiCompatible,
             base_url: "https://api.example.com/v1".into(),
-            models: vec![ModelAlias {
-                id: "gpt-4o".into(),
-                aliases: vec![],
-                tier: None,
-                registry_id: None,
-                pricing: None,
-                max_context: None,
-            }],
+            models: vec![make_test_alias("gpt-4o", None)],
             capabilities: Default::default(),
             enabled: true,
             has_api_key: true,
@@ -575,14 +568,7 @@ mod tests {
             name: "Anthropic".into(),
             protocol: ProviderProtocol::AnthropicCompatible,
             base_url: "https://api.anthropic.com".into(),
-            models: vec![ModelAlias {
-                id: "claude-sonnet".into(),
-                aliases: vec![],
-                tier: Some(ClaudeModelTier::Sonnet),
-                registry_id: None,
-                pricing: None,
-                max_context: None,
-            }],
+            models: vec![make_test_alias("claude-sonnet", Some(ClaudeModelTier::Sonnet))],
             capabilities: Default::default(),
             enabled: true,
             has_api_key: true,

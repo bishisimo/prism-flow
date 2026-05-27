@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -91,7 +90,6 @@ pub struct ModelPricing {
 pub struct ModelDefinition {
     pub id: String,
     pub display_name: String,
-    pub family: String,
     #[serde(default)]
     pub aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,81 +135,66 @@ impl ModelRegistry {
             .find(|m| m.id == name || m.aliases.iter().any(|a| a == name))
     }
 
-    /// 从 Provider 中已配置的模型同步到注册表。
-    /// - 已有 registry_id 且注册表中存在 → 跳过
-    /// - 已有 registry_id 但注册表中不存在 → 从 ModelAlias 创建
-    /// - 无 registry_id → 直接创建新条目（每个 provider 的模型独立）
-    /// - 同时回写 ModelAlias.registry_id
-    /// 返回新增条目数。
-    pub fn sync_from_providers(&mut self, providers: &mut [Provider]) -> usize {
-        let mut created = 0;
-        for provider in providers.iter_mut() {
-            let protocol = Some(provider.protocol.clone());
-            for alias in provider.models.iter_mut() {
-                if let Some(ref reg_id) = alias.registry_id {
-                    if self.get(reg_id).is_some() {
-                        continue;
-                    }
+    /// 验证所有 provider 引用的 registry_id 是否有效，返回无效引用列表。
+    pub fn validate_references(&self, providers: &[Provider]) -> Vec<String> {
+        let mut invalid = Vec::new();
+        for provider in providers {
+            for alias in &provider.models {
+                if self.get(&alias.registry_id).is_none() {
+                    invalid.push(format!(
+                        "{}: {}",
+                        provider.name, alias.registry_id
+                    ));
                 }
-                // No registry_id or missing entry → always create a new one
-                let def = Self::definition_from_alias(alias, &protocol, &provider.id);
-                alias.registry_id = Some(def.id.clone());
-                self.models.push(def);
-                created += 1;
             }
         }
-        created
-    }
-
-    fn definition_from_alias(
-        alias: &ModelAlias,
-        protocol: &Option<ProviderProtocol>,
-        provider_id: &str,
-    ) -> ModelDefinition {
-        let model_part = if !alias.id.trim().is_empty() {
-            alias.id.clone()
-        } else {
-            Uuid::new_v4().to_string()
-        };
-        // {provider_id}:{model_id} 保证每个 provider 的模型有唯一注册表 ID
-        let id = format!("{}:{}", provider_id, model_part);
-        let family = model_part
-            .split('-')
-            .take(2)
-            .collect::<Vec<_>>()
-            .join("-");
-        ModelDefinition {
-            id,
-            display_name: model_part,
-            family,
-            aliases: alias.aliases.clone(),
-            protocol: protocol.clone(),
-            pricing: alias.pricing.clone(),
-            max_context: alias.max_context,
-            max_output: None,
-            supports_streaming: None,
-            supports_tools: None,
-            supports_vision: None,
-            deprecated: false,
-            successor: None,
-        }
+        invalid
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelAlias {
-    pub id: String,
-    pub aliases: Vec<String>,
+    /// 引用 ModelRegistry 中的模型 ID（必填）。
+    pub registry_id: String,
+    /// 上游实际请求的模型名；为 None 时使用注册表的 id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_id: Option<String>,
+    /// Anthropic tier 映射（可选）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<ClaudeModelTier>,
-    /// 引用 ModelRegistry 中的模型 ID，用于获取默认定价和能力。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registry_id: Option<String>,
+    /// false（默认）= 继承注册表的定价和上下文；true = 使用渠道自定义配置。
+    #[serde(default)]
+    pub is_customized: bool,
+    /// 仅当 is_customized = true 时生效的渠道自定义定价。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<ModelPricing>,
-    /// 覆盖注册表或 provider 级别的上下文窗口限制。
+    /// 仅当 is_customized = true 时生效的渠道自定义上下文窗口。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context: Option<u32>,
+}
+
+impl ModelAlias {
+    /// 获取该 alias 对应的上游模型 ID（发送给 provider 的实际模型名）。
+    pub fn effective_upstream_id<'a>(&'a self, registry: &'a ModelRegistry) -> &'a str {
+        if let Some(ref uid) = self.upstream_id {
+            return uid.as_str();
+        }
+        registry
+            .get(&self.registry_id)
+            .map(|d| d.id.as_str())
+            .unwrap_or(&self.registry_id)
+    }
+
+    /// 获取该 alias 的所有可匹配名称（注册表的 id + aliases）。
+    pub fn matchable_names(&self, registry: &ModelRegistry) -> Vec<String> {
+        if let Some(def) = registry.get(&self.registry_id) {
+            let mut names = vec![def.id.clone()];
+            names.extend(def.aliases.clone());
+            names
+        } else {
+            vec![self.registry_id.clone()]
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,6 +230,9 @@ pub struct AppSettings {
     /// 自动归档天数：0 表示不归档，>0 表示删除 N 天前的请求日志明细。
     #[serde(default)]
     pub archive_after_days: u32,
+    /// 是否对请求日志明细启用 zstd 压缩存储。
+    #[serde(default)]
+    pub compress_details: bool,
 }
 
 impl Default for AppSettings {
@@ -257,6 +243,7 @@ impl Default for AppSettings {
             bind_address: "127.0.0.1".to_string(),
             appearance: AppearanceMode::default(),
             archive_after_days: 0,
+            compress_details: false,
         }
     }
 }
@@ -560,6 +547,10 @@ pub struct UsageTotals {
     pub output_tokens: u64,
     pub total_tokens: u64,
     #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    #[serde(default)]
     pub estimated_cost_usd: f64,
     #[serde(default)]
     pub priced_request_count: u64,
@@ -575,6 +566,10 @@ pub struct UsageBreakdown {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
     #[serde(default)]
     pub estimated_cost_usd: f64,
     #[serde(default)]
@@ -689,6 +684,10 @@ pub struct DailyUsage {
     pub output_tokens: u64,
     pub total_tokens: u64,
     #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    #[serde(default)]
     pub estimated_cost_usd: f64,
     #[serde(default)]
     pub priced_request_count: u64,
@@ -740,7 +739,6 @@ pub struct UsageSummary {
 pub struct UpsertModelDefinitionPayload {
     pub id: Option<String>,
     pub display_name: String,
-    pub family: String,
     #[serde(default)]
     pub aliases: Vec<String>,
     #[serde(default)]

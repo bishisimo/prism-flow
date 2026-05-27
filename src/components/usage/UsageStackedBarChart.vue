@@ -19,6 +19,12 @@ const sorted = computed(() =>
     .slice(0, props.maxItems),
 );
 
+const hasCache = computed(() =>
+  sorted.value.some(
+    (i) => (i.cache_read_tokens ?? 0) > 0 || (i.cache_write_tokens ?? 0) > 0,
+  ),
+);
+
 const option = computed(() => {
   if (!sorted.value.length) return {};
   const labels = sorted.value.map((i) => i.label);
@@ -58,6 +64,17 @@ const option = computed(() => {
         stack: "tokens",
         barWidth: 14,
         data: sorted.value.map((i) => i.input_tokens),
+      },
+      {
+        name: "Cache",
+        type: "bar",
+        stack: "tokens",
+        barWidth: 14,
+        data: sorted.value.map(
+          (i) => (i.cache_read_tokens ?? 0) + (i.cache_write_tokens ?? 0),
+        ),
+        itemStyle: { opacity: hasCache.value ? 1 : 0 },
+        emphasis: { itemStyle: { opacity: hasCache.value ? 1 : 0 } },
       },
       {
         name: "Output",

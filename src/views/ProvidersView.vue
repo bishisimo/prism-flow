@@ -73,12 +73,11 @@ defineExpose({ refresh });
 </script>
 
 <template>
-  <div class="btn-row" style="margin-bottom: 16px">
-    <button class="btn btn-primary" @click="nav.openProviderCreate()">添加 Provider</button>
-  </div>
-
   <div class="panel providers-panel">
-    <div class="panel-title">已注册 Provider</div>
+    <div class="panel-header">
+      <div class="panel-title">已注册 Provider</div>
+      <button class="btn btn-primary" @click="nav.openProviderCreate()">添加 Provider</button>
+    </div>
     <table v-if="providers.length">
       <thead>
         <tr>
@@ -128,9 +127,6 @@ defineExpose({ refresh });
                     <span v-if="item.tierLabel" class="model-chip-tier">{{ item.tierLabel }}</span>
                     <code class="model-chip-id">{{ item.id }}</code>
                   </div>
-                  <div v-if="item.aliases.length" class="model-chip-aliases">
-                    <span v-for="alias in item.aliases" :key="alias" class="alias-tag">{{ alias }}</span>
-                  </div>
                 </div>
               </div>
             </div>
@@ -169,7 +165,7 @@ defineExpose({ refresh });
 
 <style scoped>
 .providers-panel {
-  overflow-x: auto;
+  overflow-x: visible;
 }
 
 .provider-actions {
@@ -198,5 +194,12 @@ defineExpose({ refresh });
   .provider-actions .btn {
     flex: 0 0 auto;
   }
+}
+
+.panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
 }
 </style>

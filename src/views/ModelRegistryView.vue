@@ -5,15 +5,12 @@ import type { ModelDefinition, UpsertModelDefinitionPayload } from "../types";
 
 const models = ref<ModelDefinition[]>([]);
 const loading = ref(false);
-const syncing = ref(false);
 const editingId = ref<string | null>(null);
 const showForm = ref(false);
 const formNotice = ref("");
-const syncNotice = ref("");
 
 const emptyForm = (): UpsertModelDefinitionPayload => ({
   display_name: "",
-  family: "",
   aliases: [],
   pricing: { input_per_million: 0, output_per_million: 0 },
   deprecated: false,
@@ -44,7 +41,6 @@ function openEdit(def: ModelDefinition) {
   Object.assign(form, {
     id: def.id,
     display_name: def.display_name,
-    family: def.family,
     aliases: [...def.aliases],
     protocol: def.protocol,
     pricing: def.pricing
@@ -73,10 +69,6 @@ async function saveForm() {
     formNotice.value = "显示名称不能为空";
     return;
   }
-  if (!form.family.trim()) {
-    formNotice.value = "模型族不能为空";
-    return;
-  }
   try {
     await api.upsertModelDefinition(form);
     closeForm();
@@ -89,23 +81,6 @@ async function saveForm() {
 async function removeModel(id: string) {
   await api.deleteModelDefinition(id);
   await refresh();
-}
-
-async function syncFromProviders() {
-  syncing.value = true;
-  syncNotice.value = "";
-  try {
-    const created = await api.syncModelsToRegistry();
-    await refresh();
-    syncNotice.value = created > 0
-      ? `已同步，新增 ${created} 个模型定义`
-      : "已同步，所有模型均已注册";
-    setTimeout(() => { syncNotice.value = ""; }, 3000);
-  } catch (err) {
-    syncNotice.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    syncing.value = false;
-  }
 }
 
 function formatContext(tokens?: number): string {
@@ -125,25 +100,19 @@ onMounted(refresh);
 <template>
   <div class="page-header">
     <h2 class="page-title">模型注册表</h2>
-    <div class="btn-row">
-      <button class="btn btn-sm btn-primary" type="button" :disabled="syncing" @click="syncFromProviders">
-        {{ syncing ? "同步中…" : "从 Provider 同步" }}
-      </button>
-      <button class="btn btn-sm" type="button" @click="openCreate">
-        添加模型
-      </button>
-    </div>
+    <button class="btn btn-sm btn-purple" type="button" @click="openCreate" style="margin-left: auto">
+      添加模型
+    </button>
   </div>
 
   <p class="registry-desc">
-    集中管理模型的定价、上下文窗口和能力。保存 Provider 时自动同步，也可手动点击「从 Provider 同步」。
+    集中管理模型的定价、上下文窗口和能力。Provider 中的模型引用此处的定义。
   </p>
-  <p v-if="syncNotice" class="sync-notice">{{ syncNotice }}</p>
 
   <div v-if="loading" class="empty">加载中…</div>
 
   <div v-else-if="!models.length" class="empty">
-    暂无模型定义。先添加一个 Provider，然后点击「从 Provider 同步」自动填充。
+    暂无模型定义。点击「添加模型」手动创建。
   </div>
 
   <div v-else class="registry-table-wrap">
@@ -151,7 +120,6 @@ onMounted(refresh);
       <thead>
         <tr>
           <th>名称</th>
-          <th>族</th>
           <th>上下文</th>
           <th>定价 (输入/输出)</th>
           <th>状态</th>
@@ -164,7 +132,6 @@ onMounted(refresh);
             <strong>{{ def.display_name }}</strong>
             <div class="model-id-hint">{{ def.id }}</div>
           </td>
-          <td>{{ def.family }}</td>
           <td>{{ formatContext(def.max_context) }}</td>
           <td>{{ formatPricing(def.pricing) }}</td>
           <td>
@@ -192,10 +159,6 @@ onMounted(refresh);
         <label>
           显示名称
           <input v-model="form.display_name" placeholder="例如 Claude Sonnet 4" />
-        </label>
-        <label>
-          模型族
-          <input v-model="form.family" placeholder="例如 claude-sonnet" />
         </label>
         <label>
           别名（逗号分隔）
@@ -264,15 +227,20 @@ onMounted(refresh);
 </template>
 
 <style scoped>
+.btn-purple {
+  background: var(--purple, #7c3aed);
+  color: #fff;
+  border-color: var(--purple, #7c3aed);
+}
+
+.btn-purple:hover {
+  background: var(--purple-hover, #6d28d9);
+  border-color: var(--purple-hover, #6d28d9);
+}
+
 .registry-desc {
   margin: 0 0 4px;
   color: var(--text-dim);
-  font-size: 0.85rem;
-}
-
-.sync-notice {
-  margin: 4px 0 12px;
-  color: var(--green);
   font-size: 0.85rem;
 }
 

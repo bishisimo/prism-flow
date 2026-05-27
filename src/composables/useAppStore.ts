@@ -19,6 +19,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   bind_address: "127.0.0.1",
   appearance: readCachedAppearance(),
   archive_after_days: 0,
+  compress_details: false,
 };
 
 const DEFAULT_GATEWAY = (settings: AppSettings): GatewayStatus => ({

@@ -475,7 +475,7 @@ defineExpose({ refresh });
 
 .logs-layout {
   display: grid;
-  grid-template-columns: minmax(260px, 32%) minmax(0, 1fr);
+  grid-template-columns: minmax(200px, 30%) minmax(0, 1fr);
   gap: 16px;
   flex: 1;
   min-height: 0;
@@ -600,8 +600,8 @@ defineExpose({ refresh });
 
 .provider-select,
 .model-select {
-  flex: 0 0 200px;
-  width: 200px;
+  flex: 1 1 150px;
+  min-width: 120px;
   max-width: 240px;
 }
 

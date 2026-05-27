@@ -39,6 +39,7 @@ const settings = reactive<AppSettings>({
   bind_address: "127.0.0.1",
   appearance: "dark",
   archive_after_days: 0,
+  compress_details: false,
 });
 const gateway = ref<GatewayStatus | null>(null);
 const vaultStatus = ref<VaultStatus>({
@@ -113,6 +114,16 @@ async function onArchiveUpdate(days: number) {
   }
 }
 
+async function onCompressToggle(enabled: boolean) {
+  settings.compress_details = enabled;
+  try {
+    await api.updateSettings({ ...settings });
+  } catch (err) {
+    message.error(String(err));
+    settings.compress_details = !enabled;
+  }
+}
+
 onMounted(refresh);
 
 defineExpose({ refresh });
@@ -167,7 +178,9 @@ defineExpose({ refresh });
       <SettingsArchivePanel
         v-else-if="activeSection === 'archive'"
         :archive-after-days="settings.archive_after_days"
+        :compress-details="settings.compress_details"
         @update="onArchiveUpdate"
+        @toggle-compress="onCompressToggle"
       />
       <SettingsStoragePanel v-else-if="activeSection === 'storage'" />
     </div>
@@ -307,7 +320,7 @@ defineExpose({ refresh });
   overscroll-behavior: contain;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 1080px) {
   .settings-layout {
     grid-template-columns: 1fr;
     grid-template-rows: auto 1fr;

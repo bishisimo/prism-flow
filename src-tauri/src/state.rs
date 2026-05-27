@@ -37,11 +37,13 @@ pub struct AppState {
 impl AppState {
     pub fn new(config_path: std::path::PathBuf, db_path: std::path::PathBuf) -> AppResult<Self> {
         let config = ConfigStore::load(config_path)?;
-        // Startup auto-sync: link any unregistered provider models to the registry
-        config.write(|c| {
-            c.model_registry.sync_from_providers(&mut c.providers);
-            Ok(())
-        })?;
+        // Log any invalid registry references
+        let invalid = config.read(|c| {
+            c.model_registry.validate_references(&c.providers)
+        });
+        if !invalid.is_empty() {
+            tracing::warn!("Invalid model registry references: {invalid:?}");
+        }
         let logs = LogStore::open(db_path)?;
         let session_dirs = logs.load_session_dirs().unwrap_or_else(|err| {
             tracing::warn!("Failed to restore session dirs from database: {err}");
@@ -126,15 +128,15 @@ impl AppState {
                             ClaudeModelTier::Opus,
                             ClaudeModelTier::Haiku,
                         ] {
-                            if let Some(model) = provider.models.iter().find(|m| {
-                                m.tier.as_ref() == Some(&tier) && !m.id.is_empty()
+                            if let Some(alias) = provider.models.iter().find(|m| {
+                                m.tier.as_ref() == Some(&tier)
                             }) {
-                                return model.id.clone();
+                                return alias.effective_upstream_id(&c.model_registry).to_string();
                             }
                         }
                     }
-                    if let Some(model) = provider.models.first() {
-                        return model.id.clone();
+                    if let Some(alias) = provider.models.first() {
+                        return alias.effective_upstream_id(&c.model_registry).to_string();
                     }
                 }
             }
@@ -194,51 +196,57 @@ impl AppState {
     }
 
     pub fn map_model(&self, provider: &Provider, requested: &str) -> String {
-        if let Some(id) = Self::match_provider_model(provider, requested) {
+        let registry = self.config.read(|c| c.model_registry.clone());
+        if let Some(id) = Self::match_provider_model(provider, requested, &registry) {
             return id;
         }
 
         if let Some(tier) = ClaudeModelTier::from_claude_model_name(requested) {
-            if let Some(id) = Self::provider_model_for_tier(provider, tier) {
+            if let Some(id) = Self::provider_model_for_tier(provider, tier, &registry) {
                 return id;
             }
         }
 
-        if let Some(id) = Self::match_provider_model(provider, "default") {
+        if let Some(id) = Self::match_provider_model(provider, "default", &registry) {
             return id;
         }
 
         provider
             .models
-            .iter()
-            .find(|m| !m.id.trim().is_empty())
-            .map(|m| m.id.clone())
+            .first()
+            .map(|m| m.effective_upstream_id(&registry).to_string())
             .unwrap_or_else(|| requested.to_string())
     }
 
-    fn match_provider_model(provider: &Provider, requested: &str) -> Option<String> {
-        for model in &provider.models {
-            if model.id.trim().is_empty() {
-                continue;
+    fn match_provider_model(
+        provider: &Provider,
+        requested: &str,
+        registry: &crate::models::ModelRegistry,
+    ) -> Option<String> {
+        for alias in &provider.models {
+            let names = alias.matchable_names(registry);
+            if names.iter().any(|n| n == requested) {
+                return Some(alias.effective_upstream_id(registry).to_string());
             }
-            if model.id == requested || model.aliases.iter().any(|alias| alias == requested) {
-                return Some(model.id.clone());
-            }
-            if let Some(tier) = &model.tier {
+            if let Some(tier) = &alias.tier {
                 if requested == tier.as_str() {
-                    return Some(model.id.clone());
+                    return Some(alias.effective_upstream_id(registry).to_string());
                 }
             }
         }
         None
     }
 
-    fn provider_model_for_tier(provider: &Provider, tier: ClaudeModelTier) -> Option<String> {
+    fn provider_model_for_tier(
+        provider: &Provider,
+        tier: ClaudeModelTier,
+        registry: &crate::models::ModelRegistry,
+    ) -> Option<String> {
         provider
             .models
             .iter()
-            .find(|m| m.tier.as_ref() == Some(&tier) && !m.id.trim().is_empty())
-            .map(|m| m.id.clone())
+            .find(|m| m.tier.as_ref() == Some(&tier))
+            .map(|m| m.effective_upstream_id(registry).to_string())
     }
 
     pub fn upsert_project_profile(
@@ -329,12 +337,12 @@ impl AppState {
     }
 
     pub fn append_log(&self, mut entry: RequestLogEntry, detail: crate::models::RequestLogDetailPayload) {
-        let (providers, registry) = self.config.read(|config| {
-            (config.providers.clone(), config.model_registry.clone())
+        let (providers, registry, compress) = self.config.read(|config| {
+            (config.providers.clone(), config.model_registry.clone(), config.settings.compress_details)
         });
         crate::pricing::apply_estimated_cost(&mut entry, &providers, &registry);
 
-        if let Err(err) = self.logs.append(&entry, &detail) {
+        if let Err(err) = self.logs.append(&entry, &detail, compress) {
             tracing::error!("Failed to append request log: {err}");
         }
         self.emit_log(&entry);
@@ -479,6 +487,21 @@ impl AppState {
     /// 返回数据库各部分大小分布。
     pub fn db_size_breakdown(&self) -> AppResult<DbSizeBreakdown> {
         self.logs.db_size_breakdown()
+    }
+
+    /// 压缩最多 batch_size 条未压缩的 detail_json 行。
+    pub fn compress_batch(&self, batch_size: usize) -> AppResult<usize> {
+        self.logs.compress_batch(batch_size)
+    }
+
+    /// 压缩所有未压缩的 detail_json 行。
+    pub fn compress_all_uncompressed(&self) -> AppResult<usize> {
+        self.logs.compress_all_uncompressed()
+    }
+
+    /// 执行 VACUUM 回收物理空间。
+    pub fn vacuum_db(&self) -> AppResult<()> {
+        self.logs.vacuum()
     }
 }
 

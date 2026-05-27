@@ -149,7 +149,7 @@ impl LogStore {
         })
     }
 
-    pub fn append(&self, entry: &RequestLogEntry, detail: &RequestLogDetailPayload) -> AppResult<()> {
+    pub fn append(&self, entry: &RequestLogEntry, detail: &RequestLogDetailPayload, compress: bool) -> AppResult<()> {
         let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let tx = conn.unchecked_transaction()?;
         tx.execute(
@@ -191,10 +191,14 @@ impl LogStore {
             ],
         )?;
         let detail_json = serde_json::to_vec(detail)?;
-        let compressed = zstd::encode_all(detail_json.as_slice(), 3)?;
+        let stored = if compress {
+            zstd::encode_all(detail_json.as_slice(), 3)?
+        } else {
+            detail_json
+        };
         tx.execute(
             "INSERT INTO request_log_details (log_id, detail_json) VALUES (?1, ?2)",
-            params![entry.id, compressed],
+            params![entry.id, stored],
         )?;
         tx.commit()?;
         Self::upsert_client_session(&conn, entry)?;
@@ -770,11 +774,6 @@ fn migrate(conn: &Connection) -> AppResult<()> {
         ",
     )?;
 
-    // v7 → v8: compress existing detail_json with zstd
-    if version < 8 {
-        compress_existing_details(conn)?;
-    }
-
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
@@ -838,36 +837,89 @@ fn ensure_columns(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
-fn compress_existing_details(conn: &Connection) -> AppResult<()> {
-    let mut stmt = conn.prepare("SELECT log_id, typeof(detail_json), detail_json FROM request_log_details")?;
-    let rows: Vec<(String, String, Vec<u8>)> = stmt
-        .query_map([], |row| {
-            let log_id: String = row.get(0)?;
-            let col_type: String = row.get(1)?;
-            let raw: Vec<u8> = if col_type == "text" {
-                row.get::<_, String>(2)?.into_bytes()
-            } else {
-                row.get(2)?
-            };
-            Ok((log_id, col_type, raw))
-        })?
-        .collect::<Result<_, _>>()?;
-
-    if rows.is_empty() {
-        return Ok(());
+impl LogStore {
+    /// 执行 VACUUM 回收已删除/压缩数据占用的物理空间。
+    pub fn vacuum(&self) -> AppResult<()> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        conn.execute_batch("VACUUM;")?;
+        tracing::info!("database VACUUM completed");
+        Ok(())
     }
 
-    let mut update = conn.prepare("UPDATE request_log_details SET detail_json = ?1 WHERE log_id = ?2")?;
-    for (log_id, _col_type, raw) in &rows {
-        if raw.len() >= 4 && raw[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
-            continue;
+    /// 压缩最多 `batch_size` 条未压缩的 detail_json 行，返回本次压缩的行数。
+    pub fn compress_batch(&self, batch_size: usize) -> AppResult<usize> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let mut stmt = conn.prepare(
+            "SELECT log_id, typeof(detail_json), detail_json FROM request_log_details LIMIT ?1"
+        )?;
+        let rows: Vec<(String, Vec<u8>)> = stmt
+            .query_map(params![batch_size as i64], |row| {
+                let log_id: String = row.get(0)?;
+                let col_type: String = row.get(1)?;
+                let raw: Vec<u8> = if col_type == "text" {
+                    row.get::<_, String>(2)?.into_bytes()
+                } else {
+                    row.get(2)?
+                };
+                Ok((log_id, raw))
+            })?
+            .collect::<Result<_, _>>()?;
+
+        let mut count = 0usize;
+        let mut update = conn.prepare("UPDATE request_log_details SET detail_json = ?1 WHERE log_id = ?2")?;
+        for (log_id, raw) in &rows {
+            if raw.len() >= 4 && raw[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+                continue;
+            }
+            let compressed = zstd::encode_all(raw.as_slice(), 3)?;
+            update.execute(params![compressed, log_id])?;
+            count += 1;
         }
-        let compressed = zstd::encode_all(raw.as_slice(), 3)?;
-        update.execute(params![compressed, log_id])?;
+
+        if count > 0 {
+            tracing::info!("compressed {count} detail rows with zstd (batch)");
+        }
+        Ok(count)
     }
 
-    tracing::info!("compressed {} detail rows with zstd", rows.len());
-    Ok(())
+    /// 压缩所有未压缩的 detail_json 行，返回压缩的行数。
+    pub fn compress_all_uncompressed(&self) -> AppResult<usize> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let mut stmt = conn.prepare("SELECT log_id, typeof(detail_json), detail_json FROM request_log_details")?;
+        let rows: Vec<(String, Vec<u8>)> = stmt
+            .query_map([], |row| {
+                let log_id: String = row.get(0)?;
+                let col_type: String = row.get(1)?;
+                let raw: Vec<u8> = if col_type == "text" {
+                    row.get::<_, String>(2)?.into_bytes()
+                } else {
+                    row.get(2)?
+                };
+                Ok((log_id, raw))
+            })?
+            .collect::<Result<_, _>>()?;
+
+        if rows.is_empty() {
+            return Ok(0);
+        }
+
+        let mut count = 0usize;
+        let mut update = conn.prepare("UPDATE request_log_details SET detail_json = ?1 WHERE log_id = ?2")?;
+        for (log_id, raw) in &rows {
+            if raw.len() >= 4 && raw[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+                continue;
+            }
+            let compressed = zstd::encode_all(raw.as_slice(), 3)?;
+            update.execute(params![compressed, log_id])?;
+            count += 1;
+        }
+
+        if count > 0 {
+            tracing::info!("compressed {count} detail rows with zstd");
+        }
+        Ok(count)
+    }
 }
 
 fn conversation_row_mapper(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRecord> {
@@ -988,18 +1040,21 @@ mod tests {
             .append(
                 &sample_entry("early", "2026-05-20T08:00:00Z"),
                 &detail,
+                false,
             )
             .unwrap();
         store
             .append(
                 &sample_entry("mid", "2026-05-22T12:00:00Z"),
                 &detail,
+                false,
             )
             .unwrap();
         store
             .append(
                 &sample_entry("late", "2026-05-25T18:00:00Z"),
                 &detail,
+                false,
             )
             .unwrap();
 
@@ -1028,8 +1083,8 @@ mod tests {
         let mut anthropic = sample_entry("anthropic-req", "2026-05-22T13:00:00Z");
         anthropic.provider_id = Some("anthropic".into());
 
-        store.append(&openai, &detail).unwrap();
-        store.append(&anthropic, &detail).unwrap();
+        store.append(&openai, &detail, false).unwrap();
+        store.append(&anthropic, &detail, false).unwrap();
 
         let filtered = store.list_filtered(None, None, Some("openai")).unwrap();
         assert_eq!(filtered.len(), 1);
@@ -1051,7 +1106,7 @@ mod tests {
         first.input_tokens = Some(10);
         first.output_tokens = Some(5);
         first.total_tokens = Some(15);
-        store.append(&first, &detail).unwrap();
+        store.append(&first, &detail, false).unwrap();
 
         let mut second = sample_entry("sess-2", "2026-05-25T11:00:00Z");
         second.client_session_id = Some("sess-a".into());
@@ -1059,7 +1114,7 @@ mod tests {
         second.input_tokens = Some(20);
         second.output_tokens = Some(10);
         second.total_tokens = Some(30);
-        store.append(&second, &detail).unwrap();
+        store.append(&second, &detail, false).unwrap();
 
         let conn = Connection::open(dir.join("test.db")).unwrap();
         let (request_count, total_tokens, conversation_count): (i64, i64, i64) = conn
@@ -1098,9 +1153,9 @@ mod tests {
         anthropic.client_session_id = Some("sess-anthropic".into());
         anthropic.provider_id = Some("anthropic".into());
 
-        store.append(&openai_early, &detail).unwrap();
-        store.append(&openai_recent, &detail).unwrap();
-        store.append(&anthropic, &detail).unwrap();
+        store.append(&openai_early, &detail, false).unwrap();
+        store.append(&openai_recent, &detail, false).unwrap();
+        store.append(&anthropic, &detail, false).unwrap();
 
         let filtered = store
             .list_client_sessions(
@@ -1133,7 +1188,7 @@ mod tests {
         first.input_tokens = Some(10);
         first.output_tokens = Some(5);
         first.total_tokens = Some(15);
-        store.append(&first, &detail).unwrap();
+        store.append(&first, &detail, false).unwrap();
 
         let mut second = sample_entry("conv-2", "2026-05-25T11:00:00Z");
         second.conversation_key = Some("thread-a".into());
@@ -1142,7 +1197,7 @@ mod tests {
         second.input_tokens = Some(20);
         second.output_tokens = Some(10);
         second.total_tokens = Some(30);
-        store.append(&second, &detail).unwrap();
+        store.append(&second, &detail, false).unwrap();
 
         let conn = Connection::open(dir.join("test.db")).unwrap();
         let (request_count, total_tokens, client_session_id): (i64, i64, Option<String>) = conn
@@ -1181,9 +1236,9 @@ mod tests {
         anthropic.conversation_key = Some("conv-anthropic".into());
         anthropic.provider_id = Some("anthropic".into());
 
-        store.append(&openai_early, &detail).unwrap();
-        store.append(&openai_recent, &detail).unwrap();
-        store.append(&anthropic, &detail).unwrap();
+        store.append(&openai_early, &detail, false).unwrap();
+        store.append(&openai_recent, &detail, false).unwrap();
+        store.append(&anthropic, &detail, false).unwrap();
 
         let filtered = store
             .list_conversations(
@@ -1340,6 +1395,7 @@ mod tests {
                         &format!("2026-05-25T10:0{i}:00Z"),
                     ),
                     &detail,
+                    false,
                 )
                 .unwrap();
         }

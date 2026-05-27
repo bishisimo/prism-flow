@@ -46,7 +46,9 @@ pub fn summarize_logs_with_granularity(
 
         let input = log.input_tokens.unwrap_or(0);
         let output = log.output_tokens.unwrap_or(0);
-        let total = log.total_tokens.unwrap_or(input + output);
+        let cache_read = log.cache_read_tokens.unwrap_or(0);
+        let cache_write = log.cache_write_tokens.unwrap_or(0);
+        let total = input + output + cache_read + cache_write;
         let cost = cost_for_log(log, providers, registry);
         let is_priced = has_usage && cost.is_some();
         let is_unpriced = has_usage && cost.is_none();
@@ -55,6 +57,8 @@ pub fn summarize_logs_with_granularity(
             totals.input_tokens += input;
             totals.output_tokens += output;
             totals.total_tokens += total;
+            totals.cache_read_tokens += cache_read;
+            totals.cache_write_tokens += cache_write;
         }
 
         if is_priced {
@@ -72,6 +76,8 @@ pub fn summarize_logs_with_granularity(
                 input,
                 output,
                 total,
+                cache_read,
+                cache_write,
                 has_usage,
                 cost,
             );
@@ -85,6 +91,8 @@ pub fn summarize_logs_with_granularity(
                 input,
                 output,
                 total,
+                cache_read,
+                cache_write,
                 has_usage,
                 cost,
             );
@@ -98,6 +106,8 @@ pub fn summarize_logs_with_granularity(
             input,
             output,
             total,
+            cache_read,
+            cache_write,
             has_usage,
             cost,
         );
@@ -112,6 +122,8 @@ pub fn summarize_logs_with_granularity(
                 input,
                 output,
                 total,
+                cache_read,
+                cache_write,
                 has_usage,
                 cost,
             );
@@ -127,6 +139,8 @@ pub fn summarize_logs_with_granularity(
                 input,
                 output,
                 total,
+                cache_read,
+                cache_write,
                 has_usage,
                 cost,
             );
@@ -143,6 +157,8 @@ pub fn summarize_logs_with_granularity(
                 day.input_tokens += input;
                 day.output_tokens += output;
                 day.total_tokens += total;
+                day.cache_read_tokens += cache_read;
+                day.cache_write_tokens += cache_write;
             }
             if is_priced {
                 day.estimated_cost_usd += cost.unwrap_or(0.0);
@@ -218,6 +234,8 @@ pub fn merge_persisted_client_sessions(
             input_tokens: session.input_tokens,
             output_tokens: session.output_tokens,
             total_tokens: session.total_tokens,
+            cache_read_tokens: session.cache_read_tokens,
+            cache_write_tokens: session.cache_write_tokens,
             estimated_cost_usd: session.estimated_cost_usd,
             priced_request_count: if has_cost { session.request_count } else { 0 },
             unpriced_request_count: if has_cost { 0 } else { session.request_count },
@@ -267,6 +285,8 @@ pub fn merge_persisted_conversations(
             input_tokens: conversation.input_tokens,
             output_tokens: conversation.output_tokens,
             total_tokens: conversation.total_tokens,
+            cache_read_tokens: conversation.cache_read_tokens,
+            cache_write_tokens: conversation.cache_write_tokens,
             estimated_cost_usd: conversation.estimated_cost_usd,
             priced_request_count: if has_cost {
                 conversation.request_count
@@ -322,6 +342,8 @@ fn accumulate_group(
     input: u64,
     output: u64,
     total: u64,
+    cache_read: u64,
+    cache_write: u64,
     has_usage: bool,
     cost: Option<f64>,
 ) {
@@ -342,6 +364,8 @@ fn accumulate_group(
         input,
         output,
         total,
+        cache_read,
+        cache_write,
         has_usage,
         cost,
     );
@@ -396,6 +420,8 @@ fn accumulate_breakdown(
     input: u64,
     output: u64,
     total: u64,
+    cache_read: u64,
+    cache_write: u64,
     has_usage: bool,
     cost: Option<f64>,
 ) {
@@ -404,7 +430,7 @@ fn accumulate_breakdown(
         label,
         ..Default::default()
     });
-    apply_usage_to_breakdown(entry, input, output, total, has_usage, cost);
+    apply_usage_to_breakdown(entry, input, output, total, cache_read, cache_write, has_usage, cost);
 }
 
 fn apply_usage_to_breakdown(
@@ -412,6 +438,8 @@ fn apply_usage_to_breakdown(
     input: u64,
     output: u64,
     total: u64,
+    cache_read: u64,
+    cache_write: u64,
     has_usage: bool,
     cost: Option<f64>,
 ) {
@@ -420,6 +448,8 @@ fn apply_usage_to_breakdown(
         entry.input_tokens += input;
         entry.output_tokens += output;
         entry.total_tokens += total;
+        entry.cache_read_tokens += cache_read;
+        entry.cache_write_tokens += cache_write;
     }
     if let Some(amount) = cost {
         entry.estimated_cost_usd += amount;
@@ -430,7 +460,10 @@ fn apply_usage_to_breakdown(
 }
 
 fn sort_breakdowns(map: HashMap<String, UsageBreakdown>) -> Vec<UsageBreakdown> {
-    let mut items: Vec<_> = map.into_values().collect();
+    let mut items: Vec<_> = map
+        .into_values()
+        .filter(|item| item.total_tokens > 0)
+        .collect();
     items.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
     items
 }
@@ -552,8 +585,8 @@ mod tests {
             input_tokens: Some(total / 2),
             output_tokens: Some(total / 2),
             total_tokens: Some(total),
-            cache_read_tokens: None,
-            cache_write_tokens: None,
+            cache_read_tokens: Some(0),
+            cache_write_tokens: Some(0),
             estimated_cost_usd: cost,
             conversation_key: None,
             client_session_id: None,
@@ -571,10 +604,10 @@ mod tests {
             protocol: ProviderProtocol::OpenAiCompatible,
             base_url: "https://example.com".into(),
             models: vec![ModelAlias {
-                id: "gpt-4o".into(),
-                aliases: vec![],
+                registry_id: "gpt-4o".into(),
+                upstream_id: None,
                 tier: None,
-                registry_id: None,
+                is_customized: true,
                 pricing: Some(ModelPricing {
                     input_per_million: 1.0,
                     output_per_million: 1.0,

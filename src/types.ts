@@ -13,10 +13,10 @@ export interface ModelPricing {
 }
 
 export interface ModelAlias {
-  id: string;
-  aliases: string[];
+  registry_id: string;
+  upstream_id?: string;
   tier?: ClaudeModelTier;
-  registry_id?: string;
+  is_customized?: boolean;
   pricing?: ModelPricing;
   max_context?: number;
 }
@@ -24,7 +24,6 @@ export interface ModelAlias {
 export interface ModelDefinition {
   id: string;
   display_name: string;
-  family: string;
   aliases: string[];
   protocol?: ProviderProtocol;
   pricing?: ModelPricing;
@@ -44,7 +43,6 @@ export interface ModelRegistry {
 export interface UpsertModelDefinitionPayload {
   id?: string;
   display_name: string;
-  family: string;
   aliases?: string[];
   protocol?: ProviderProtocol;
   pricing?: ModelPricing;
@@ -165,6 +163,7 @@ export interface AppSettings {
   bind_address: string;
   appearance: AppearanceMode;
   archive_after_days: number;
+  compress_details: boolean;
 }
 
 export interface RequestLogEntry {
@@ -231,6 +230,8 @@ export interface UsageTotals {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
   estimated_cost_usd: number;
   priced_request_count: number;
   unpriced_request_count: number;
@@ -243,6 +244,8 @@ export interface UsageBreakdown {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
   estimated_cost_usd: number;
   priced_request_count: number;
   unpriced_request_count: number;
@@ -260,6 +263,8 @@ export interface DailyUsage {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
   estimated_cost_usd: number;
   priced_request_count: number;
   unpriced_request_count: number;

@@ -4,6 +4,8 @@ export interface ChartSeriesItem {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
   request_count?: number;
   estimated_cost_usd?: number;
   priced_request_count?: number;

@@ -126,9 +126,6 @@ pub async fn upsert_provider(
             }
         }
 
-        // Auto-sync provider models to registry
-        config.model_registry.sync_from_providers(&mut config.providers);
-
         Ok(provider)
     })
 }
@@ -495,7 +492,6 @@ pub fn upsert_model_definition(
         let def = ModelDefinition {
             id: model_id.clone(),
             display_name: payload.display_name,
-            family: payload.family,
             aliases: payload.aliases,
             protocol: payload.protocol,
             pricing: payload.pricing,
@@ -530,14 +526,6 @@ pub fn delete_model_definition(
 }
 
 #[tauri::command]
-pub fn sync_models_to_registry(state: tauri::State<'_, SharedState>) -> AppResult<usize> {
-    state.config.write(|config| {
-        let created = config.model_registry.sync_from_providers(&mut config.providers);
-        Ok(created)
-    })
-}
-
-#[tauri::command]
 pub fn run_log_archive(state: tauri::State<'_, SharedState>) -> usize {
     state.run_archive()
 }
@@ -560,4 +548,26 @@ pub fn get_db_size_breakdown(
     state: tauri::State<'_, SharedState>,
 ) -> Result<crate::store::DbSizeBreakdown, String> {
     state.db_size_breakdown().map_err(|e: crate::error::AppError| e.to_string())
+}
+
+#[tauri::command]
+pub fn compress_existing_details_batch(
+    state: tauri::State<'_, SharedState>,
+    batch_size: Option<usize>,
+) -> Result<usize, String> {
+    state.compress_batch(batch_size.unwrap_or(200)).map_err(|e: crate::error::AppError| e.to_string())
+}
+
+#[tauri::command]
+pub fn compress_existing_details(
+    state: tauri::State<'_, SharedState>,
+) -> Result<usize, String> {
+    state.compress_all_uncompressed().map_err(|e: crate::error::AppError| e.to_string())
+}
+
+#[tauri::command]
+pub fn vacuum_db(
+    state: tauri::State<'_, SharedState>,
+) -> Result<(), String> {
+    state.vacuum_db().map_err(|e: crate::error::AppError| e.to_string())
 }

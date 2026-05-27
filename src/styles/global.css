@@ -257,7 +257,8 @@ button {
 
 .content {
   padding: 24px 28px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   flex: 1;
   min-height: 0;
   overscroll-behavior: contain;
@@ -317,6 +318,7 @@ button {
   border-radius: var(--radius);
   padding: 18px 20px;
   box-shadow: var(--shadow-sm);
+  min-width: 0;
 }
 
 .panel + .panel {
@@ -716,7 +718,7 @@ td {
   position: absolute;
   top: calc(100% + 8px);
   left: 0;
-  z-index: 30;
+  z-index: 100;
   min-width: 240px;
   max-width: 360px;
   padding: 8px;

@@ -114,11 +114,13 @@ pub fn run() {
             commands::list_model_definitions,
             commands::upsert_model_definition,
             commands::delete_model_definition,
-            commands::sync_models_to_registry,
             commands::run_log_archive,
             commands::run_log_archive_before,
             commands::get_db_size,
             commands::get_db_size_breakdown,
+            commands::compress_existing_details,
+            commands::compress_existing_details_batch,
+            commands::vacuum_db,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

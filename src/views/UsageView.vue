@@ -650,20 +650,20 @@ defineExpose({ refresh });
 }
 
 .provider-select {
-  flex: 0 0 200px;
-  width: 200px;
+  flex: 1 1 150px;
+  min-width: 120px;
   max-width: 240px;
 }
 
 .preset-select {
-  flex: 0 0 140px;
-  width: 140px;
+  flex: 0 0 120px;
+  width: 120px;
 }
 
 .custom-range-picker {
-  flex: 1 1 220px;
+  flex: 1 1 200px;
   max-width: 320px;
-  min-width: 200px;
+  min-width: 180px;
 }
 
 @media (min-width: 900px) {

@@ -7,41 +7,6 @@ import type {
   ProviderProtocol,
 } from "./types";
 
-/** 官方参考单价（USD / 1M tokens），加载预设时填入，可按上游实际价格修改。 */
-export const OPENAI_PRICING: Record<string, ModelPricing> = {
-  "gpt-4o": { input_per_million: 2.5, output_per_million: 10.0, cache_read_per_million: 1.25 },
-  "gpt-4o-mini": { input_per_million: 0.15, output_per_million: 0.6, cache_read_per_million: 0.075 },
-  "gpt-4.1": { input_per_million: 2.0, output_per_million: 8.0, cache_read_per_million: 0.5 },
-  "gpt-4.1-mini": { input_per_million: 0.4, output_per_million: 1.6, cache_read_per_million: 0.1 },
-};
-
-export const CLAUDE_TIER_PRICING: Record<ClaudeModelTier, ModelPricing> = {
-  default: {
-    input_per_million: 3.0,
-    output_per_million: 15.0,
-    cache_read_per_million: 0.3,
-    cache_write_per_million: 3.75,
-  },
-  opus: {
-    input_per_million: 15.0,
-    output_per_million: 75.0,
-    cache_read_per_million: 1.5,
-    cache_write_per_million: 18.75,
-  },
-  sonnet: {
-    input_per_million: 3.0,
-    output_per_million: 15.0,
-    cache_read_per_million: 0.3,
-    cache_write_per_million: 3.75,
-  },
-  haiku: {
-    input_per_million: 0.8,
-    output_per_million: 4.0,
-    cache_read_per_million: 0.08,
-    cache_write_per_million: 1.0,
-  },
-};
-
 export const CLAUDE_TIER_ORDER: ClaudeModelTier[] = [
   "default",
   "opus",
@@ -92,10 +57,10 @@ export function registryModelsForProtocol(
 }
 
 export const OPENAI_MODEL_PRESETS: ModelAlias[] = [
-  { id: "gpt-4o", aliases: ["gpt-4o"], pricing: { ...OPENAI_PRICING["gpt-4o"] } },
-  { id: "gpt-4o-mini", aliases: ["gpt-4o-mini"], pricing: { ...OPENAI_PRICING["gpt-4o-mini"] } },
-  { id: "gpt-4.1", aliases: ["gpt-4.1"], pricing: { ...OPENAI_PRICING["gpt-4.1"] } },
-  { id: "gpt-4.1-mini", aliases: ["gpt-4.1-mini"], pricing: { ...OPENAI_PRICING["gpt-4.1-mini"] } },
+  { registry_id: "gpt-4o" },
+  { registry_id: "gpt-4o-mini" },
+  { registry_id: "gpt-4.1" },
+  { registry_id: "gpt-4.1-mini" },
 ];
 
 export const DEFAULT_BASE_URLS: Record<ProviderProtocol, string> = {
@@ -105,10 +70,12 @@ export const DEFAULT_BASE_URLS: Record<ProviderProtocol, string> = {
 
 export function cloneModel(model: ModelAlias): ModelAlias {
   return {
-    id: model.id,
-    aliases: [...model.aliases],
+    registry_id: model.registry_id,
+    upstream_id: model.upstream_id,
     tier: model.tier,
-    pricing: model.pricing ? { ...model.pricing } : undefined,
+    is_customized: model.is_customized,
+    pricing: model.pricing ? { ...model.pricing } : emptyPricing(),
+    max_context: model.max_context,
   };
 }
 
@@ -135,47 +102,8 @@ export function ensureModelPricing(model: ModelAlias): ModelPricing {
   if (!model.pricing) {
     model.pricing = emptyPricing();
   }
+  model.is_customized = true;
   return model.pricing;
-}
-
-export function applyOpenAiPricingPreset(model: ModelAlias) {
-  const preset = OPENAI_PRICING[model.id];
-  if (preset) {
-    model.pricing = { ...preset };
-  }
-}
-
-export function applyClaudeTierPricing(model: ModelAlias) {
-  if (!model.tier) {
-    return;
-  }
-  model.pricing = { ...CLAUDE_TIER_PRICING[model.tier] };
-}
-
-export function fillPricingPresets(models: ModelAlias[], protocol: ProviderProtocol) {
-  if (protocol === "anthropic_compatible") {
-    const normalized = normalizeClaudeModels(models);
-    for (const model of normalized) {
-      if (model.tier) {
-        applyClaudeTierPricing(model);
-      }
-    }
-    models.splice(0, models.length, ...normalized);
-    return;
-  }
-  for (const model of models) {
-    applyOpenAiPricingPreset(model);
-  }
-}
-
-export function modelsWithPricing(models: ModelAlias[]): ModelAlias[] {
-  return models.map((model) => {
-    const next = cloneModel(model);
-    if (!next.pricing) {
-      next.pricing = emptyPricing();
-    }
-    return next;
-  });
 }
 
 export function isAnthropicProvider(provider?: Provider): boolean {
@@ -187,7 +115,7 @@ function inferClaudeTier(model: ModelAlias): ClaudeModelTier | null {
     return model.tier;
   }
 
-  const haystack = [model.id, ...model.aliases].join(" ").toLowerCase();
+  const haystack = model.registry_id.toLowerCase();
   if (haystack.includes("haiku")) {
     return "haiku";
   }
@@ -203,9 +131,8 @@ function inferClaudeTier(model: ModelAlias): ClaudeModelTier | null {
 export function emptyClaudeTierModels(): ModelAlias[] {
   return CLAUDE_TIER_ORDER.map((tier) => ({
     tier,
-    id: "",
-    aliases: [...CLAUDE_TIER_DEFS[tier].aliases],
-    pricing: { ...CLAUDE_TIER_PRICING[tier] },
+    registry_id: "",
+    pricing: emptyPricing(),
   }));
 }
 
@@ -219,11 +146,11 @@ export function normalizeClaudeModels(models: ModelAlias[]): ModelAlias[] {
     }
     byTier.set(tier, {
       tier,
-      id: model.id,
-      aliases: model.aliases.length
-        ? [...model.aliases]
-        : [...CLAUDE_TIER_DEFS[tier].aliases],
-      pricing: model.pricing ? clonePricing(model.pricing) : undefined,
+      registry_id: model.registry_id,
+      upstream_id: model.upstream_id,
+      is_customized: model.is_customized,
+      pricing: model.pricing ? clonePricing(model.pricing) : emptyPricing(),
+      max_context: model.max_context,
     });
   }
 
@@ -234,27 +161,23 @@ export function normalizeClaudeModels(models: ModelAlias[]): ModelAlias[] {
     }
     return {
       tier,
-      id: "",
-      aliases: [...CLAUDE_TIER_DEFS[tier].aliases],
-      pricing: { ...CLAUDE_TIER_PRICING[tier] },
+      registry_id: "",
+      pricing: emptyPricing(),
     };
   });
 }
 
 export function claudeModelsToPayload(models: ModelAlias[]): ModelAlias[] {
   return normalizeClaudeModels(models)
-    .filter((model) => model.id.trim())
+    .filter((model) => model.registry_id.trim())
     .map((model) => ({
       tier: model.tier,
-      id: model.id.trim(),
-      aliases: mergeAliases(model.tier!, model.aliases),
-      pricing: model.pricing ? { ...model.pricing } : undefined,
+      registry_id: model.registry_id.trim(),
+      upstream_id: model.upstream_id,
+      is_customized: model.is_customized,
+      pricing: model.pricing ? { ...model.pricing } : emptyPricing(),
+      max_context: model.max_context,
     }));
-}
-
-function mergeAliases(tier: ClaudeModelTier, aliases: string[]): string[] {
-  const merged = new Set<string>([tier, ...CLAUDE_TIER_DEFS[tier].aliases, ...aliases]);
-  return [...merged].filter(Boolean);
 }
 
 export function presetsForProtocol(protocol: ProviderProtocol): ModelAlias[] {
@@ -268,7 +191,7 @@ export function defaultModelForProtocol(protocol: ProviderProtocol): string {
   if (protocol === "anthropic_compatible") {
     return "default";
   }
-  return OPENAI_MODEL_PRESETS[0]?.id ?? "gpt-4o";
+  return OPENAI_MODEL_PRESETS[0]?.registry_id ?? "gpt-4o";
 }
 
 export function defaultClaudeTier(provider?: Provider): ClaudeModelTier {
@@ -277,13 +200,13 @@ export function defaultClaudeTier(provider?: Provider): ClaudeModelTier {
   }
 
   for (const tier of CLAUDE_TIER_ORDER) {
-    const model = provider.models.find((entry) => entry.tier === tier && entry.id.trim());
+    const model = provider.models.find((entry) => entry.tier === tier && entry.registry_id.trim());
     if (model) {
       return tier;
     }
   }
 
-  const first = provider.models.find((entry) => entry.id.trim());
+  const first = provider.models.find((entry) => entry.registry_id.trim());
   if (first?.tier) {
     return first.tier;
   }
@@ -299,7 +222,7 @@ export function defaultModelForClient(
   }
 
   if (provider?.models.length) {
-    return provider.models[0].id;
+    return provider.models[0].registry_id;
   }
 
   if (client === "claude-code") {
@@ -320,10 +243,10 @@ export function claudeTierOptions(provider: Provider | undefined): ModelOption[]
   }
 
   return normalizeClaudeModels(provider?.models ?? [])
-    .filter((model) => model.id.trim())
+    .filter((model) => model.registry_id.trim())
     .map((model) => ({
       value: model.tier!,
-      label: `${CLAUDE_TIER_DEFS[model.tier!].label} → ${model.id}`,
+      label: `${CLAUDE_TIER_DEFS[model.tier!].label} → ${model.registry_id}`,
     }));
 }
 
@@ -340,24 +263,13 @@ export function modelOptionsForProvider(provider: Provider | undefined): ModelOp
   const options: ModelOption[] = [];
 
   for (const model of provider.models) {
-    if (!seen.has(model.id)) {
-      seen.add(model.id);
+    const id = model.upstream_id || model.registry_id;
+    if (!seen.has(id)) {
+      seen.add(id);
       options.push({
-        value: model.id,
-        label: model.aliases.length
-          ? `${model.id}（别名: ${model.aliases.join(", ")}）`
-          : model.id,
+        value: id,
+        label: id,
       });
-    }
-
-    for (const alias of model.aliases) {
-      if (!seen.has(alias)) {
-        seen.add(alias);
-        options.push({
-          value: alias,
-          label: `${alias} → ${model.id}`,
-        });
-      }
     }
   }
 
@@ -366,12 +278,12 @@ export function modelOptionsForProvider(provider: Provider | undefined): ModelOp
 
 export function formatModelList(provider: Provider): string {
   if (isAnthropicProvider(provider)) {
-    const tiers = normalizeClaudeModels(provider.models).filter((model) => model.id.trim());
+    const tiers = normalizeClaudeModels(provider.models).filter((model) => model.registry_id.trim());
     if (!tiers.length) {
       return "—";
     }
     return tiers
-      .map((model) => `${CLAUDE_TIER_DEFS[model.tier!].label}: ${model.id}`)
+      .map((model) => `${CLAUDE_TIER_DEFS[model.tier!].label}: ${model.registry_id}`)
       .join(" · ");
   }
 
@@ -380,9 +292,7 @@ export function formatModelList(provider: Provider): string {
   }
 
   return provider.models
-    .map((model) =>
-      model.aliases.length ? `${model.id} [${model.aliases.join(", ")}]` : model.id,
-    )
+    .map((model) => model.upstream_id || model.registry_id)
     .join(" · ");
 }
 
@@ -394,7 +304,6 @@ export interface ProviderModelDisplayItem {
   key: string;
   tierLabel?: string;
   id: string;
-  aliases: string[];
   configured: boolean;
 }
 
@@ -403,16 +312,14 @@ export function providerModelDisplayItems(provider: Provider): ProviderModelDisp
     return normalizeClaudeModels(provider.models).map((model) => ({
       key: model.tier!,
       tierLabel: CLAUDE_TIER_DEFS[model.tier!].label,
-      id: model.id.trim(),
-      aliases: model.aliases.filter(Boolean),
-      configured: Boolean(model.id.trim()),
+      id: model.registry_id.trim(),
+      configured: Boolean(model.registry_id.trim()),
     }));
   }
 
   return provider.models.map((model, index) => ({
-    key: `${model.id || "model"}-${index}`,
-    id: model.id.trim(),
-    aliases: model.aliases.filter(Boolean),
-    configured: Boolean(model.id.trim()),
+    key: `${model.registry_id || "model"}-${index}`,
+    id: model.registry_id.trim(),
+    configured: Boolean(model.registry_id.trim()),
   }));
 }

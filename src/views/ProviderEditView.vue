@@ -6,11 +6,9 @@ import {
   claudeModelsToPayload,
   cloneModel,
   CLAUDE_TIER_DEFS,
+  CLAUDE_TIER_ORDER,
   DEFAULT_BASE_URLS,
-  emptyClaudeTierModels,
   emptyPricing,
-  fillPricingPresets,
-  modelsWithPricing,
   normalizeClaudeModels,
   presetsForProtocol,
   registryModelsForProtocol,
@@ -31,6 +29,7 @@ const formNotice = ref("");
 const formTestResult = ref<ProviderTestResult | null>(null);
 const storedHasKey = ref(false);
 const registryModels = ref<ModelDefinition[]>([]);
+const activeTier = ref<ClaudeModelTier>("default");
 
 async function loadRegistry() {
   try {
@@ -49,7 +48,7 @@ const form = reactive<UpsertProviderPayload>({
   protocol: "open_ai_compatible",
   base_url: DEFAULT_BASE_URLS.open_ai_compatible,
   api_key: "",
-  models: presetsForProtocol("open_ai_compatible"),
+  models: [{ registry_id: "" }],
   enabled: true,
 });
 
@@ -58,8 +57,10 @@ const pageTitle = computed(() => (isEditing.value ? "编辑 Provider" : "新建 
 
 const isAnthropicForm = computed(() => form.protocol === "anthropic_compatible");
 
+const activeTierSlot = computed(() => form.models.find((m) => m.tier === activeTier.value));
+
 function syncAnthropicModels() {
-  form.models = modelsWithPricing(normalizeClaudeModels(form.models));
+  form.models = normalizeClaudeModels(form.models);
 }
 
 function applyProvider(provider: Provider) {
@@ -70,9 +71,9 @@ function applyProvider(provider: Provider) {
   form.api_key = "";
   form.models =
     provider.protocol === "anthropic_compatible"
-      ? modelsWithPricing(normalizeClaudeModels(provider.models))
+      ? normalizeClaudeModels(provider.models)
       : provider.models.length
-        ? modelsWithPricing(provider.models.map(cloneModel))
+        ? provider.models.map(cloneModel)
         : presetsForProtocol(provider.protocol);
   if (provider.protocol === "anthropic_compatible") {
     syncAnthropicModels();
@@ -87,7 +88,7 @@ function resetCreateForm() {
   form.protocol = "open_ai_compatible";
   form.base_url = DEFAULT_BASE_URLS.open_ai_compatible;
   form.api_key = "";
-  form.models = presetsForProtocol("open_ai_compatible");
+  form.models = [{ registry_id: "", pricing: emptyPricing() }];
   form.enabled = true;
   storedHasKey.value = false;
 }
@@ -121,7 +122,7 @@ async function loadForm() {
 async function saveProvider() {
   const models = isAnthropicForm.value
     ? claudeModelsToPayload(form.models)
-    : form.models.filter((model) => model.id.trim());
+    : form.models.filter((model) => model.registry_id.trim());
 
   if (!models.length) {
     formNotice.value = isAnthropicForm.value
@@ -162,7 +163,7 @@ function formatTestSummary(result: ProviderTestResult) {
 function buildFormTestPayload() {
   const models = isAnthropicForm.value
     ? claudeModelsToPayload(form.models)
-    : form.models.filter((model) => model.id.trim());
+    : form.models.filter((model) => model.registry_id.trim());
 
   return {
     ...form,
@@ -209,7 +210,7 @@ async function testProviderForm() {
 }
 
 function addModelRow() {
-  form.models.push({ id: "", aliases: [], pricing: emptyPricing() });
+  form.models.push({ registry_id: "" });
 }
 
 function removeModelRow(index: number) {
@@ -219,38 +220,18 @@ function removeModelRow(index: number) {
   form.models.splice(index, 1);
 }
 
-function updateAnthropicSlot(
-  tier: ClaudeModelTier,
-  field: "id" | "aliases",
-  value: string | string[],
-) {
+function updateAnthropicSlot(tier: ClaudeModelTier, registryId: string) {
   const slot = form.models.find((entry) => entry.tier === tier);
   if (!slot) {
     return;
   }
-  if (field === "id") {
-    slot.id = value as string;
-  } else {
-    slot.aliases = value as string[];
-  }
+  slot.registry_id = registryId;
 }
 
 function onProtocolChange() {
   if (!form.id) {
     form.base_url = DEFAULT_BASE_URLS[form.protocol];
-    form.models = presetsForProtocol(form.protocol);
-  } else if (form.protocol === "anthropic_compatible") {
-    syncAnthropicModels();
   }
-}
-
-function resetAnthropicSlots() {
-  form.models = emptyClaudeTierModels();
-  syncAnthropicModels();
-}
-
-function fillFormPricingPresets() {
-  fillPricingPresets(form.models, form.protocol);
 }
 
 function applyRegistryToModel(modelIndex: number, registryId: string) {
@@ -259,16 +240,9 @@ function applyRegistryToModel(modelIndex: number, registryId: string) {
   const model = form.models[modelIndex];
   if (!model) return;
   model.registry_id = def.id;
-  model.id = def.aliases[0] ?? def.id;
-  if (def.aliases.length > 1) {
-    model.aliases = [...def.aliases.slice(1)];
-  }
-  if (def.pricing) {
-    model.pricing = { ...def.pricing };
-  }
-  if (def.max_context) {
-    model.max_context = def.max_context;
-  }
+  model.is_customized = false;
+  model.pricing = def.pricing ? { ...def.pricing } : emptyPricing();
+  model.max_context = undefined;
 }
 
 function applyRegistryToTier(tier: ClaudeModelTier, registryId: string) {
@@ -277,23 +251,19 @@ function applyRegistryToTier(tier: ClaudeModelTier, registryId: string) {
   const slot = form.models.find((m) => m.tier === tier);
   if (!slot) return;
   slot.registry_id = def.id;
-  slot.id = def.aliases[0] ?? def.id;
-  if (def.aliases.length > 1) {
-    slot.aliases = [...def.aliases.slice(1)];
-  }
-  if (def.pricing) {
-    slot.pricing = { ...def.pricing };
-  }
-  if (def.max_context) {
-    slot.max_context = def.max_context;
-  }
+  slot.is_customized = false;
+  slot.pricing = def.pricing ? { ...def.pricing } : emptyPricing();
+  slot.max_context = undefined;
 }
 
 watch(
   () => form.protocol,
-  (_next, prev) => {
+  (next, prev) => {
     if (prev !== undefined) {
       onProtocolChange();
+    }
+    if (next === "anthropic_compatible" && !form.id) {
+      syncAnthropicModels();
     }
   },
 );
@@ -367,109 +337,96 @@ onMounted(() => {
         <p style="margin: 0 0 12px; color: var(--text-dim); font-size: 0.82rem">
           按主模型、Opus、Sonnet、Haiku 四层配置；每层只填写当前上游模型 ID。版本更新时改对应层即可，路由与项目绑定使用稳定分层名。
         </p>
-        <div class="btn-row" style="margin-bottom: 12px">
-          <button class="btn btn-sm" type="button" @click="resetAnthropicSlots">重置分层</button>
-          <button class="btn btn-sm" type="button" @click="fillFormPricingPresets">
-            填充官方预设单价
+        <div class="tier-tabs">
+          <button
+            v-for="tier in CLAUDE_TIER_ORDER"
+            :key="tier"
+            class="tier-tab"
+            :class="{ active: activeTier === tier }"
+            type="button"
+            @click="activeTier = tier"
+          >
+            {{ CLAUDE_TIER_DEFS[tier].label }}
           </button>
         </div>
-        <div class="claude-tier-stack">
-          <div v-for="slot in form.models" :key="slot.tier" class="claude-tier-card">
-            <div class="claude-tier-head">
-              <strong>{{ CLAUDE_TIER_DEFS[slot.tier!].label }}</strong>
-              <span>{{ CLAUDE_TIER_DEFS[slot.tier!].description }}</span>
-            </div>
-            <div class="model-field-grid">
-              <label>
-                上游模型 ID
-                <input
-                  :value="slot.id"
-                  :placeholder="CLAUDE_TIER_DEFS[slot.tier!].placeholder"
-                  @input="updateAnthropicSlot(slot.tier!, 'id', ($event.target as HTMLInputElement).value)"
-                />
-              </label>
-              <label>
-                从注册表选择
-                <select
-                  :value="slot.registry_id ?? ''"
-                  @change="applyRegistryToTier(slot.tier!, ($event.target as HTMLSelectElement).value)"
+        <div v-if="activeTierSlot" class="claude-tier-card">
+          <div class="claude-tier-head">
+            <strong>{{ CLAUDE_TIER_DEFS[activeTier].label }}</strong>
+            <span>{{ CLAUDE_TIER_DEFS[activeTier].description }}</span>
+          </div>
+          <div class="model-field-grid">
+            <label>
+              上游模型 ID
+              <input
+                :value="activeTierSlot.registry_id"
+                :placeholder="CLAUDE_TIER_DEFS[activeTier].placeholder"
+                @input="updateAnthropicSlot(activeTier, ($event.target as HTMLInputElement).value)"
+              />
+            </label>
+            <label>
+              从注册表选择
+              <select
+                :value="activeTierSlot.registry_id ?? ''"
+                @change="applyRegistryToTier(activeTier, ($event.target as HTMLSelectElement).value)"
+              >
+                <option value="">— 手动配置 —</option>
+                <option
+                  v-for="def in registryOptions"
+                  :key="def.id"
+                  :value="def.id"
                 >
-                  <option value="">— 手动配置 —</option>
-                  <option
-                    v-for="def in registryOptions"
-                    :key="def.id"
-                    :value="def.id"
-                  >
-                    {{ def.display_name }}
-                  </option>
-                </select>
-              </label>
-              <label>
-                路由别名
-                <input
-                  :value="slot.aliases.join(', ')"
-                  placeholder="逗号分隔"
-                  @input="
-                    updateAnthropicSlot(
-                      slot.tier!,
-                      'aliases',
-                      ($event.target as HTMLInputElement).value
-                        .split(',')
-                        .map((part) => part.trim())
-                        .filter(Boolean),
-                    )
-                  "
-                />
-              </label>
-              <label>
-                上下文窗口
-                <input
-                  v-model.number="slot.max_context"
-                  type="number"
-                  min="0"
-                  step="1000"
-                  placeholder="留空则使用 provider 默认值"
-                />
-              </label>
-            </div>
-            <div class="pricing-grid">
-              <label>
-                输入 $/1M
-                <input
-                  v-model.number="slot.pricing!.input_per_million"
-                  type="number"
-                  min="0"
-                  step="0.001"
-                />
-              </label>
-              <label>
-                输出 $/1M
-                <input
-                  v-model.number="slot.pricing!.output_per_million"
-                  type="number"
-                  min="0"
-                  step="0.001"
-                />
-              </label>
-              <label>
-                缓存读 $/1M
-                <input
-                  v-model.number="slot.pricing!.cache_read_per_million"
-                  type="number"
-                  min="0"
-                  step="0.001"
-                />
-              </label>
-              <label>
-                缓存写 $/1M
-                <input
-                  v-model.number="slot.pricing!.cache_write_per_million"
-                  type="number"
-                  min="0"
-                  step="0.001"
-                />
-              </label>
-            </div>
+                  {{ def.display_name }}
+                </option>
+              </select>
+            </label>
+            <label>
+              上下文窗口
+              <input
+                v-model.number="activeTierSlot.max_context"
+                type="number"
+                min="0"
+                step="1000"
+                placeholder="留空则使用 provider 默认值"
+              />
+            </label>
+          </div>
+          <div class="pricing-grid">
+            <label>
+              输入 $/1M
+              <input
+                v-model.number="activeTierSlot.pricing!.input_per_million"
+                type="number"
+                min="0"
+                step="0.001"
+              />
+            </label>
+            <label>
+              输出 $/1M
+              <input
+                v-model.number="activeTierSlot.pricing!.output_per_million"
+                type="number"
+                min="0"
+                step="0.001"
+              />
+            </label>
+            <label>
+              缓存读 $/1M
+              <input
+                v-model.number="activeTierSlot.pricing!.cache_read_per_million"
+                type="number"
+                min="0"
+                step="0.001"
+              />
+            </label>
+            <label>
+              缓存写 $/1M
+              <input
+                v-model.number="activeTierSlot.pricing!.cache_write_per_million"
+                type="number"
+                min="0"
+                step="0.001"
+              />
+            </label>
           </div>
         </div>
         <p class="pricing-hint">
@@ -480,16 +437,6 @@ onMounted(() => {
       <div v-else class="span-2">
         <div class="panel-title" style="margin-bottom: 8px">模型与别名</div>
         <div class="btn-row" style="margin-bottom: 10px">
-          <button
-            class="btn btn-sm"
-            type="button"
-            @click="form.models = presetsForProtocol('open_ai_compatible')"
-          >
-            加载 OpenAI 预设
-          </button>
-          <button class="btn btn-sm" type="button" @click="fillFormPricingPresets">
-            填充官方预设单价
-          </button>
           <button class="btn btn-sm" type="button" @click="addModelRow">添加模型</button>
         </div>
         <div class="model-card-stack">
@@ -498,7 +445,7 @@ onMounted(() => {
               <div class="model-field-grid">
                 <label>
                   模型 ID
-                  <input v-model="model.id" placeholder="例如 gpt-4o" />
+                  <input v-model="model.registry_id" placeholder="上游 API 使用的模型标识符" />
                 </label>
                 <label>
                   从注册表选择
@@ -517,16 +464,10 @@ onMounted(() => {
                   </select>
                 </label>
                 <label>
-                  别名
+                  上游模型名
                   <input
-                    :value="model.aliases.join(', ')"
-                    placeholder="逗号分隔"
-                    @input="
-                      model.aliases = ($event.target as HTMLInputElement).value
-                        .split(',')
-                        .map((part) => part.trim())
-                        .filter(Boolean)
-                    "
+                    v-model="model.upstream_id"
+                    placeholder="留空则使用注册表 ID"
                   />
                 </label>
                 <label>
@@ -536,7 +477,7 @@ onMounted(() => {
                     type="number"
                     min="0"
                     step="1000"
-                    placeholder="留空则使用 provider 默认值"
+                    placeholder="留空则继承注册表"
                   />
                 </label>
               </div>
@@ -624,7 +565,7 @@ onMounted(() => {
         </p>
       </div>
 
-      <div class="btn-row span-2">
+      <div class="btn-row span-2 save-row">
         <button class="btn btn-primary" :disabled="saving" @click="saveProvider">
           {{ saving ? "保存中…" : "保存" }}
         </button>
@@ -635,6 +576,39 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.tier-tabs {
+  display: flex;
+  gap: 2px;
+  margin-bottom: 12px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius);
+  padding: 3px;
+}
+
+.tier-tab {
+  flex: 1;
+  padding: 8px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  border-radius: calc(var(--radius) - 2px);
+  transition: all 0.15s ease;
+}
+
+.tier-tab:hover {
+  color: var(--text);
+  background: var(--bg);
+}
+
+.tier-tab.active {
+  color: var(--text);
+  background: var(--bg);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
 .pricing-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -683,5 +657,17 @@ onMounted(() => {
 .model-field-grid input,
 .model-field-grid select {
   width: 100%;
+}
+
+.btn-row .btn-sm:hover:not(:disabled) {
+  background: var(--bg-elevated);
+  border-color: var(--border);
+}
+
+.save-row {
+  justify-content: flex-end;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
 }
 </style>

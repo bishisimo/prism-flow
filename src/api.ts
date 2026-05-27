@@ -104,6 +104,11 @@ export const api = {
       detail_json_bytes: number;
       log_count: number;
     }>("get_db_size_breakdown"),
+  compressExistingDetails: () =>
+    backendInvoke<number>("compress_existing_details"),
+  compressExistingDetailsBatch: (batchSize?: number) =>
+    backendInvoke<number>("compress_existing_details_batch", { batchSize }),
+  vacuumDb: () => backendInvoke<void>("vacuum_db"),
   getVaultStatus: () => backendInvoke<VaultStatus>("get_vault_status"),
   unlockVault: (password: string, rememberInKeychain = false) =>
     backendInvoke<VaultStatus>("unlock_vault", {
@@ -131,6 +136,4 @@ export const api = {
     backendInvoke<ModelDefinition>("upsert_model_definition", { payload }),
   deleteModelDefinition: (id: string) =>
     backendInvoke<void>("delete_model_definition", { id }),
-  syncModelsToRegistry: () =>
-    backendInvoke<number>("sync_models_to_registry"),
 };

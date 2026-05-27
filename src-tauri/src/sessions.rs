@@ -211,40 +211,38 @@ fn context_usage_for_log(
     Some((((input + cache_read + cache_write) as f64 / max_context as f64) * 100.0).min(100.0))
 }
 
-/// 解析模型的上下文窗口大小：ModelAlias.max_context → 注册表 → ProviderCapabilities.max_context。
+/// 解析模型的上下文窗口大小：is_customized + max_context → 注册表 → ProviderCapabilities.max_context。
 fn resolve_max_context(
     model_name: &str,
     provider: Option<&Provider>,
     registry: &ModelRegistry,
 ) -> u64 {
-    // 1. Check provider's model alias for max_context override
     if let Some(p) = provider {
         for alias in &p.models {
-            if alias.id == model_name
-                || alias.aliases.iter().any(|a| a == model_name)
-            {
-                if let Some(ctx) = alias.max_context {
-                    return ctx as u64;
+            let names = alias.matchable_names(registry);
+            if names.iter().any(|n| n == model_name) {
+                // 渠道自定义上下文
+                if alias.is_customized {
+                    if let Some(ctx) = alias.max_context {
+                        return ctx as u64;
+                    }
                 }
-                // Also check registry via registry_id
-                if let Some(ref reg_id) = alias.registry_id {
-                    if let Some(def) = registry.get(reg_id) {
-                        if let Some(ctx) = def.max_context {
-                            return ctx as u64;
-                        }
+                // 继承注册表上下文
+                if let Some(def) = registry.get(&alias.registry_id) {
+                    if let Some(ctx) = def.max_context {
+                        return ctx as u64;
                     }
                 }
             }
         }
 
-        // 2. Try registry by alias match
+        // 兜底：按名称在注册表中查找
         if let Some(def) = registry.find_by_alias(model_name) {
             if let Some(ctx) = def.max_context {
                 return ctx as u64;
             }
         }
 
-        // 3. Fallback to provider capabilities
         return p.capabilities.max_context as u64;
     }
 

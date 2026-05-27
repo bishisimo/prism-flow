@@ -16,10 +16,10 @@ const rows = computed(() => [...props.items].reverse());
 const option = computed(() => {
   if (!rows.value.length) return {};
   return {
-    grid: { top: 12, right: 16, bottom: 48, left: 48 },
+    grid: { top: 24, right: 16, bottom: 24, left: 48 },
     tooltip: { trigger: "axis" },
     legend: {
-      bottom: 0,
+      top: 0,
       itemWidth: 8,
       itemHeight: 8,
       textStyle: { fontSize: 12 },

@@ -6,6 +6,7 @@ import { useAppStore } from "../composables/useAppStore";
 import UsageThroughputChart from "../components/usage/UsageThroughputChart.vue";
 import type {
   ClientSetup,
+  Provider,
   RequestLogEntry,
   SelfCheckReport,
   UsageSummary,
@@ -14,6 +15,7 @@ import type {
 const store = useAppStore();
 const clientSetup = ref<ClientSetup | null>(null);
 const logs = ref<RequestLogEntry[]>([]);
+const providerMap = ref<Record<string, string>>({});
 const profileCount = ref(0);
 const providerCount = ref(0);
 const loading = ref(false);
@@ -45,6 +47,7 @@ async function refresh() {
   ]);
   profileCount.value = profiles.filter((p) => p.enabled).length;
   providerCount.value = providers.filter((p) => p.enabled).length;
+  providerMap.value = Object.fromEntries(providers.map((p) => [p.id, p.name]));
   ccIntegrationInstalled.value = await api.getClaudeCodeIntegrationInstalled();
   codexIntegrationInstalled.value = await api.getCodexIntegrationInstalled();
   usageSummary.value = await api.getUsageSummary({
@@ -110,6 +113,16 @@ async function toggleGateway() {
   } finally {
     loading.value = false;
   }
+}
+
+function tokenTooltip(log: RequestLogEntry): string {
+  if (log.total_tokens == null) return "";
+  const parts = [`总计: ${log.total_tokens.toLocaleString()}`];
+  if (log.input_tokens != null) parts.push(`输入: ${log.input_tokens.toLocaleString()}`);
+  if (log.output_tokens != null) parts.push(`输出: ${log.output_tokens.toLocaleString()}`);
+  if (log.cache_read_tokens) parts.push(`缓存读: ${log.cache_read_tokens.toLocaleString()}`);
+  if (log.cache_write_tokens) parts.push(`缓存写: ${log.cache_write_tokens.toLocaleString()}`);
+  return parts.join("\n");
 }
 
 onMounted(async () => {
@@ -249,13 +262,17 @@ defineExpose({ refresh });
 
   <div class="panel">
     <div class="panel-title">最近请求</div>
+    <div class="table-scroll">
     <table v-if="logs.length">
       <thead>
         <tr>
           <th>时间</th>
+          <th>渠道</th>
+          <th>模型</th>
           <th>路径</th>
           <th>Workspace</th>
-          <th>模型</th>
+          <th>Tokens</th>
+          <th>费用</th>
           <th>状态</th>
           <th>延迟</th>
         </tr>
@@ -263,9 +280,12 @@ defineExpose({ refresh });
       <tbody>
         <tr v-for="log in logs" :key="log.id">
           <td>{{ new Date(log.timestamp).toLocaleTimeString() }}</td>
+          <td>{{ log.provider_id ? (providerMap[log.provider_id] ?? log.provider_id) : "—" }}</td>
+          <td>{{ log.model ?? "—" }}</td>
           <td>{{ log.path }}</td>
           <td>{{ log.workspace ?? "—" }}</td>
-          <td>{{ log.model ?? "—" }}</td>
+          <td :title="tokenTooltip(log)">{{ log.total_tokens?.toLocaleString() ?? "—" }}</td>
+          <td>{{ log.estimated_cost_usd != null ? `$${log.estimated_cost_usd.toFixed(4)}` : "—" }}</td>
           <td>
             <span class="badge" :class="log.status < 400 ? 'ok' : 'err'">{{ log.status }}</span>
           </td>
@@ -273,6 +293,7 @@ defineExpose({ refresh });
         </tr>
       </tbody>
     </table>
+    </div>
     <div v-else class="empty">暂无请求记录。启动 Gateway 并配置 Provider 后开始代理。</div>
   </div>
 </template>
@@ -445,4 +466,11 @@ defineExpose({ refresh });
   min-height: 20px;
 }
 
+.table-scroll {
+  overflow-x: auto;
+}
+
+.table-scroll table {
+  min-width: 700px;
+}
 </style>
