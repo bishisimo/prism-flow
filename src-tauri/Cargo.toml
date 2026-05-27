@@ -38,5 +38,6 @@ dirs = "6"
 parking_lot = "0.12"
 regex = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
+zstd = "0.13"
 keyring = "3"
 toml = "0.8"

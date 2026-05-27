@@ -7,7 +7,7 @@ use rusqlite::{params, Connection};
 use crate::error::{AppError, AppResult};
 use crate::models::{ClientSessionRecord, ConversationRecord, RequestLogDetailPayload, RequestLogEntry};
 
-const SCHEMA_VERSION: i32 = 7;
+const SCHEMA_VERSION: i32 = 8;
 
 const LOG_SELECT: &str = "
     SELECT
@@ -142,10 +142,11 @@ impl LogStore {
                 entry.is_multi_turn as i64,
             ],
         )?;
-        let detail_json = serde_json::to_string(detail)?;
+        let detail_json = serde_json::to_vec(detail)?;
+        let compressed = zstd::encode_all(detail_json.as_slice(), 3)?;
         tx.execute(
             "INSERT INTO request_log_details (log_id, detail_json) VALUES (?1, ?2)",
-            params![entry.id, detail_json],
+            params![entry.id, compressed],
         )?;
         tx.commit()?;
         Self::upsert_client_session(&conn, entry)?;
@@ -579,11 +580,16 @@ impl LogStore {
     pub fn get_detail(&self, id: &str) -> AppResult<Option<RequestLogDetailPayload>> {
         let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let mut stmt = conn.prepare("SELECT detail_json FROM request_log_details WHERE log_id = ?1")?;
-        let mut rows = stmt.query_map([id], |row| row.get::<_, String>(0))?;
+        let mut rows = stmt.query_map([id], |row| row.get::<_, Vec<u8>>(0))?;
         let Some(raw) = rows.next().transpose()? else {
             return Ok(None);
         };
-        Ok(Some(serde_json::from_str(&raw)?))
+        let json_bytes = if raw.len() >= 4 && raw[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+            zstd::decode_all(&raw[..])?
+        } else {
+            raw
+        };
+        Ok(Some(serde_json::from_slice(&json_bytes)?))
     }
 
     pub fn list_by_conversation(
@@ -708,6 +714,12 @@ fn migrate(conn: &Connection) -> AppResult<()> {
             ON request_logs(provider_id);
         ",
     )?;
+
+    // v7 → v8: compress existing detail_json with zstd
+    if version < 8 {
+        compress_existing_details(conn)?;
+    }
+
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
@@ -768,6 +780,29 @@ fn ensure_columns(conn: &Connection) -> AppResult<()> {
         ",
     )?;
 
+    Ok(())
+}
+
+fn compress_existing_details(conn: &Connection) -> AppResult<()> {
+    let mut stmt = conn.prepare("SELECT log_id, detail_json FROM request_log_details")?;
+    let rows: Vec<(String, Vec<u8>)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let mut update = conn.prepare("UPDATE request_log_details SET detail_json = ?1 WHERE log_id = ?2")?;
+    for (log_id, raw) in &rows {
+        if raw.len() >= 4 && raw[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+            continue;
+        }
+        let compressed = zstd::encode_all(raw.as_slice(), 3)?;
+        update.execute(params![compressed, log_id])?;
+    }
+
+    tracing::info!("compressed {} detail rows with zstd", rows.len());
     Ok(())
 }
 
