@@ -7,6 +7,14 @@ use rusqlite::{params, Connection};
 use crate::error::{AppError, AppResult};
 use crate::models::{ClientSessionRecord, ConversationRecord, RequestLogDetailPayload, RequestLogEntry};
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DbSizeBreakdown {
+    pub total: u64,
+    pub request_logs_bytes: u64,
+    pub detail_json_bytes: u64,
+    pub log_count: i64,
+}
+
 const SCHEMA_VERSION: i32 = 8;
 
 const LOG_SELECT: &str = "
@@ -99,6 +107,46 @@ impl LogStore {
         let wal_path = self.db_path.with_extension("db-wal");
         size += std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
         size
+    }
+
+    /// 返回数据库各部分大小分布。
+    pub fn db_size_breakdown(&self) -> AppResult<DbSizeBreakdown> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let total = self.db_size();
+
+        let detail_json_bytes: u64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(LENGTH(detail_json)), 0) FROM request_log_details",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as u64;
+
+        let request_logs_bytes: u64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(
+                    LENGTH(id) + LENGTH(timestamp) + LENGTH(method) + LENGTH(path)
+                    + COALESCE(LENGTH(client), 0) + COALESCE(LENGTH(workspace), 0)
+                    + COALESCE(LENGTH(profile_id), 0) + COALESCE(LENGTH(provider_id), 0)
+                    + COALESCE(LENGTH(model), 0) + COALESCE(LENGTH(error), 0)
+                    + COALESCE(LENGTH(conversation_key), 0) + COALESCE(LENGTH(client_session_id), 0)
+                    + COALESCE(LENGTH(thread_id), 0)
+                ), 0) FROM request_logs",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as u64;
+
+        let log_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM request_logs", [], |row| row.get(0))
+            .unwrap_or(0);
+
+        Ok(DbSizeBreakdown {
+            total,
+            request_logs_bytes,
+            detail_json_bytes,
+            log_count,
+        })
     }
 
     pub fn append(&self, entry: &RequestLogEntry, detail: &RequestLogDetailPayload) -> AppResult<()> {
@@ -579,8 +627,15 @@ impl LogStore {
 
     pub fn get_detail(&self, id: &str) -> AppResult<Option<RequestLogDetailPayload>> {
         let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let mut stmt = conn.prepare("SELECT detail_json FROM request_log_details WHERE log_id = ?1")?;
-        let mut rows = stmt.query_map([id], |row| row.get::<_, Vec<u8>>(0))?;
+        let mut stmt = conn.prepare("SELECT typeof(detail_json), detail_json FROM request_log_details WHERE log_id = ?1")?;
+        let mut rows = stmt.query_map([id], |row| {
+            let col_type: String = row.get(0)?;
+            if col_type == "text" {
+                Ok(row.get::<_, String>(1)?.into_bytes())
+            } else {
+                row.get(1)
+            }
+        })?;
         let Some(raw) = rows.next().transpose()? else {
             return Ok(None);
         };
@@ -784,9 +839,18 @@ fn ensure_columns(conn: &Connection) -> AppResult<()> {
 }
 
 fn compress_existing_details(conn: &Connection) -> AppResult<()> {
-    let mut stmt = conn.prepare("SELECT log_id, detail_json FROM request_log_details")?;
-    let rows: Vec<(String, Vec<u8>)> = stmt
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+    let mut stmt = conn.prepare("SELECT log_id, typeof(detail_json), detail_json FROM request_log_details")?;
+    let rows: Vec<(String, String, Vec<u8>)> = stmt
+        .query_map([], |row| {
+            let log_id: String = row.get(0)?;
+            let col_type: String = row.get(1)?;
+            let raw: Vec<u8> = if col_type == "text" {
+                row.get::<_, String>(2)?.into_bytes()
+            } else {
+                row.get(2)?
+            };
+            Ok((log_id, col_type, raw))
+        })?
         .collect::<Result<_, _>>()?;
 
     if rows.is_empty() {
@@ -794,7 +858,7 @@ fn compress_existing_details(conn: &Connection) -> AppResult<()> {
     }
 
     let mut update = conn.prepare("UPDATE request_log_details SET detail_json = ?1 WHERE log_id = ?2")?;
-    for (log_id, raw) in &rows {
+    for (log_id, _col_type, raw) in &rows {
         if raw.len() >= 4 && raw[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
             continue;
         }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { NSelect, useMessage } from "naive-ui";
+import { NInputNumber, NSelect, useMessage } from "naive-ui";
 import { api } from "../../api";
 
 const props = defineProps<{ archiveAfterDays: number }>();
@@ -12,24 +12,30 @@ const message = useMessage();
 const archiving = ref(false);
 const lastArchiveCount = ref(0);
 const dbSizeBytes = ref(0);
+const breakdown = ref<{
+  total: number;
+  request_logs_bytes: number;
+  detail_json_bytes: number;
+  log_count: number;
+} | null>(null);
 
 const presetOptions = [
   { label: "不归档", value: 0 },
+  { label: "1 天", value: 1 },
+  { label: "3 天", value: 3 },
   { label: "7 天", value: 7 },
   { label: "14 天", value: 14 },
   { label: "30 天", value: 30 },
-  { label: "60 天", value: 60 },
-  { label: "90 天", value: 90 },
 ];
 
 const manualPresetDays = ref(30);
+const manualCustomDays = ref<number | null>(null);
 const manualPresetOptions = [
+  { label: "1 天前", value: 1 },
+  { label: "3 天前", value: 3 },
   { label: "7 天前", value: 7 },
   { label: "14 天前", value: 14 },
   { label: "30 天前", value: 30 },
-  { label: "60 天前", value: 60 },
-  { label: "90 天前", value: 90 },
-  { label: "180 天前", value: 180 },
 ];
 
 function formatBytes(bytes: number): string {
@@ -44,6 +50,11 @@ function onChange(days: number) {
 
 async function refreshDbSize() {
   dbSizeBytes.value = await api.getDbSize();
+  try {
+    breakdown.value = await api.getDbSizeBreakdown();
+  } catch {
+    breakdown.value = null;
+  }
 }
 
 async function runArchiveNow() {
@@ -66,7 +77,9 @@ async function runArchiveNow() {
 async function runManualArchive() {
   archiving.value = true;
   try {
-    const days = manualPresetDays.value;
+    const days = manualCustomDays.value && manualCustomDays.value > 0
+      ? manualCustomDays.value
+      : manualPresetDays.value;
     const cutoff = new Date(Date.now() - days * 86400_000).toISOString();
     lastArchiveCount.value = await api.runLogArchiveBefore(cutoff);
     if (lastArchiveCount.value > 0) {
@@ -101,6 +114,28 @@ defineExpose({ refresh: refreshDbSize });
       <span class="archive-db-value">{{ formatBytes(dbSizeBytes) }}</span>
     </div>
 
+    <div v-if="breakdown && breakdown.log_count > 0" class="archive-breakdown">
+      <div class="archive-breakdown-row">
+        <span class="archive-breakdown-label">明细数据 (detail_json)</span>
+        <span class="archive-breakdown-value">{{ formatBytes(breakdown.detail_json_bytes) }}</span>
+        <span class="archive-breakdown-pct">
+          {{ (breakdown.detail_json_bytes / breakdown.total * 100).toFixed(1) }}%
+        </span>
+      </div>
+      <div class="archive-breakdown-row">
+        <span class="archive-breakdown-label">请求记录 (request_logs)</span>
+        <span class="archive-breakdown-value">{{ formatBytes(breakdown.request_logs_bytes) }}</span>
+        <span class="archive-breakdown-pct">
+          {{ (breakdown.request_logs_bytes / breakdown.total * 100).toFixed(1) }}%
+        </span>
+      </div>
+      <div class="archive-breakdown-row">
+        <span class="archive-breakdown-label">记录数</span>
+        <span class="archive-breakdown-value">{{ breakdown.log_count.toLocaleString() }} 条</span>
+        <span class="archive-breakdown-pct"></span>
+      </div>
+    </div>
+
     <div class="archive-setting">
       <label class="archive-label">自动归档周期</label>
       <p class="archive-hint">
@@ -128,6 +163,17 @@ defineExpose({ refresh: refreshDbSize });
           :options="manualPresetOptions"
           size="medium"
           class="archive-select"
+          :disabled="manualCustomDays !== null && manualCustomDays > 0"
+        />
+        <span class="archive-manual-or">或</span>
+        <NInputNumber
+          v-model:value="manualCustomDays"
+          :min="1"
+          :max="3650"
+          placeholder="自定义天数"
+          size="medium"
+          class="archive-custom-input"
+          clearable
         />
         <button
           class="btn btn-primary"
@@ -202,6 +248,41 @@ defineExpose({ refresh: refreshDbSize });
   color: var(--text);
 }
 
+.archive-breakdown {
+  margin-bottom: 20px;
+  padding: 8px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.archive-breakdown-row {
+  display: flex;
+  align-items: center;
+  padding: 4px 0;
+  font-size: 12px;
+}
+
+.archive-breakdown-label {
+  flex: 1;
+  color: var(--text-dim);
+}
+
+.archive-breakdown-value {
+  width: 80px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  margin-right: 8px;
+}
+
+.archive-breakdown-pct {
+  width: 48px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
 .archive-setting {
   margin-bottom: 24px;
 }
@@ -234,6 +315,15 @@ defineExpose({ refresh: refreshDbSize });
   align-items: center;
   gap: 10px;
   margin-bottom: 12px;
+}
+
+.archive-manual-or {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.archive-custom-input {
+  width: 120px;
 }
 
 .archive-actions {

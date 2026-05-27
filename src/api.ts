@@ -97,6 +97,13 @@ export const api = {
   runLogArchiveBefore: (before: string) =>
     backendInvoke<number>("run_log_archive_before", { before }),
   getDbSize: () => backendInvoke<number>("get_db_size"),
+  getDbSizeBreakdown: () =>
+    backendInvoke<{
+      total: number;
+      request_logs_bytes: number;
+      detail_json_bytes: number;
+      log_count: number;
+    }>("get_db_size_breakdown"),
   getVaultStatus: () => backendInvoke<VaultStatus>("get_vault_status"),
   unlockVault: (password: string, rememberInKeychain = false) =>
     backendInvoke<VaultStatus>("unlock_vault", {

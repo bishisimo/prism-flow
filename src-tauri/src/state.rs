@@ -13,7 +13,7 @@ use crate::models::{
 };
 use crate::router;
 use crate::sessions;
-use crate::store::{ConfigStore, LogStore, SecretStore};
+use crate::store::{ConfigStore, DbSizeBreakdown, LogStore, SecretStore};
 
 fn sync_provider_key_hints(config: &mut crate::models::AppConfig) {
     if !SecretStore::is_vault_ready() {
@@ -474,6 +474,11 @@ impl AppState {
     /// 返回数据库文件大小（字节）。
     pub fn db_size(&self) -> u64 {
         self.logs.db_size()
+    }
+
+    /// 返回数据库各部分大小分布。
+    pub fn db_size_breakdown(&self) -> AppResult<DbSizeBreakdown> {
+        self.logs.db_size_breakdown()
     }
 }
 

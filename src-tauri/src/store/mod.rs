@@ -5,5 +5,5 @@ mod stronghold_vault;
 mod vault_meta;
 
 pub use config::ConfigStore;
-pub use log_store::LogStore;
+pub use log_store::{LogStore, DbSizeBreakdown};
 pub use secrets::SecretStore;

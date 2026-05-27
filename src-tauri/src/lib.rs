@@ -118,6 +118,7 @@ pub fn run() {
             commands::run_log_archive,
             commands::run_log_archive_before,
             commands::get_db_size,
+            commands::get_db_size_breakdown,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

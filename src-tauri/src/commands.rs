@@ -554,3 +554,10 @@ pub fn run_log_archive_before(
 pub fn get_db_size(state: tauri::State<'_, SharedState>) -> u64 {
     state.db_size()
 }
+
+#[tauri::command]
+pub fn get_db_size_breakdown(
+    state: tauri::State<'_, SharedState>,
+) -> Result<crate::store::DbSizeBreakdown, String> {
+    state.db_size_breakdown().map_err(|e: crate::error::AppError| e.to_string())
+}
