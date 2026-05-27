@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { type ChartSeriesItem, formatTokens, maxTotal } from "./chartUtils";
+import EChart from "./EChart.vue";
+import type { ChartSeriesItem } from "./chartUtils";
+import { formatTokens } from "./chartUtils";
 
 const props = withDefaults(
   defineProps<{
@@ -8,46 +10,80 @@ const props = withDefaults(
     emptyText?: string;
     maxItems?: number;
   }>(),
-  {
-    emptyText: "暂无数据",
-    maxItems: 8,
-  },
+  { emptyText: "暂无数据", maxItems: 8 },
 );
 
-const rows = computed(() =>
+const sorted = computed(() =>
   [...props.items]
     .sort((a, b) => b.total_tokens - a.total_tokens)
     .slice(0, props.maxItems),
 );
 
-const scaleMax = computed(() => maxTotal(rows.value));
+const option = computed(() => {
+  if (!sorted.value.length) return {};
+  const labels = sorted.value.map((i) => i.label);
+  return {
+    grid: { top: 12, right: 60, bottom: 4, left: 100 },
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "shadow" },
+      formatter(params: any[]) {
+        const lines = params.map(
+          (p: any) => `${p.marker} ${p.seriesName}: ${formatTokens(p.value)}`,
+        );
+        return `${params[0]?.name ?? ""}<br/>${lines.join("<br/>")}`;
+      },
+    },
+    legend: {
+      bottom: 0,
+      itemWidth: 8,
+      itemHeight: 8,
+      textStyle: { fontSize: 12 },
+    },
+    xAxis: { type: "value", show: false },
+    yAxis: {
+      type: "category",
+      data: labels,
+      inverse: true,
+      axisLabel: {
+        width: 90,
+        overflow: "truncate",
+        fontSize: 12,
+      },
+    },
+    series: [
+      {
+        name: "Input",
+        type: "bar",
+        stack: "tokens",
+        barWidth: 14,
+        data: sorted.value.map((i) => i.input_tokens),
+      },
+      {
+        name: "Output",
+        type: "bar",
+        stack: "tokens",
+        barWidth: 14,
+        itemStyle: { borderRadius: [0, 3, 3, 0] },
+        data: sorted.value.map((i) => i.output_tokens),
+        label: {
+          show: true,
+          position: "right",
+          fontSize: 11,
+          formatter(params: any) {
+            const item = sorted.value[params.dataIndex];
+            return item ? formatTokens(item.total_tokens) : "";
+          },
+        },
+      },
+    ],
+  };
+});
 </script>
 
 <template>
-  <div v-if="!rows.length" class="chart-empty">{{ emptyText }}</div>
-  <div v-else class="stacked-chart">
-    <div class="chart-legend">
-      <span><i class="dot input" />输入</span>
-      <span><i class="dot output" />输出</span>
-    </div>
-    <div v-for="row in rows" :key="row.key" class="bar-row">
-      <div class="bar-label" :title="row.label">{{ row.label }}</div>
-      <div class="bar-track" :aria-label="`${row.label} token 用量`">
-        <div
-          class="bar-segment input"
-          :style="{ width: `${(row.input_tokens / scaleMax) * 100}%` }"
-        />
-        <div
-          class="bar-segment output"
-          :style="{ width: `${(row.output_tokens / scaleMax) * 100}%` }"
-        />
-      </div>
-      <div class="bar-meta">
-        <span class="bar-total">{{ formatTokens(row.total_tokens) }}</span>
-        <span class="bar-count">{{ row.request_count ?? 0 }} 次</span>
-      </div>
-    </div>
-  </div>
+  <div v-if="!sorted.length" class="chart-empty">{{ emptyText }}</div>
+  <EChart v-else :option="option" :height="Math.max(120, sorted.length * 28)" />
 </template>
 
 <style scoped>
@@ -56,91 +92,5 @@ const scaleMax = computed(() => maxTotal(rows.value));
   font-size: 13px;
   padding: 24px 0;
   text-align: center;
-}
-
-.stacked-chart {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.chart-legend {
-  display: flex;
-  gap: 16px;
-  font-size: 12px;
-  color: var(--text-dim);
-}
-
-.chart-legend .dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  margin-right: 6px;
-  vertical-align: middle;
-}
-
-.chart-legend .dot.input {
-  background: var(--accent);
-}
-
-.chart-legend .dot.output {
-  background: var(--green);
-}
-
-.bar-row {
-  display: grid;
-  grid-template-columns: minmax(72px, 28%) 1fr auto;
-  gap: 10px;
-  align-items: center;
-}
-
-.bar-label {
-  font-size: 12px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bar-track {
-  display: flex;
-  height: 18px;
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-}
-
-.bar-segment {
-  height: 100%;
-  min-width: 2px;
-  transition: width 0.25s ease;
-}
-
-.bar-segment.input {
-  background: linear-gradient(90deg, var(--accent-muted), var(--violet));
-}
-
-.bar-segment.output {
-  background: linear-gradient(90deg, var(--green), color-mix(in srgb, var(--green) 70%, var(--cyan)));
-}
-
-.bar-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  min-width: 64px;
-}
-
-.bar-total {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--text);
-}
-
-.bar-count {
-  font-size: 11px;
-  color: var(--text-dim);
 }
 </style>

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use crate::models::{
     ClientSessionRecord, ConversationRecord, DailyUsage, Provider, RequestLogEntry, TimeGranularity,
@@ -15,7 +15,7 @@ struct BreakdownBucket {
 
 #[allow(dead_code)]
 pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider], registry: &crate::models::ModelRegistry) -> UsageSummary {
-    summarize_logs_with_granularity(logs, providers, registry, TimeGranularity::Daily)
+    summarize_logs_with_granularity(logs, providers, registry, TimeGranularity::Daily, None, None)
 }
 
 pub fn summarize_logs_with_granularity(
@@ -23,6 +23,8 @@ pub fn summarize_logs_with_granularity(
     providers: &[Provider],
     registry: &crate::models::ModelRegistry,
     granularity: TimeGranularity,
+    start: Option<&str>,
+    end: Option<&str>,
 ) -> UsageSummary {
     let mut totals = UsageTotals {
         request_count: logs.len() as u64,
@@ -148,6 +150,18 @@ pub fn summarize_logs_with_granularity(
             } else if is_unpriced {
                 day.unpriced_request_count += 1;
             }
+        }
+    }
+
+    // Fill missing time buckets with zero-valued entries
+    if let (Some(s), Some(e)) = (start, end) {
+        if let (Ok(start_dt), Ok(end_dt)) = (
+            DateTime::<FixedOffset>::parse_from_rfc3339(s),
+            DateTime::<FixedOffset>::parse_from_rfc3339(e),
+        ) {
+            let start_local = start_dt.with_timezone(&Local).naive_local();
+            let end_local = end_dt.with_timezone(&Local).naive_local();
+            fill_time_buckets(&mut by_time, start_local, end_local, granularity);
         }
     }
 
@@ -456,6 +470,60 @@ fn parse_log_time(timestamp: &str, granularity: TimeGranularity) -> Option<TimeB
     }
 }
 
+fn fill_time_buckets(
+    by_time: &mut HashMap<TimeBucket, DailyUsage>,
+    start: NaiveDateTime,
+    end: NaiveDateTime,
+    granularity: TimeGranularity,
+) {
+    match granularity {
+        TimeGranularity::Daily => {
+            let mut d = start.date();
+            while d <= end.date() {
+                let bucket = TimeBucket::Day(d);
+                by_time.entry(bucket).or_insert_with(|| DailyUsage {
+                    date: d.to_string(),
+                    ..Default::default()
+                });
+                d += chrono::Duration::days(1);
+            }
+        }
+        TimeGranularity::Hourly => {
+            let mut current = NaiveDateTime::new(
+                start.date(),
+                NaiveTime::from_hms_opt(start.hour(), 0, 0).unwrap_or_default(),
+            );
+            while current <= end {
+                let bucket = TimeBucket::Hour(current);
+                by_time.entry(bucket).or_insert_with(|| DailyUsage {
+                    date: format!("{} {:02}:00", current.date(), current.hour()),
+                    ..Default::default()
+                });
+                current += chrono::Duration::hours(1);
+            }
+        }
+        TimeGranularity::Minute => {
+            let mut current = NaiveDateTime::new(
+                start.date(),
+                NaiveTime::from_hms_opt(start.hour(), start.minute(), 0).unwrap_or_default(),
+            );
+            while current <= end {
+                let bucket = TimeBucket::Minute(current);
+                by_time.entry(bucket).or_insert_with(|| DailyUsage {
+                    date: format!(
+                        "{} {:02}:{:02}",
+                        current.date(),
+                        current.hour(),
+                        current.minute()
+                    ),
+                    ..Default::default()
+                });
+                current += chrono::Duration::minutes(1);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,5 +804,39 @@ mod tests {
 
         assert_eq!(summary.by_conversation[0].key, "conv-new");
         assert_eq!(summary.by_conversation[1].key, "conv-old");
+    }
+
+    #[test]
+    fn hourly_gap_filling_fills_missing_hours() {
+        let mut log1 = sample_log(100, None, "gpt-4o");
+        log1.timestamp = "2026-05-26T08:15:00+08:00".into();
+        let mut log2 = sample_log(50, None, "gpt-4o");
+        log2.timestamp = "2026-05-26T14:30:00+08:00".into();
+
+        let summary = summarize_logs_with_granularity(
+            &[log1, log2],
+            &[],
+            &empty_registry(),
+            TimeGranularity::Hourly,
+            Some("2026-05-26T00:00:00+08:00"),
+            Some("2026-05-26T16:00:00+08:00"),
+        );
+
+        // 00:00 through 16:00 = 17 hours
+        assert_eq!(summary.daily.len(), 17);
+
+        // Hours with activity should have requests
+        let h08 = summary.daily.iter().find(|d| d.date.ends_with("08:00")).unwrap();
+        assert_eq!(h08.request_count, 1);
+        assert_eq!(h08.total_tokens, 100);
+
+        let h14 = summary.daily.iter().find(|d| d.date.ends_with("14:00")).unwrap();
+        assert_eq!(h14.request_count, 1);
+        assert_eq!(h14.total_tokens, 50);
+
+        // Empty hours should have zero requests
+        let h00 = summary.daily.iter().find(|d| d.date.ends_with("00:00")).unwrap();
+        assert_eq!(h00.request_count, 0);
+        assert_eq!(h00.total_tokens, 0);
     }
 }

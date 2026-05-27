@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -75,6 +76,18 @@ impl LogStore {
             conn: Mutex::new(conn),
             db_path: path,
         })
+    }
+
+    /// 从 client_sessions 表恢复 session_id → workspace 映射。
+    pub fn load_session_dirs(&self) -> AppResult<HashMap<String, String>> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let mut stmt = conn.prepare(
+            "SELECT session_id, workspace FROM client_sessions WHERE workspace IS NOT NULL AND workspace != ''"
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<Result<HashMap<_, _>, _>>().map_err(AppError::from)
     }
 
     /// 返回数据库文件总大小（含 WAL），单位字节。

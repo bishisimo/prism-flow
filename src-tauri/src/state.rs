@@ -30,7 +30,7 @@ pub struct AppState {
     pub logs: LogStore,
     pub gateway: GatewayHandle,
     pub app_handle: RwLock<Option<AppHandle>>,
-    /// Claude Code session_id → 当前项目目录（由 CC Hook 上报，非持久化）
+    /// Claude Code session_id → 当前项目目录（由 CC Hook 上报，启动时从 DB 恢复）
     pub session_dirs: RwLock<HashMap<String, String>>,
 }
 
@@ -42,12 +42,17 @@ impl AppState {
             c.model_registry.sync_from_providers(&mut c.providers);
             Ok(())
         })?;
+        let logs = LogStore::open(db_path)?;
+        let session_dirs = logs.load_session_dirs().unwrap_or_else(|err| {
+            tracing::warn!("Failed to restore session dirs from database: {err}");
+            HashMap::new()
+        });
         Ok(Self {
             config,
-            logs: LogStore::open(db_path)?,
+            logs,
             gateway: GatewayHandle::new(),
             app_handle: RwLock::new(None),
-            session_dirs: RwLock::new(HashMap::new()),
+            session_dirs: RwLock::new(session_dirs),
         })
     }
 
@@ -389,7 +394,7 @@ impl AppState {
             (config.providers.clone(), config.model_registry.clone())
         });
         let mut summary =
-            usage::summarize_logs_with_granularity(&logs, &providers, &registry, query.granularity);
+            usage::summarize_logs_with_granularity(&logs, &providers, &registry, query.granularity, query.start.as_deref(), query.end.as_deref());
         let persisted = self
             .logs
             .list_client_sessions(
