@@ -18,7 +18,7 @@ use crate::state::SharedState;
 use super::context::route_context_from_headers;
 use super::log_capture;
 use super::models::{anthropic_discovery_model_list, openai_model_list};
-use super::proxy;
+use super::proxy::{self, ProxyMetrics};
 use super::response_log;
 
 pub fn routes() -> Router<SharedState> {
@@ -90,28 +90,35 @@ async fn chat_completions(
     let api_key = state.provider_api_key(&provider.id)?;
     let mapped_model = state.map_model(&provider, &route.model);
 
+    let mut parsed: Value = serde_json::from_slice(&body)?;
+    if mapped_model != model {
+        if let Some(obj) = parsed.as_object_mut() {
+            obj.insert("model".into(), Value::String(mapped_model.clone()));
+        }
+    }
+
+    let mut proxy_metrics = ProxyMetrics::default();
     let result = match provider.protocol {
         ProviderProtocol::OpenAiCompatible => {
-            let upstream_body = if mapped_model != model {
-                rewrite_model_in_body(body.clone(), &mapped_model)?
-            } else {
-                body.to_vec()
-            };
             proxy::forward_openai_chat(
+                &state.http_client,
                 &provider.base_url,
                 &api_key,
-                upstream_body,
+                &parsed,
                 stream,
+                Some(&mut proxy_metrics),
             )
             .await
         }
         ProviderProtocol::AnthropicCompatible => {
             proxy::openai_to_anthropic_proxy(
+                &state.http_client,
                 &provider.base_url,
                 &api_key,
-                &body,
+                &parsed,
                 &mapped_model,
                 stream,
+                Some(&mut proxy_metrics),
             )
             .await
         }
@@ -127,6 +134,7 @@ async fn chat_completions(
         stream,
         &body,
         result,
+        &proxy_metrics,
     )
     .await
 }
@@ -142,14 +150,18 @@ async fn responses_create(
     let (route, provider) = state.resolve_route(&ctx, &model)?;
     let api_key = state.provider_api_key(&provider.id)?;
     let mapped_model = state.map_model(&provider, &route.model);
+    let parsed: Value = serde_json::from_slice(&body)?;
 
+    let mut proxy_metrics = ProxyMetrics::default();
     let result = proxy::responses_proxy(
+        &state.http_client,
         &provider.base_url,
         &api_key,
         provider.protocol.clone(),
-        &body,
+        &parsed,
         &mapped_model,
         stream,
+        Some(&mut proxy_metrics),
     )
     .await;
 
@@ -163,6 +175,7 @@ async fn responses_create(
         stream,
         &body,
         result,
+        &proxy_metrics,
     )
     .await
 }
@@ -179,23 +192,28 @@ async fn anthropic_messages(
     let api_key = state.provider_api_key(&provider.id)?;
     let mapped_model = state.map_model(&provider, &model);
 
+    let mut parsed: Value = serde_json::from_slice(&body)?;
+    if mapped_model != model {
+        if let Some(obj) = parsed.as_object_mut() {
+            obj.insert("model".into(), Value::String(mapped_model.clone()));
+        }
+    }
+
+    let mut proxy_metrics = ProxyMetrics::default();
     let result = match provider.protocol {
         ProviderProtocol::AnthropicCompatible => {
-            let upstream_body = if mapped_model != model {
-                rewrite_anthropic_model(body.clone(), &mapped_model)?
-            } else {
-                body.to_vec()
-            };
-            proxy::forward_anthropic_messages(&provider.base_url, &api_key, upstream_body, stream)
+            proxy::forward_anthropic_messages(&state.http_client, &provider.base_url, &api_key, &parsed, stream, Some(&mut proxy_metrics))
                 .await
         }
         ProviderProtocol::OpenAiCompatible => {
             proxy::anthropic_to_openai_proxy(
+                &state.http_client,
                 &provider.base_url,
                 &api_key,
-                &body,
+                &parsed,
                 &mapped_model,
                 stream,
+                Some(&mut proxy_metrics),
             )
             .await
         }
@@ -211,6 +229,7 @@ async fn anthropic_messages(
         stream,
         &body,
         result,
+        &proxy_metrics,
     )
     .await
 }
@@ -225,6 +244,7 @@ async fn finish_request(
     stream: bool,
     request_body: &[u8],
     result: Result<Response, AppError>,
+    proxy_metrics: &ProxyMetrics,
 ) -> Result<Response, AppError> {
     let latency_ms = started.elapsed().as_millis() as u64;
     let mut detail = log_capture::capture_request(path, request_body, route);
@@ -232,7 +252,7 @@ async fn finish_request(
     match result {
         Ok(response) => {
             let status = response.status().as_u16();
-            let entry = build_log_entry(route, method, path, model, status, latency_ms, None, &detail);
+            let entry = build_log_entry(route, method, path, model, status, latency_ms, None, &detail, proxy_metrics);
             response_log::wrap_logged_response(state, entry, &mut detail, path, stream, response).await
         }
         Err(err) => {
@@ -245,6 +265,7 @@ async fn finish_request(
                 latency_ms,
                 Some(err.to_string()),
                 &detail,
+                proxy_metrics,
             );
             state.append_log(entry, detail);
             Err(err)
@@ -261,6 +282,7 @@ fn build_log_entry(
     latency_ms: u64,
     error: Option<String>,
     detail: &crate::models::RequestLogDetailPayload,
+    proxy_metrics: &ProxyMetrics,
 ) -> RequestLogEntry {
     RequestLogEntry {
         id: Uuid::new_v4().to_string(),
@@ -287,6 +309,8 @@ fn build_log_entry(
         message_count: detail.analysis.message_count,
         turn_number: detail.analysis.turn_number,
         is_multi_turn: detail.analysis.is_multi_turn,
+        upstream_connect_ms: Some(proxy_metrics.upstream_connect_ms),
+        ttft_ms: Some(proxy_metrics.ttft_ms),
     }
 }
 
@@ -330,16 +354,4 @@ fn parse_anthropic_body(body: &[u8]) -> Result<(String, bool), AppError> {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     Ok((model, stream))
-}
-
-fn rewrite_model_in_body(body: axum::body::Bytes, model: &str) -> Result<Vec<u8>, AppError> {
-    let mut value: Value = serde_json::from_slice(&body)?;
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert("model".into(), Value::String(model.to_string()));
-    }
-    Ok(serde_json::to_vec(&value)?)
-}
-
-fn rewrite_anthropic_model(body: axum::body::Bytes, model: &str) -> Result<Vec<u8>, AppError> {
-    rewrite_model_in_body(body, model)
 }

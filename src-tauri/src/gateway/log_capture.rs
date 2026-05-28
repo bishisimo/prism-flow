@@ -3,7 +3,6 @@ use std::hash::{Hash, Hasher};
 
 use serde_json::Value;
 
-use crate::gateway::rectifier::sse::{SseBuffer, SseDataLine};
 use crate::models::{ConversationAnalysis, LogContentNode, RequestLogDetailPayload, ResolvedRoute};
 
 const MAX_TEXT_LEN: usize = 8_000;
@@ -30,93 +29,6 @@ pub fn capture_response(path: &str, body: &[u8]) -> Option<LogContentNode> {
         "/anthropic/v1/messages" => Some(parse_anthropic_message_response(&value)),
         "/v1/responses" => Some(parse_responses_output(&value)),
         _ => Some(parse_openai_chat_response(&value)),
-    }
-}
-
-#[derive(Default)]
-pub struct ResponseContentCapture {
-    buffer: SseBuffer,
-    text: String,
-    path: String,
-}
-
-impl ResponseContentCapture {
-    pub fn new(path: impl Into<String>) -> Self {
-        Self {
-            buffer: SseBuffer::default(),
-            text: String::new(),
-            path: path.into(),
-        }
-    }
-
-    pub fn feed(&mut self, chunk: &[u8]) {
-        for line in self.buffer.push(chunk) {
-            self.ingest_line(line);
-        }
-    }
-
-    pub fn finish(&mut self) {
-        for line in self.buffer.finish() {
-            self.ingest_line(line);
-        }
-    }
-
-    pub fn node(&self) -> Option<LogContentNode> {
-        if self.text.is_empty() {
-            return None;
-        }
-        Some(LogContentNode {
-            role: Some("assistant".into()),
-            kind: if self.path.contains("responses") {
-                "response".into()
-            } else if self.path.contains("anthropic") {
-                "message".into()
-            } else {
-                "message".into()
-            },
-            label: Some("流式回复".into()),
-            text: Some(truncate(&self.text)),
-            children: Vec::new(),
-        })
-    }
-
-    fn ingest_line(&mut self, line: SseDataLine) {
-        let SseDataLine::Json(payload) = line else {
-            return;
-        };
-        let Ok(value) = serde_json::from_str::<Value>(&payload) else {
-            return;
-        };
-
-        if let Some(delta) = value
-            .pointer("/choices/0/delta/content")
-            .and_then(|v| v.as_str())
-        {
-            self.text.push_str(delta);
-        }
-
-        if let Some(delta) = value
-            .pointer("/delta/text")
-            .and_then(|v| v.as_str())
-        {
-            self.text.push_str(delta);
-        }
-
-        if value.get("type").and_then(|v| v.as_str()) == Some("content_block_delta") {
-            if let Some(text) = value
-                .pointer("/delta/text")
-                .and_then(|v| v.as_str())
-            {
-                self.text.push_str(text);
-            }
-        }
-
-        if let Some(text) = value
-            .pointer("/response/output_text/delta")
-            .and_then(|v| v.as_str())
-        {
-            self.text.push_str(text);
-        }
     }
 }
 

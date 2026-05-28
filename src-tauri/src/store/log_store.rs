@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection};
 
@@ -15,7 +15,7 @@ pub struct DbSizeBreakdown {
     pub log_count: i64,
 }
 
-const SCHEMA_VERSION: i32 = 8;
+const SCHEMA_VERSION: i32 = 10;
 
 const LOG_SELECT: &str = "
     SELECT
@@ -24,12 +24,14 @@ const LOG_SELECT: &str = "
         error, input_tokens, output_tokens, total_tokens,
         cache_read_tokens, cache_write_tokens, estimated_cost_usd,
         conversation_key, client_session_id, thread_id,
-        message_count, turn_number, is_multi_turn
+        message_count, turn_number, is_multi_turn,
+        upstream_connect_ms, ttft_ms
     FROM request_logs
 ";
 
+#[derive(Clone)]
 pub struct LogStore {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
     db_path: std::path::PathBuf,
 }
 
@@ -81,7 +83,7 @@ impl LogStore {
         migrate(&conn)?;
 
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
             db_path: path,
         })
     }
@@ -160,8 +162,9 @@ impl LogStore {
                 error, input_tokens, output_tokens, total_tokens,
                 cache_read_tokens, cache_write_tokens, estimated_cost_usd,
                 conversation_key, client_session_id, thread_id,
-                message_count, turn_number, is_multi_turn
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+                message_count, turn_number, is_multi_turn,
+                upstream_connect_ms, ttft_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
             ",
             params![
                 entry.id,
@@ -188,6 +191,8 @@ impl LogStore {
                 entry.message_count,
                 entry.turn_number,
                 entry.is_multi_turn as i64,
+                entry.upstream_connect_ms,
+                entry.ttft_ms,
             ],
         )?;
         let detail_json = serde_json::to_vec(detail)?;
@@ -666,6 +671,16 @@ impl LogStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
     }
 
+    /// Return recent test probe logs (client = "provider-test"), ordered by timestamp DESC.
+    pub fn latest_test_logs(&self) -> AppResult<Vec<RequestLogEntry>> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let sql = format!(
+            "{LOG_SELECT} WHERE client = 'provider-test' ORDER BY timestamp DESC LIMIT 50"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], row_to_entry)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+    }
 }
 
 fn migrate(conn: &Connection) -> AppResult<()> {
@@ -695,6 +710,8 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     add_column("ALTER TABLE request_logs ADD COLUMN estimated_cost_usd REAL")?;
     add_column("ALTER TABLE request_logs ADD COLUMN client_session_id TEXT")?;
     add_column("ALTER TABLE request_logs ADD COLUMN thread_id TEXT")?;
+    add_column("ALTER TABLE request_logs ADD COLUMN upstream_connect_ms INTEGER")?;
+    add_column("ALTER TABLE request_logs ADD COLUMN ttft_ms INTEGER")?;
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS request_log_details (
@@ -774,6 +791,26 @@ fn migrate(conn: &Connection) -> AppResult<()> {
         ",
     )?;
 
+    // v10: 清理临时目录路径
+    conn.execute_batch(
+        "
+        UPDATE client_sessions SET workspace = NULL
+        WHERE workspace IN ('/tmp', '/private/tmp', '/private/var/folders/1c/xq02wsln6nddr6q9s96pyqfc0000gn/T')
+           OR workspace LIKE '/tmp/%'
+           OR workspace LIKE '/private/tmp/%'
+           OR workspace LIKE '/private/var/folders/%/T'
+           OR workspace LIKE '/var/tmp/%'
+           OR workspace LIKE '%appdata/local/temp%';
+        UPDATE request_logs SET workspace = NULL
+        WHERE workspace IN ('/tmp', '/private/tmp', '/private/var/folders/1c/xq02wsln6nddr6q9s96pyqfc0000gn/T')
+           OR workspace LIKE '/tmp/%'
+           OR workspace LIKE '/private/tmp/%'
+           OR workspace LIKE '/private/var/folders/%/T'
+           OR workspace LIKE '/var/tmp/%'
+           OR workspace LIKE '%appdata/local/temp%';
+        ",
+    )?;
+
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
@@ -809,6 +846,12 @@ fn ensure_columns(conn: &Connection) -> AppResult<()> {
     }
     if !has_column("conversations", "cache_write_tokens") {
         add_column("ALTER TABLE conversations ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0")?;
+    }
+    if !has_column("request_logs", "upstream_connect_ms") {
+        add_column("ALTER TABLE request_logs ADD COLUMN upstream_connect_ms INTEGER")?;
+    }
+    if !has_column("request_logs", "ttft_ms") {
+        add_column("ALTER TABLE request_logs ADD COLUMN ttft_ms INTEGER")?;
     }
 
     // One-time recompute: fix total_tokens that was missing cache_read + cache_write
@@ -970,6 +1013,8 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestLogEntry> {
         message_count: row.get::<_, i64>(21)? as u32,
         turn_number: row.get::<_, i64>(22)? as u32,
         is_multi_turn: row.get::<_, i64>(23)? != 0,
+        upstream_connect_ms: row.get::<_, Option<i64>>(24)?.map(|v| v as u64),
+        ttft_ms: row.get::<_, Option<i64>>(25)?.map(|v| v as u64),
     })
 }
 
@@ -1004,6 +1049,8 @@ mod tests {
             message_count: 2,
             turn_number: 1,
             is_multi_turn: true,
+            upstream_connect_ms: None,
+            ttft_ms: None,
         }
     }
 

@@ -429,8 +429,7 @@ button {
 }
 
 .btn:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
-  background: var(--bg-hover);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
 
 .btn:disabled {
@@ -446,9 +445,7 @@ button {
 }
 
 .btn-primary:hover:not(:disabled) {
-  filter: brightness(1.06);
-  border-color: transparent;
-  background: var(--gradient-brand);
+  box-shadow: 0 4px 14px var(--accent-glow);
 }
 
 .btn-danger {
@@ -458,8 +455,7 @@ button {
 }
 
 .btn-danger:hover:not(:disabled) {
-  border-color: var(--rose);
-  background: color-mix(in srgb, var(--rose) 16%, var(--bg-elevated));
+  box-shadow: 0 1px 6px color-mix(in srgb, var(--rose) 20%, transparent);
 }
 
 .btn-sm {
@@ -861,6 +857,47 @@ td {
 .provider-test-hint.err-text {
   color: var(--rose);
 }
+
+.last-test-info {
+  margin: 6px 0 0;
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.model-test-results {
+  margin-top: 8px;
+  display: grid;
+  gap: 4px;
+}
+
+.model-test-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.78rem;
+}
+
+.model-test-row.ok { border-left: 3px solid var(--green); }
+.model-test-row.err { border-left: 3px solid var(--rose); }
+
+.model-test-status { font-weight: 600; }
+.model-test-row.ok .model-test-status { color: var(--green); }
+.model-test-row.err .model-test-status { color: var(--rose); }
+
+.model-test-name {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--text);
+}
+
+.model-test-latency { font-weight: 500; color: var(--text); }
+.model-test-detail { color: var(--text-dim); font-size: 0.72rem; }
+.model-test-error { color: var(--rose); font-size: 0.72rem; margin-left: auto; }
 
 @media (max-width: 900px) {
   .app-shell {

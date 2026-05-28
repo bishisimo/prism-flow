@@ -1,6 +1,7 @@
 use serde_json::Value;
 
 use crate::gateway::rectifier::sse::{SseBuffer, SseDataLine};
+use crate::models::LogContentNode;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TokenUsage {
@@ -92,13 +93,29 @@ fn parse_usage_object(usage: &Value) -> Option<TokenUsage> {
     })
 }
 
+const MAX_TEXT_LEN: usize = 8_000;
+
+/// Combined usage tracker + content capture with a single SseBuffer.
+/// Replaces the separate UsageTracker + ResponseContentCapture pair
+/// to avoid parsing each SSE line twice.
 #[derive(Default)]
-pub struct UsageTracker {
+pub struct StreamLogCapture {
     buffer: SseBuffer,
     usage: Option<TokenUsage>,
+    text: String,
+    path: String,
 }
 
-impl UsageTracker {
+impl StreamLogCapture {
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            buffer: SseBuffer::default(),
+            usage: None,
+            text: String::new(),
+            path: path.into(),
+        }
+    }
+
     pub fn feed(&mut self, chunk: &[u8]) {
         for line in self.buffer.push(chunk) {
             self.ingest_line(line);
@@ -115,6 +132,23 @@ impl UsageTracker {
         self.usage
     }
 
+    pub fn content_node(&self) -> Option<LogContentNode> {
+        if self.text.is_empty() {
+            return None;
+        }
+        Some(LogContentNode {
+            role: Some("assistant".into()),
+            kind: if self.path.contains("responses") {
+                "response".into()
+            } else {
+                "message".into()
+            },
+            label: Some("流式回复".into()),
+            text: Some(truncate(&self.text)),
+            children: Vec::new(),
+        })
+    }
+
     fn ingest_line(&mut self, line: SseDataLine) {
         let SseDataLine::Json(data) = line else {
             return;
@@ -122,6 +156,8 @@ impl UsageTracker {
         let Ok(value) = serde_json::from_str::<Value>(&data) else {
             return;
         };
+
+        // Extract usage
         if let Some(parsed) = extract_usage_from_value(&value) {
             self.usage = Some(
                 self.usage
@@ -129,7 +165,45 @@ impl UsageTracker {
                     .unwrap_or(parsed),
             );
         }
+
+        // Extract text content
+        if let Some(delta) = value
+            .pointer("/choices/0/delta/content")
+            .and_then(|v| v.as_str())
+        {
+            self.text.push_str(delta);
+        }
+
+        if let Some(delta) = value
+            .pointer("/delta/text")
+            .and_then(|v| v.as_str())
+        {
+            self.text.push_str(delta);
+        }
+
+        if value.get("type").and_then(|v| v.as_str()) == Some("content_block_delta") {
+            if let Some(text) = value
+                .pointer("/delta/text")
+                .and_then(|v| v.as_str())
+            {
+                self.text.push_str(text);
+            }
+        }
+
+        if let Some(text) = value
+            .pointer("/response/output_text/delta")
+            .and_then(|v| v.as_str())
+        {
+            self.text.push_str(text);
+        }
     }
+}
+
+fn truncate(text: &str) -> String {
+    if text.chars().count() <= MAX_TEXT_LEN {
+        return text.to_string();
+    }
+    text.chars().take(MAX_TEXT_LEN).collect::<String>() + "…"
 }
 
 #[cfg(test)]
@@ -202,10 +276,10 @@ mod tests {
 
     #[test]
     fn tracker_collects_stream_usage() {
-        let mut tracker = UsageTracker::default();
-        tracker.feed(b"data: {\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n");
-        tracker.finish();
-        let usage = tracker.usage().unwrap();
+        let mut cap = StreamLogCapture::new("/v1/chat/completions");
+        cap.feed(b"data: {\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n");
+        cap.finish();
+        let usage = cap.usage().unwrap();
         assert_eq!(usage.input_tokens, 3);
         assert_eq!(usage.output_tokens, 2);
     }

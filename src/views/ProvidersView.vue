@@ -1,19 +1,31 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
 import { providerModelDisplayItems } from "../providerPresets";
-import type { Provider, ProviderProtocol, ProviderTestResult } from "../types";
+import type { Provider, ProviderProtocol, ProviderTestResult, RequestLogEntry } from "../types";
 
 const nav = useNavigation();
 const providers = ref<Provider[]>([]);
 const defaultId = ref<string | null>(null);
 const testingId = ref<string | null>(null);
+const openMenuId = ref<string | null>(null);
 const testResults = ref<Record<string, ProviderTestResult>>({});
+const rawTestLogs = ref<RequestLogEntry[]>([]);
+
+const lastTestMap = computed(() => {
+  const map = new Map<string, RequestLogEntry>();
+  for (const log of rawTestLogs.value) {
+    const pid = log.provider_id;
+    if (pid && !map.has(pid)) map.set(pid, log);
+  }
+  return map;
+});
 
 async function refresh() {
   providers.value = await api.listProviders();
   defaultId.value = await api.getDefaultProviderId();
+  rawTestLogs.value = await api.getLatestTestLogs().catch(() => []);
 }
 
 async function removeProvider(id: string) {
@@ -28,6 +40,28 @@ async function makeDefault(id: string) {
 
 function formatTestSummary(result: ProviderTestResult) {
   return `${result.latency_ms}ms · ${result.message}`;
+}
+
+function formatLastTestTooltip(log: RequestLogEntry, result?: ProviderTestResult): string {
+  const time = new Date(log.timestamp).toLocaleString();
+  const status = log.status >= 200 && log.status < 300 ? "成功" : `失败 (HTTP ${log.status})`;
+  const parts = [`状态: ${status}`, `时间: ${time}`];
+  if (log.upstream_connect_ms != null) parts.push(`连接耗时: ${log.upstream_connect_ms}ms`);
+  if (log.ttft_ms != null) parts.push(`首 Token: ${log.ttft_ms}ms`);
+  parts.push(`总延迟: ${log.latency_ms}ms`);
+
+  // Show per-model results if multiple models were tested
+  if (result?.model_results && result.model_results.length > 1) {
+    parts.push("--- 各模型结果 ---");
+    for (const mr of result.model_results) {
+      const mrStatus = mr.ok ? "✓" : "✗";
+      const latency = `${mr.latency_ms}ms`;
+      const connect = mr.upstream_connect_ms != null ? ` (连接${mr.upstream_connect_ms}ms)` : "";
+      parts.push(`${mrStatus} ${mr.model}: ${latency}${connect}`);
+    }
+  }
+
+  return parts.join("\n");
 }
 
 async function testProvider(id: string) {
@@ -47,6 +81,7 @@ async function testProvider(id: string) {
     };
   } finally {
     testingId.value = null;
+    rawTestLogs.value = await api.getLatestTestLogs().catch(() => rawTestLogs.value);
   }
 }
 
@@ -67,7 +102,18 @@ watch(
   },
 );
 
-onMounted(refresh);
+function closeAllMenus() {
+  openMenuId.value = null;
+}
+
+onMounted(() => {
+  refresh();
+  document.addEventListener("click", closeAllMenus);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("click", closeAllMenus);
+});
 
 defineExpose({ refresh });
 </script>
@@ -135,15 +181,45 @@ defineExpose({ refresh });
           <td class="provider-actions-cell">
             <div class="provider-actions">
               <button class="btn btn-sm" @click="nav.openProviderEdit(provider.id)">编辑</button>
-              <button
-                class="btn btn-sm"
-                :disabled="testingId === provider.id"
-                @click="testProvider(provider.id)"
-              >
-                {{ testingId === provider.id ? "测试中…" : "测试" }}
-              </button>
-              <button class="btn btn-sm" @click="makeDefault(provider.id)">设为默认</button>
-              <button class="btn btn-sm btn-danger" @click="removeProvider(provider.id)">删除</button>
+              <span class="test-btn-wrap">
+                <button
+                  class="btn btn-sm"
+                  :disabled="testingId === provider.id"
+                  @click="testProvider(provider.id)"
+                >
+                  {{ testingId === provider.id ? "测试中…" : "测试" }}
+                </button>
+                <span
+                  v-if="lastTestMap.get(provider.id)"
+                  class="test-tooltip"
+                  :class="lastTestMap.get(provider.id)!.status >= 200 && lastTestMap.get(provider.id)!.status < 300 ? 'test-ok' : 'test-err'"
+                >
+                  {{ formatLastTestTooltip(lastTestMap.get(provider.id)!, testResults[provider.id]) }}
+                </span>
+              </span>
+              <div class="more-menu-wrap">
+                <button
+                  class="btn btn-sm btn-icon more-btn"
+                  @click.stop="openMenuId = openMenuId === provider.id ? null : provider.id"
+                >
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                    <circle cx="3" cy="8" r="1.5" />
+                    <circle cx="8" cy="8" r="1.5" />
+                    <circle cx="13" cy="8" r="1.5" />
+                  </svg>
+                </button>
+                <div v-if="openMenuId === provider.id" class="more-menu">
+                  <button
+                    v-if="defaultId !== provider.id"
+                    class="more-menu-item"
+                    @click="makeDefault(provider.id); openMenuId = null"
+                  >设为默认</button>
+                  <button
+                    class="more-menu-item more-menu-item--danger"
+                    @click="removeProvider(provider.id)"
+                  >删除</button>
+                </div>
+              </div>
             </div>
             <div
               v-if="testResults[provider.id]"
@@ -169,10 +245,9 @@ defineExpose({ refresh });
 }
 
 .provider-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(5rem, 1fr));
+  display: flex;
+  align-items: center;
   gap: 6px;
-  width: 12.5rem;
 }
 
 .provider-actions .btn {
@@ -183,17 +258,57 @@ defineExpose({ refresh });
   min-width: 0;
 }
 
-@media (min-width: 1200px) {
-  .provider-actions {
-    display: flex;
-    flex-wrap: nowrap;
-    gap: 6px;
-    width: auto;
-  }
+.more-menu-wrap {
+  position: relative;
+}
 
-  .provider-actions .btn {
-    flex: 0 0 auto;
-  }
+.more-btn {
+  padding: 4px 6px !important;
+  line-height: 1;
+  color: var(--text-muted);
+}
+
+.more-btn:hover {
+  color: var(--text);
+  background: var(--bg-hover, var(--bg-panel));
+}
+
+.more-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 100px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  z-index: 100;
+  padding: 4px 0;
+}
+
+.more-menu-item {
+  display: block;
+  width: 100%;
+  padding: 6px 14px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: 0.8rem;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.more-menu-item:hover {
+  background: var(--bg-hover, var(--bg-panel));
+}
+
+.more-menu-item--danger {
+  color: var(--rose);
+}
+
+.more-menu-item--danger:hover {
+  background: rgba(244, 63, 94, 0.1);
 }
 
 .panel-header {
@@ -201,5 +316,54 @@ defineExpose({ refresh });
   justify-content: space-between;
   align-items: center;
   margin-bottom: 16px;
+}
+
+.test-btn-wrap {
+  position: relative;
+  display: inline-block;
+}
+
+.test-tooltip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 280px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.6;
+  white-space: pre-line;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--transition);
+  z-index: 100;
+}
+
+.test-tooltip::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: var(--border);
+}
+
+.test-btn-wrap:hover .test-tooltip {
+  opacity: 1;
+}
+
+.test-tooltip.test-ok {
+  border-color: var(--green);
+}
+
+.test-tooltip.test-err {
+  border-color: var(--rose);
 }
 </style>

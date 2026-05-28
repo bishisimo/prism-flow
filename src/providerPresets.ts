@@ -48,10 +48,9 @@ export const CLAUDE_TIER_DEFS: Record<ClaudeModelTier, ClaudeTierDefinition> = {
   },
 };
 
-/** 返回全部注册表模型（同步已按 provider 独立生成条目）。 */
+/** 返回全部注册表模型。 */
 export function registryModelsForProtocol(
   registry: ModelDefinition[],
-  _protocol: ProviderProtocol,
 ): ModelDefinition[] {
   return registry;
 }

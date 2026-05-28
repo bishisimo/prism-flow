@@ -86,14 +86,14 @@ pub struct ModelPricing {
 }
 
 /// 全局模型定义（模型注册表中的规范描述）。
+///
+/// `id` 就是上游 API 的模型名称（如 `gpt-4o`、`claude-sonnet-4-20250514`）。
+/// `tags` 用于区分通用模型和渠道专属模型（如 `["channel:azure"]`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelDefinition {
     pub id: String,
-    pub display_name: String,
-    #[serde(default)]
-    pub aliases: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol: Option<ProviderProtocol>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<ModelPricing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,10 +106,6 @@ pub struct ModelDefinition {
     pub supports_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_vision: Option<bool>,
-    #[serde(default)]
-    pub deprecated: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub successor: Option<String>,
 }
 
 /// 全局模型注册表。
@@ -130,9 +126,7 @@ impl ModelRegistry {
     }
 
     pub fn find_by_alias(&self, name: &str) -> Option<&ModelDefinition> {
-        self.models
-            .iter()
-            .find(|m| m.id == name || m.aliases.iter().any(|a| a == name))
+        self.models.iter().find(|m| m.id == name)
     }
 
     /// 验证所有 provider 引用的 registry_id 是否有效，返回无效引用列表。
@@ -185,12 +179,10 @@ impl ModelAlias {
             .unwrap_or(&self.registry_id)
     }
 
-    /// 获取该 alias 的所有可匹配名称（注册表的 id + aliases）。
+    /// 获取该 alias 的所有可匹配名称。
     pub fn matchable_names(&self, registry: &ModelRegistry) -> Vec<String> {
         if let Some(def) = registry.get(&self.registry_id) {
-            let mut names = vec![def.id.clone()];
-            names.extend(def.aliases.clone());
-            names
+            vec![def.id.clone()]
         } else {
             vec![self.registry_id.clone()]
         }
@@ -288,6 +280,12 @@ pub struct RequestLogEntry {
     pub turn_number: u32,
     #[serde(default)]
     pub is_multi_turn: bool,
+    /// Upstream TCP+TLS connect time in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_connect_ms: Option<u64>,
+    /// Time to first token (streaming) or total upstream latency (non-streaming).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -402,6 +400,20 @@ pub struct UpsertProviderPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelTestResult {
+    pub model: String,
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_connect_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderTestResult {
     pub ok: bool,
     pub latency_ms: u64,
@@ -410,6 +422,8 @@ pub struct ProviderTestResult {
     pub models: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_results: Vec<ModelTestResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -738,11 +752,8 @@ pub struct UsageSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpsertModelDefinitionPayload {
     pub id: Option<String>,
-    pub display_name: String,
     #[serde(default)]
-    pub aliases: Vec<String>,
-    #[serde(default)]
-    pub protocol: Option<ProviderProtocol>,
+    pub tags: Vec<String>,
     #[serde(default)]
     pub pricing: Option<ModelPricing>,
     #[serde(default)]
@@ -755,8 +766,4 @@ pub struct UpsertModelDefinitionPayload {
     pub supports_tools: Option<bool>,
     #[serde(default)]
     pub supports_vision: Option<bool>,
-    #[serde(default)]
-    pub deprecated: bool,
-    #[serde(default)]
-    pub successor: Option<String>,
 }

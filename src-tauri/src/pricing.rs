@@ -191,23 +191,19 @@ mod tests {
         ModelRegistry {
             models: vec![ModelDefinition {
                 id: "gpt-4o".into(),
-                display_name: "GPT-4o".into(),
-                aliases: vec!["gpt-4o-mini-alias".into()],
-                protocol: None,
+                tags: vec![],
                 pricing,
                 max_context: None,
                 max_output: None,
                 supports_streaming: None,
                 supports_tools: None,
                 supports_vision: None,
-                deprecated: false,
-                successor: None,
             }],
         }
     }
 
     #[test]
-    fn resolves_by_registry_id_and_alias() {
+    fn resolves_by_registry_id() {
         let registry = registry_with_gpt4o(Some(ModelPricing {
             input_per_million: 2.5,
             output_per_million: 10.0,
@@ -226,8 +222,6 @@ mod tests {
         };
         // 匹配 registry_id
         assert!(resolve_pricing(&provider, "gpt-4o", &registry).is_some());
-        // 匹配注册表 alias
-        assert!(resolve_pricing(&provider, "gpt-4o-mini-alias", &registry).is_some());
         // 未知模型
         assert!(resolve_pricing(&provider, "unknown", &registry).is_none());
     }

@@ -92,6 +92,11 @@ fi
 if [[ -z "$SESSION_ID" || -z "$PROJECT_DIR" ]]; then
   exit 0
 fi
+# 解析到 git 仓库根目录
+GIT_ROOT=$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || true)
+if [[ -n "$GIT_ROOT" ]]; then
+  PROJECT_DIR="$GIT_ROOT"
+fi
 curl -sf -X POST "{base}/v1/routing/sessions" \
   -H 'Content-Type: application/json' \
   -d "{{\"session_id\":\"$SESSION_ID\",\"project_dir\":\"$PROJECT_DIR\"}}" >/dev/null || true

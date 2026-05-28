@@ -23,17 +23,13 @@ export interface ModelAlias {
 
 export interface ModelDefinition {
   id: string;
-  display_name: string;
-  aliases: string[];
-  protocol?: ProviderProtocol;
+  tags: string[];
   pricing?: ModelPricing;
   max_context?: number;
   max_output?: number;
   supports_streaming?: boolean;
   supports_tools?: boolean;
   supports_vision?: boolean;
-  deprecated: boolean;
-  successor?: string;
 }
 
 export interface ModelRegistry {
@@ -42,17 +38,13 @@ export interface ModelRegistry {
 
 export interface UpsertModelDefinitionPayload {
   id?: string;
-  display_name: string;
-  aliases?: string[];
-  protocol?: ProviderProtocol;
+  tags?: string[];
   pricing?: ModelPricing;
   max_context?: number;
   max_output?: number;
   supports_streaming?: boolean;
   supports_tools?: boolean;
   supports_vision?: boolean;
-  deprecated?: boolean;
-  successor?: string;
 }
 
 export interface ProviderCapabilities {
@@ -191,6 +183,8 @@ export interface RequestLogEntry {
   message_count: number;
   turn_number: number;
   is_multi_turn: boolean;
+  upstream_connect_ms?: number | null;
+  ttft_ms?: number | null;
 }
 
 export interface PagedRequestLogs {
@@ -292,12 +286,23 @@ export interface UsageSummaryQuery {
   granularity?: TimeGranularity;
 }
 
+export interface ModelTestResult {
+  model: string;
+  ok: boolean;
+  latency_ms: number;
+  status: number;
+  upstream_connect_ms?: number | null;
+  ttft_ms?: number | null;
+  error?: string | null;
+}
+
 export interface ProviderTestResult {
   ok: boolean;
   latency_ms: number;
   message: string;
   models: string[];
   probe?: string | null;
+  model_results?: ModelTestResult[];
 }
 
 export interface SelfCheckItem {

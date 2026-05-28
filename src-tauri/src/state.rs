@@ -1,9 +1,27 @@
 use std::collections::HashMap;
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::RwLock;
+use reqwest::Client;
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
+
+/// 将路径解析到最近的 git 仓库根目录。如果不在 git 仓库中，返回 None。
+pub fn resolve_git_root(path: &str) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .args(["-C", path, "rev-parse", "--show-toplevel"])
+        .output()
+        .ok()?;
+    if output.status.success() {
+        let root = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !root.is_empty() {
+            return Some(root);
+        }
+    }
+    None
+}
 
 use crate::error::{AppError, AppResult};
 use crate::gateway::GatewayHandle;
@@ -29,6 +47,8 @@ pub struct AppState {
     pub config: ConfigStore,
     pub logs: LogStore,
     pub gateway: GatewayHandle,
+    pub http_client: Client,
+    log_writer: Sender<(RequestLogEntry, crate::models::RequestLogDetailPayload)>,
     pub app_handle: RwLock<Option<AppHandle>>,
     /// Claude Code session_id → 当前项目目录（由 CC Hook 上报，启动时从 DB 恢复）
     pub session_dirs: RwLock<HashMap<String, String>>,
@@ -49,10 +69,31 @@ impl AppState {
             tracing::warn!("Failed to restore session dirs from database: {err}");
             HashMap::new()
         });
+        let http_client = Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(300))
+            .build()
+            .expect("failed to build HTTP client");
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let logs = logs.clone();
+            std::thread::Builder::new()
+                .name("log-writer".into())
+                .spawn(move || {
+                    while let Ok((entry, detail)) = rx.recv() {
+                        if let Err(err) = logs.append(&entry, &detail, true) {
+                            tracing::error!("Failed to append request log: {err}");
+                        }
+                    }
+                })
+                .expect("failed to spawn log writer thread");
+        }
         Ok(Self {
             config,
             logs,
             gateway: GatewayHandle::new(),
+            http_client,
+            log_writer: tx,
             app_handle: RwLock::new(None),
             session_dirs: RwLock::new(session_dirs),
         })
@@ -84,10 +125,7 @@ impl AppState {
     }
 
     pub fn list_providers(&self) -> Vec<Provider> {
-        let _ = self.config.write(|config| {
-            sync_provider_key_hints(config);
-            Ok(())
-        });
+        self.refresh_key_hints();
         self.config.read(|c| c.providers.clone())
     }
 
@@ -104,10 +142,6 @@ impl AppState {
     }
 
     pub fn get_provider(&self, id: &str) -> AppResult<Provider> {
-        let _ = self.config.write(|config| {
-            sync_provider_key_hints(config);
-            Ok(())
-        });
         self.config.read(|c| {
             c.providers
                 .iter()
@@ -115,6 +149,15 @@ impl AppState {
                 .cloned()
                 .ok_or_else(|| AppError::Message(format!("Provider not found: {id}")))
         })
+    }
+
+    /// Refresh `has_api_key` hints from the vault. Call from UI paths only,
+    /// not from the gateway hot path.
+    pub fn refresh_key_hints(&self) {
+        let _ = self.config.write(|config| {
+            sync_provider_key_hints(config);
+            Ok(())
+        });
     }
 
     pub fn default_model(&self) -> String {
@@ -150,9 +193,14 @@ impl AppState {
         if session_id.is_empty() || project_dir.is_empty() {
             return;
         }
-        self.session_dirs
-            .write()
-            .insert(session_id.to_string(), project_dir.to_string());
+        // 解析到 git 根目录：src-tauri/ → 实际项目根目录
+        let resolved = resolve_git_root(project_dir).unwrap_or_else(|| project_dir.to_string());
+        let mut dirs = self.session_dirs.write();
+        // 已有有效路径时，不允许被覆盖为空
+        if dirs.contains_key(session_id) && resolved.is_empty() {
+            return;
+        }
+        dirs.insert(session_id.to_string(), resolved);
     }
 
     pub fn session_project_dir(&self, session_id: &str) -> Option<String> {
@@ -337,13 +385,13 @@ impl AppState {
     }
 
     pub fn append_log(&self, mut entry: RequestLogEntry, detail: crate::models::RequestLogDetailPayload) {
-        let (providers, registry, compress) = self.config.read(|config| {
-            (config.providers.clone(), config.model_registry.clone(), config.settings.compress_details)
+        let (providers, registry) = self.config.read(|config| {
+            (config.providers.clone(), config.model_registry.clone())
         });
         crate::pricing::apply_estimated_cost(&mut entry, &providers, &registry);
 
-        if let Err(err) = self.logs.append(&entry, &detail, compress) {
-            tracing::error!("Failed to append request log: {err}");
+        if let Err(err) = self.log_writer.send((entry.clone(), detail)) {
+            tracing::error!("Failed to enqueue request log: {err}");
         }
         self.emit_log(&entry);
     }

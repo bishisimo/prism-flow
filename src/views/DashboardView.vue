@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
 import { useAppStore } from "../composables/useAppStore";
 import UsageThroughputChart from "../components/usage/UsageThroughputChart.vue";
 import type {
   ClientSetup,
-  Provider,
   RequestLogEntry,
   SelfCheckReport,
   UsageSummary,
@@ -15,6 +14,7 @@ import type {
 const store = useAppStore();
 const clientSetup = ref<ClientSetup | null>(null);
 const logs = ref<RequestLogEntry[]>([]);
+const allLogs = ref<RequestLogEntry[]>([]);
 const providerMap = ref<Record<string, string>>({});
 const profileCount = ref(0);
 const providerCount = ref(0);
@@ -31,6 +31,41 @@ const codexMessage = ref("");
 const message = ref("");
 const usageSummary = ref<UsageSummary | null>(null);
 
+interface ProviderLatency {
+  providerId: string;
+  name: string;
+  count: number;
+  avgConnect: number;
+  avgTtft: number;
+  avgTotal: number;
+}
+
+const providerLatency = computed<ProviderLatency[]>(() => {
+  const map = new Map<string, { connect: number[]; ttft: number[]; total: number[] }>();
+  for (const log of allLogs.value) {
+    const id = log.provider_id;
+    if (!id) continue;
+    if (!map.has(id)) map.set(id, { connect: [], ttft: [], total: [] });
+    const bucket = map.get(id)!;
+    if (log.upstream_connect_ms != null) bucket.connect.push(log.upstream_connect_ms);
+    if (log.ttft_ms != null) bucket.ttft.push(log.ttft_ms);
+    bucket.total.push(log.latency_ms);
+  }
+  const result: ProviderLatency[] = [];
+  for (const [id, data] of map) {
+    const avg = (arr: number[]) => arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : 0;
+    result.push({
+      providerId: id,
+      name: providerMap.value[id] ?? id,
+      count: data.total.length,
+      avgConnect: avg(data.connect),
+      avgTtft: avg(data.ttft),
+      avgTotal: avg(data.total),
+    });
+  }
+  return result.sort((a, b) => b.count - a.count);
+});
+
 function recentStart() {
   const d = new Date();
   d.setHours(d.getHours() - 2, 0, 0, 0);
@@ -41,6 +76,7 @@ async function refresh() {
   await store.refreshGateway();
   clientSetup.value = await api.getClientSetup();
   logs.value = (await api.getRequestLogs(8)).data;
+  allLogs.value = (await api.getRequestLogs(200)).data;
   const [profiles, providers] = await Promise.all([
     api.listProjectProfiles(),
     api.listProviders(),
@@ -260,10 +296,36 @@ defineExpose({ refresh });
     <UsageThroughputChart :items="usageSummary.daily" />
   </div>
 
+  <div v-if="providerLatency.length" class="panel">
+    <div class="panel-title">Provider 延迟分解（近 200 次请求）</div>
+    <div class="table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Provider</th>
+          <th>请求数</th>
+          <th>连接耗时</th>
+          <th>首 Token (TTFT)</th>
+          <th>总延迟</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="p in providerLatency" :key="p.providerId">
+          <td>{{ p.name }}</td>
+          <td>{{ p.count }}</td>
+          <td>{{ p.avgConnect }}ms</td>
+          <td>{{ p.avgTtft }}ms</td>
+          <td>{{ p.avgTotal }}ms</td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+
   <div class="panel">
     <div class="panel-title">最近请求</div>
-    <div class="table-scroll">
-    <table v-if="logs.length">
+    <div v-if="logs.length" class="table-scroll">
+    <table>
       <thead>
         <tr>
           <th>时间</th>
@@ -289,7 +351,9 @@ defineExpose({ refresh });
           <td>
             <span class="badge" :class="log.status < 400 ? 'ok' : 'err'">{{ log.status }}</span>
           </td>
-          <td>{{ log.latency_ms }}ms</td>
+          <td>
+            <span :title="`连接: ${log.upstream_connect_ms ?? '—'}ms / TTFT: ${log.ttft_ms ?? '—'}ms`">{{ log.latency_ms }}ms</span>
+          </td>
         </tr>
       </tbody>
     </table>

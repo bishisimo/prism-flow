@@ -5,7 +5,7 @@ use crate::error::AppResult;
 use crate::models::{
     AppSettings, BootstrapSnapshot, ChangeVaultMasterPasswordPayload, GatewayStatus,
     ModelDefinition, ModelRegistry, PagedRequestLogs, ProjectProfile, Provider, ProviderTestResult,
-    RequestLogDetailView, ResolvedRoute, RouteContext,
+    RequestLogDetailView, RequestLogEntry, ResolvedRoute, RouteContext,
     SelfCheckCommand, SelfCheckReport, SetVaultMasterPasswordPayload, UnlockVaultPayload,
     DisableVaultMasterPasswordPayload, UpsertModelDefinitionPayload,
     UpsertProjectProfilePayload, ResolveRoutePreviewArgs, UpsertProviderPayload, UsageSummary,
@@ -219,6 +219,7 @@ fn failed_provider_test(message: String) -> ProviderTestResult {
         message,
         models: Vec::new(),
         probe: None,
+        model_results: Vec::new(),
     }
 }
 
@@ -245,6 +246,13 @@ pub fn get_request_logs(
 ) -> PagedRequestLogs {
     let (data, total) = state.request_logs(limit.unwrap_or(50), offset.unwrap_or(0));
     PagedRequestLogs { data, total }
+}
+
+#[tauri::command]
+pub fn get_latest_test_logs(
+    state: tauri::State<'_, SharedState>,
+) -> AppResult<Vec<RequestLogEntry>> {
+    state.logs.latest_test_logs()
 }
 
 #[tauri::command]
@@ -486,22 +494,21 @@ pub fn upsert_model_definition(
     state: tauri::State<'_, SharedState>,
     payload: UpsertModelDefinitionPayload,
 ) -> AppResult<ModelDefinition> {
-    let model_id = payload.id.clone().unwrap_or_else(|| payload.display_name.to_lowercase().replace(' ', "-"));
+    let model_id = payload.id.unwrap_or_default();
+    if model_id.is_empty() {
+        return Err(crate::error::AppError::Message("模型 ID 不能为空".into()));
+    }
 
     state.config.write(|config| {
         let def = ModelDefinition {
             id: model_id.clone(),
-            display_name: payload.display_name,
-            aliases: payload.aliases,
-            protocol: payload.protocol,
+            tags: payload.tags,
             pricing: payload.pricing,
             max_context: payload.max_context,
             max_output: payload.max_output,
             supports_streaming: payload.supports_streaming,
             supports_tools: payload.supports_tools,
             supports_vision: payload.supports_vision,
-            deprecated: payload.deprecated,
-            successor: payload.successor,
         };
 
         if let Some(index) = config.model_registry.models.iter().position(|m| m.id == model_id) {

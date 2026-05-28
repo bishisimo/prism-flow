@@ -1,6 +1,5 @@
 use std::sync::{Arc, Mutex};
-
-use std::time::Duration;
+use std::time::Instant;
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -18,68 +17,93 @@ use crate::gateway::rectifier::{
 };
 use crate::models::ProviderProtocol;
 
-fn http_client() -> Client {
-    Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(300))
-        .build()
-        .expect("failed to build HTTP client")
+/// Latency metrics collected during upstream request forwarding.
+pub struct ProxyMetrics {
+    /// Time to establish TCP + TLS connection to upstream (ms).
+    pub upstream_connect_ms: u64,
+    /// Time to first token for streaming, or total upstream latency for non-streaming (ms).
+    pub ttft_ms: u64,
+}
+
+impl Default for ProxyMetrics {
+    fn default() -> Self {
+        Self { upstream_connect_ms: 0, ttft_ms: 0 }
+    }
 }
 
 pub async fn forward_openai_chat(
+    client: &Client,
     base_url: &str,
     api_key: &str,
-    body: Vec<u8>,
+    body: &Value,
     stream: bool,
+    metrics: Option<&mut ProxyMetrics>,
 ) -> Result<Response, AppError> {
     let url = format!("{}/chat/completions", normalize_base(base_url));
-    let client = http_client();
+    let body_bytes = serde_json::to_vec(body)?;
 
+    let connect_start = Instant::now();
     let upstream = client
         .post(url)
         .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
         .header(header::CONTENT_TYPE, "application/json")
-        .body(body)
+        .body(body_bytes)
         .send()
         .await?;
+    let connect_ms = connect_start.elapsed().as_millis() as u64;
+
+    if let Some(m) = metrics {
+        m.upstream_connect_ms = connect_ms;
+        m.ttft_ms = connect_ms;
+    }
 
     build_passthrough_response(upstream, stream).await
 }
 
 pub async fn forward_anthropic_messages(
+    client: &Client,
     base_url: &str,
     api_key: &str,
-    body: Vec<u8>,
+    body: &Value,
     stream: bool,
+    metrics: Option<&mut ProxyMetrics>,
 ) -> Result<Response, AppError> {
     let url = format!("{}/messages", normalize_anthropic_base(base_url));
-    let client = http_client();
+    let body_bytes = serde_json::to_vec(body)?;
 
+    let connect_start = Instant::now();
     let upstream = client
         .post(url)
         .header("x-api-key", api_key)
         .header("anthropic-version", "2023-06-01")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(body)
+        .body(body_bytes)
         .send()
         .await?;
+    let connect_ms = connect_start.elapsed().as_millis() as u64;
+
+    if let Some(m) = metrics {
+        m.upstream_connect_ms = connect_ms;
+        m.ttft_ms = connect_ms;
+    }
 
     build_passthrough_response(upstream, stream).await
 }
 
 /// Claude Code（Anthropic 入站）→ OpenAI Provider
 pub async fn anthropic_to_openai_proxy(
+    client: &Client,
     base_url: &str,
     api_key: &str,
-    anthropic_body: &[u8],
+    body: &Value,
     mapped_model: &str,
     stream: bool,
+    metrics: Option<&mut ProxyMetrics>,
 ) -> Result<Response, AppError> {
-    let parsed: Value = serde_json::from_slice(anthropic_body)?;
-    let openai_body = anthropic_to_openai_request(&parsed, mapped_model, stream)?;
+    let openai_body = anthropic_to_openai_request(body, mapped_model, stream)?;
     let url = format!("{}/chat/completions", normalize_base(base_url));
-    let client = http_client();
 
+    let connect_start = Instant::now();
     let upstream = client
         .post(url)
         .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
@@ -87,6 +111,12 @@ pub async fn anthropic_to_openai_proxy(
         .body(openai_body)
         .send()
         .await?;
+    let connect_ms = connect_start.elapsed().as_millis() as u64;
+
+    if let Some(m) = metrics {
+        m.upstream_connect_ms = connect_ms;
+        m.ttft_ms = connect_ms;
+    }
 
     if stream {
         return build_openai_to_anthropic_stream_response(upstream, mapped_model).await;
@@ -104,17 +134,18 @@ pub async fn anthropic_to_openai_proxy(
 
 /// Codex / OpenAI 入站 → Anthropic Provider
 pub async fn openai_to_anthropic_proxy(
+    client: &Client,
     base_url: &str,
     api_key: &str,
-    openai_body: &[u8],
+    body: &Value,
     mapped_model: &str,
     stream: bool,
+    metrics: Option<&mut ProxyMetrics>,
 ) -> Result<Response, AppError> {
-    let parsed: Value = serde_json::from_slice(openai_body)?;
-    let anthropic_body = openai_to_anthropic_request(&parsed, mapped_model, stream)?;
+    let anthropic_body = openai_to_anthropic_request(body, mapped_model, stream)?;
     let url = format!("{}/messages", normalize_anthropic_base(base_url));
-    let client = http_client();
 
+    let connect_start = Instant::now();
     let upstream = client
         .post(url)
         .header("x-api-key", api_key)
@@ -123,6 +154,12 @@ pub async fn openai_to_anthropic_proxy(
         .body(anthropic_body)
         .send()
         .await?;
+    let connect_ms = connect_start.elapsed().as_millis() as u64;
+
+    if let Some(m) = metrics {
+        m.upstream_connect_ms = connect_ms;
+        m.ttft_ms = connect_ms;
+    }
 
     if stream {
         return build_anthropic_to_openai_stream_response(upstream, mapped_model).await;
@@ -140,26 +177,32 @@ pub async fn openai_to_anthropic_proxy(
 
 /// Codex Responses API 入站 → OpenAI / Anthropic Provider
 pub async fn responses_proxy(
+    client: &Client,
     base_url: &str,
     api_key: &str,
     protocol: ProviderProtocol,
-    body: &[u8],
+    body: &Value,
     mapped_model: &str,
     stream: bool,
+    metrics: Option<&mut ProxyMetrics>,
 ) -> Result<Response, AppError> {
-    let parsed: Value = serde_json::from_slice(body)?;
-
     match protocol {
         ProviderProtocol::OpenAiCompatible => {
-            let chat_body = responses_to_chat_completions(&parsed, mapped_model, stream)?;
+            let chat_body = responses_to_chat_completions(body, mapped_model, stream)?;
             let url = format!("{}/chat/completions", normalize_base(base_url));
-            let upstream = http_client()
+            let connect_start = Instant::now();
+            let upstream = client
                 .post(url)
                 .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(chat_body)
                 .send()
                 .await?;
+            let connect_ms = connect_start.elapsed().as_millis() as u64;
+            if let Some(m) = metrics {
+                m.upstream_connect_ms = connect_ms;
+                m.ttft_ms = connect_ms;
+            }
 
             if stream {
                 return build_chat_to_responses_stream_response(upstream, mapped_model).await;
@@ -174,11 +217,12 @@ pub async fn responses_proxy(
             Ok(json_response(StatusCode::OK, converted))
         }
         ProviderProtocol::AnthropicCompatible => {
-            let chat_body = responses_to_chat_completions(&parsed, mapped_model, stream)?;
+            let chat_body = responses_to_chat_completions(body, mapped_model, stream)?;
             let chat_value: Value = serde_json::from_slice(&chat_body)?;
             let anthropic_body = openai_to_anthropic_request(&chat_value, mapped_model, stream)?;
             let url = format!("{}/messages", normalize_anthropic_base(base_url));
-            let upstream = http_client()
+            let connect_start2 = Instant::now();
+            let upstream = client
                 .post(url)
                 .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01")
@@ -186,6 +230,11 @@ pub async fn responses_proxy(
                 .body(anthropic_body)
                 .send()
                 .await?;
+            let connect_ms = connect_start2.elapsed().as_millis() as u64;
+            if let Some(m) = metrics {
+                m.upstream_connect_ms = connect_ms;
+                m.ttft_ms = connect_ms;
+            }
 
             if stream {
                 return build_anthropic_to_responses_stream_response(upstream, mapped_model).await;

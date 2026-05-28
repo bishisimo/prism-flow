@@ -12,6 +12,7 @@ import type {
   ProviderTestResult,
   PagedRequestLogs,
   RequestLogDetailView,
+  RequestLogEntry,
   ResolvedRoute,
   SelfCheckCommand,
   SelfCheckReport,
@@ -47,6 +48,8 @@ export const api = {
     backendInvoke<PagedRequestLogs>("get_request_logs", { limit: limit ?? null, offset: offset ?? null }),
   getRequestLogDetail: (id: string) =>
     backendInvoke<RequestLogDetailView>("get_request_log_detail", { id }),
+  getLatestTestLogs: () =>
+    backendInvoke<RequestLogEntry[]>("get_latest_test_logs"),
   getClientSetup: () => backendInvoke<ClientSetup>("get_client_setup"),
   getDefaultProviderId: () => backendInvoke<string | null>("get_default_provider_id"),
   listProjectProfiles: () => backendInvoke<ProjectProfile[]>("list_project_profiles"),

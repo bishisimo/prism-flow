@@ -18,6 +18,7 @@ import type {
   ModelDefinition,
   Provider,
   ProviderTestResult,
+  RequestLogEntry,
   UpsertProviderPayload,
 } from "../types";
 
@@ -30,6 +31,7 @@ const formTestResult = ref<ProviderTestResult | null>(null);
 const storedHasKey = ref(false);
 const registryModels = ref<ModelDefinition[]>([]);
 const activeTier = ref<ClaudeModelTier>("default");
+const lastTestLog = ref<RequestLogEntry | null>(null);
 
 async function loadRegistry() {
   try {
@@ -40,7 +42,7 @@ async function loadRegistry() {
 }
 
 const registryOptions = computed(() =>
-  registryModelsForProtocol(registryModels.value, form.protocol),
+  registryModelsForProtocol(registryModels.value),
 );
 
 const form = reactive<UpsertProviderPayload>({
@@ -97,6 +99,7 @@ async function loadForm() {
   loading.value = true;
   formNotice.value = "";
   formTestResult.value = null;
+  lastTestLog.value = null;
 
   try {
     const editId = nav.providerEditId.value;
@@ -112,6 +115,14 @@ async function loadForm() {
       return;
     }
     applyProvider(provider);
+
+    // Fetch last test log for this provider
+    try {
+      const logs = await api.getLatestTestLogs();
+      lastTestLog.value = logs.find((l) => l.provider_id === editId) ?? null;
+    } catch {
+      // ignore
+    }
   } catch (err) {
     formNotice.value = err instanceof Error ? err.message : String(err);
   } finally {
@@ -157,7 +168,22 @@ async function saveProvider() {
 }
 
 function formatTestSummary(result: ProviderTestResult) {
+  // If multiple models tested, show summary
+  if (result.model_results && result.model_results.length > 1) {
+    const okCount = result.model_results.filter((r) => r.ok).length;
+    return `${result.latency_ms}ms · ${okCount}/${result.model_results.length} 模型成功 · ${result.message}`;
+  }
   return `${result.latency_ms}ms · ${result.message}`;
+}
+
+function formatLastTestInfo(log: RequestLogEntry): string {
+  const time = new Date(log.timestamp).toLocaleString();
+  const status = log.status >= 200 && log.status < 300 ? "成功" : `失败 (HTTP ${log.status})`;
+  const parts = [`状态: ${status}`, `上次测试: ${time}`];
+  if (log.upstream_connect_ms != null) parts.push(`连接: ${log.upstream_connect_ms}ms`);
+  if (log.ttft_ms != null) parts.push(`TTFT: ${log.ttft_ms}ms`);
+  parts.push(`总计: ${log.latency_ms}ms`);
+  return parts.join(" · ");
 }
 
 function buildFormTestPayload() {
@@ -206,6 +232,13 @@ async function testProviderForm() {
     };
   } finally {
     testingForm.value = false;
+    // Refresh last test log
+    if (form.id) {
+      try {
+        const logs = await api.getLatestTestLogs();
+        lastTestLog.value = logs.find((l) => l.provider_id === form.id) ?? lastTestLog.value;
+      } catch { /* ignore */ }
+    }
   }
 }
 
@@ -282,61 +315,87 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page-header">
-    <button class="btn btn-sm" type="button" @click="nav.closeProviderEdit()">← 返回列表</button>
-    <h2 class="page-title">{{ pageTitle }}</h2>
-  </div>
+  <div class="provider-edit">
+    <div class="page-header">
+      <button class="btn btn-sm" type="button" @click="nav.closeProviderEdit()">← 返回列表</button>
+      <h2 class="page-title">{{ pageTitle }}</h2>
+      <span v-if="isEditing" class="edit-badge">ID: {{ nav.providerEditId.value?.slice(0, 8) }}…</span>
+    </div>
 
-  <div v-if="loading" class="empty">加载中…</div>
+    <div v-if="loading" class="empty">加载中…</div>
 
-  <div v-else class="panel">
-    <div class="form-grid">
-      <label>
-        名称
-        <input v-model="form.name" placeholder="例如：Anthropic 官方" />
-      </label>
-      <label>
-        协议类型
-        <select v-model="form.protocol">
-          <option value="open_ai_compatible">OpenAI 兼容</option>
-          <option value="anthropic_compatible">Anthropic 兼容（Claude）</option>
-        </select>
-      </label>
-      <label class="span-2">
-        Base URL
-        <input
-          v-model="form.base_url"
-          :placeholder="
-            isAnthropicForm ? 'https://api.anthropic.com' : 'https://api.example.com/v1'
-          "
-        />
-      </label>
-      <label class="span-2">
-        API Key
-        <input
-          v-model="form.api_key"
-          type="password"
-          :placeholder="
-            form.id
-              ? storedHasKey
-                ? '已加密保存，留空则保留现有密钥'
-                : '尚未配置，填写后保存'
-              : '必填，保存后加密写入本地 Stronghold vault'
-          "
-        />
-        <span
-          v-if="form.id && storedHasKey && !form.api_key"
-          style="display: block; margin-top: 6px; color: var(--text-dim); font-size: 0.82rem"
-        >
-          当前已保存密钥（Stronghold 加密存储）
-        </span>
-      </label>
+    <div v-else class="edit-layout">
+      <!-- Connection Section -->
+      <section class="edit-section">
+        <div class="section-header">
+          <span class="section-icon section-icon-conn">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 1a4 4 0 0 1 4 4v2a4 4 0 0 1-8 0V5a4 4 0 0 1 4-4Z" stroke="currentColor" stroke-width="1.4"/><path d="M4.5 13.5h7M8 9v4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          </span>
+          <div>
+            <div class="section-title">连接配置</div>
+            <div class="section-sub">设置 Provider 名称、协议与访问凭证</div>
+          </div>
+        </div>
+        <div class="form-grid">
+          <label>
+            名称
+            <input v-model="form.name" placeholder="例如：Anthropic 官方" />
+          </label>
+          <label>
+            协议类型
+            <div class="protocol-select-wrap">
+              <select v-model="form.protocol">
+                <option value="open_ai_compatible">OpenAI 兼容</option>
+                <option value="anthropic_compatible">Anthropic 兼容（Claude）</option>
+              </select>
+              <span class="protocol-badge" :class="isAnthropicForm ? 'anthropic' : 'openai'">
+                {{ isAnthropicForm ? 'Claude' : 'OpenAI' }}
+              </span>
+            </div>
+          </label>
+          <label class="span-2">
+            Base URL
+            <input
+              v-model="form.base_url"
+              :placeholder="
+                isAnthropicForm ? 'https://api.anthropic.com' : 'https://api.example.com/v1'
+              "
+            />
+          </label>
+          <label class="span-2">
+            API Key
+            <div class="key-input-wrap">
+              <input
+                v-model="form.api_key"
+                type="password"
+                :placeholder="
+                  form.id
+                    ? storedHasKey
+                      ? '已加密保存，留空则保留现有密钥'
+                      : '尚未配置，填写后保存'
+                    : '必填，保存后加密写入本地 Stronghold vault'
+                "
+              />
+              <span v-if="form.id && storedHasKey && !form.api_key" class="key-stored-badge">
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.5 5 9l4.5-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                Stronghold 加密存储
+              </span>
+            </div>
+          </label>
+        </div>
+      </section>
 
-      <div v-if="isAnthropicForm" class="span-2">
-        <div class="panel-title" style="margin-bottom: 8px">Claude 模型分层</div>
-        <p style="margin: 0 0 12px; color: var(--text-dim); font-size: 0.82rem">
-          按主模型、Opus、Sonnet、Haiku 四层配置；每层只填写当前上游模型 ID。版本更新时改对应层即可，路由与项目绑定使用稳定分层名。
-        </p>
+      <!-- Anthropic Tier Section -->
+      <section v-if="isAnthropicForm" class="edit-section">
+        <div class="section-header">
+          <span class="section-icon section-icon-anthropic">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M5 7h6M5 10h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          </span>
+          <div>
+            <div class="section-title">Claude 模型分层</div>
+            <div class="section-sub">按主模型、Opus、Sonnet、Haiku 四层配置；每层填写当前上游模型 ID</div>
+          </div>
+        </div>
         <div class="tier-tabs">
           <button
             v-for="tier in CLAUDE_TIER_ORDER"
@@ -375,7 +434,7 @@ onMounted(() => {
                   :key="def.id"
                   :value="def.id"
                 >
-                  {{ def.display_name }}
+                  {{ def.id }}
                 </option>
               </select>
             </label>
@@ -432,15 +491,39 @@ onMounted(() => {
         <p class="pricing-hint">
           未填写单价的模型，用量统计中的花费将显示为「部分未知」。单价单位：USD / 100 万 token。
         </p>
-      </div>
+      </section>
 
-      <div v-else class="span-2">
-        <div class="panel-title" style="margin-bottom: 8px">模型与别名</div>
-        <div class="btn-row" style="margin-bottom: 10px">
-          <button class="btn btn-sm" type="button" @click="addModelRow">添加模型</button>
+      <!-- OpenAI Model Section -->
+      <section v-else class="edit-section">
+        <div class="section-header">
+          <span class="section-icon section-icon-openai">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/><path d="M8 4v4l3 2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <div>
+            <div class="section-title">模型与别名</div>
+            <div class="section-sub">配置此 Provider 支持的模型列表与定价信息</div>
+          </div>
+        </div>
+        <div class="btn-row" style="margin-bottom: 12px">
+          <button class="btn btn-sm btn-accent-ghost" type="button" @click="addModelRow">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M7 3v8M3 7h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            添加模型
+          </button>
         </div>
         <div class="model-card-stack">
           <div v-for="(model, index) in form.models" :key="index" class="model-card">
+            <div class="model-card-header">
+              <span class="model-card-index">#{{ index + 1 }}</span>
+              <button
+                class="btn btn-sm btn-ghost model-card-remove"
+                type="button"
+                :disabled="form.models.length <= 1"
+                @click="removeModelRow(index)"
+              >
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                删除
+              </button>
+            </div>
             <div class="model-card-main">
               <div class="model-field-grid">
                 <label>
@@ -459,7 +542,7 @@ onMounted(() => {
                       :key="def.id"
                       :value="def.id"
                     >
-                      {{ def.display_name }}
+                      {{ def.id }}
                     </option>
                   </select>
                 </label>
@@ -520,108 +603,288 @@ onMounted(() => {
                 </label>
               </div>
             </div>
-            <button
-              class="btn btn-sm btn-ghost model-card-remove"
-              type="button"
-              :disabled="form.models.length <= 1"
-              @click="removeModelRow(index)"
-            >
-              删除
-            </button>
           </div>
         </div>
         <p class="pricing-hint">
           未填写单价的模型，用量统计中的花费将显示为「部分未知」。单价单位：USD / 100 万 token。
         </p>
-      </div>
+      </section>
 
-      <label class="checkbox-row span-2">
-        <input v-model="form.enabled" type="checkbox" />
-        启用
-      </label>
+      <!-- Test & Save Section -->
+      <section class="edit-section edit-section-footer">
+        <label class="checkbox-row">
+          <input v-model="form.enabled" type="checkbox" />
+          <span class="checkbox-label">启用此 Provider</span>
+        </label>
 
-      <div class="span-2 provider-test-panel">
-        <div class="btn-row">
-          <button
-            class="btn btn-sm"
-            type="button"
-            :disabled="testingForm"
-            @click="testProviderForm"
+        <div class="provider-test-panel">
+          <div class="btn-row">
+            <button
+              class="btn btn-sm btn-accent-ghost"
+              type="button"
+              :disabled="testingForm"
+              @click="testProviderForm"
+            >
+              <svg v-if="!testingForm" width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M7 1v6l4 2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="7" r="6" stroke="currentColor" stroke-width="1.4"/></svg>
+              <span v-if="testingForm" class="spinner"></span>
+              {{ testingForm ? "测试中…" : "测试连通性" }}
+            </button>
+          </div>
+          <div
+            v-if="formTestResult"
+            class="provider-test-result"
+            :class="formTestResult.ok ? 'ok' : 'err'"
           >
-            {{ testingForm ? "测试中…" : "测试" }}
-          </button>
+            <span class="provider-test-status">{{ formTestResult.ok ? "成功" : "失败" }}</span>
+            <span>{{ formatTestSummary(formTestResult) }}</span>
+          </div>
+          <div v-if="formTestResult?.model_results && formTestResult.model_results.length > 1" class="model-test-results">
+            <div v-for="mr in formTestResult.model_results" :key="mr.model" class="model-test-row" :class="mr.ok ? 'ok' : 'err'">
+              <span class="model-test-status">{{ mr.ok ? "✓" : "✗" }}</span>
+              <code class="model-test-name">{{ mr.model }}</code>
+              <span class="model-test-latency">{{ mr.latency_ms }}ms</span>
+              <span v-if="mr.upstream_connect_ms != null" class="model-test-detail">连接 {{ mr.upstream_connect_ms }}ms</span>
+              <span v-if="mr.ttft_ms != null" class="model-test-detail">TTFT {{ mr.ttft_ms }}ms</span>
+              <span v-if="mr.error" class="model-test-error">{{ mr.error }}</span>
+            </div>
+          </div>
+          <p v-if="lastTestLog" class="last-test-info">{{ formatLastTestInfo(lastTestLog) }}</p>
+          <p v-if="formNotice" class="provider-test-hint err-text">{{ formNotice }}</p>
+          <p v-else class="provider-test-hint">
+            保存前可先发送最小对话请求验证连通性；编辑已有 Provider 时若 API Key 留空，将使用 Stronghold 中已保存的密钥。
+          </p>
         </div>
-        <div
-          v-if="formTestResult"
-          class="provider-test-result"
-          :class="formTestResult.ok ? 'ok' : 'err'"
-        >
-          <span class="provider-test-status">{{ formTestResult.ok ? "成功" : "失败" }}</span>
-          <span>{{ formatTestSummary(formTestResult) }}</span>
-        </div>
-        <p v-if="formNotice" class="provider-test-hint err-text">{{ formNotice }}</p>
-        <p v-else class="provider-test-hint">
-          保存前可先发送最小对话请求验证连通性；编辑已有 Provider 时若 API Key 留空，将使用 Stronghold 中已保存的密钥。
-        </p>
-      </div>
 
-      <div class="btn-row span-2 save-row">
-        <button class="btn btn-primary" :disabled="saving" @click="saveProvider">
-          {{ saving ? "保存中…" : "保存" }}
-        </button>
-        <button class="btn" type="button" @click="nav.closeProviderEdit()">取消</button>
-      </div>
+        <div class="btn-row save-row">
+          <button class="btn btn-primary btn-save" :disabled="saving" @click="saveProvider">
+            {{ saving ? "保存中…" : "保存" }}
+          </button>
+          <button class="btn" type="button" @click="nav.closeProviderEdit()">取消</button>
+        </div>
+      </section>
     </div>
   </div>
 </template>
 
 <style scoped>
+.provider-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.edit-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* Section cards */
+.edit-section {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  box-shadow: var(--shadow-sm);
+  position: relative;
+  overflow: hidden;
+}
+
+.edit-section::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: var(--gradient-brand);
+  opacity: 0.5;
+}
+
+.edit-section-footer {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.edit-section-footer::before {
+  height: 3px;
+  background: linear-gradient(
+    90deg,
+    var(--accent-muted) 0%,
+    var(--violet) 40%,
+    var(--cyan) 100%
+  );
+  opacity: 0.45;
+}
+
+/* Section header */
+.section-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.section-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.section-icon-conn {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.section-icon-anthropic {
+  background: var(--violet);
+  color: #fff;
+  border: 1px solid color-mix(in srgb, var(--violet) 30%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--violet) 20%, transparent);
+}
+
+.section-icon-openai {
+  background: var(--cyan);
+  color: #000;
+  border: 1px solid color-mix(in srgb, var(--cyan) 30%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--cyan) 20%, transparent);
+}
+
+.section-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.section-sub {
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  margin-top: 2px;
+  line-height: 1.45;
+}
+
+/* Edit badge */
+.edit-badge {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--text-dim);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 2px 10px;
+  margin-left: auto;
+}
+
+/* Protocol badge */
+.protocol-select-wrap {
+  position: relative;
+  display: grid;
+  gap: 8px;
+}
+
+.protocol-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  width: fit-content;
+}
+
+.protocol-badge.anthropic {
+  background: color-mix(in srgb, var(--violet) 14%, transparent);
+  color: var(--violet);
+  border: 1px solid color-mix(in srgb, var(--violet) 30%, var(--border));
+}
+
+.protocol-badge.openai {
+  background: color-mix(in srgb, var(--cyan) 12%, transparent);
+  color: var(--cyan);
+  border: 1px solid color-mix(in srgb, var(--cyan) 30%, var(--border));
+}
+
+/* Key input */
+.key-input-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.key-input-wrap input {
+  width: 100%;
+}
+
+.key-stored-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  color: var(--green);
+  background: var(--green-soft);
+  border: 1px solid color-mix(in srgb, var(--green) 25%, var(--border));
+  border-radius: 999px;
+  padding: 4px 12px;
+  width: fit-content;
+}
+
+/* Tier tabs */
 .tier-tabs {
   display: flex;
-  gap: 2px;
-  margin-bottom: 12px;
-  background: var(--bg-subtle);
+  gap: 3px;
+  margin-bottom: 16px;
+  background: var(--bg);
   border-radius: var(--radius);
-  padding: 3px;
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
 }
 
 .tier-tab {
   flex: 1;
-  padding: 8px 12px;
+  padding: 9px 12px;
   border: none;
   background: transparent;
   color: var(--text-dim);
   font-size: 0.85rem;
   font-weight: 500;
   cursor: pointer;
-  border-radius: calc(var(--radius) - 2px);
-  transition: all 0.15s ease;
+  border-radius: calc(var(--radius) - 3px);
+  transition: all var(--transition);
 }
 
 .tier-tab:hover {
   color: var(--text);
-  background: var(--bg);
+  background: var(--bg-hover);
 }
 
 .tier-tab.active {
-  color: var(--text);
-  background: var(--bg);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  color: #fff;
+  background: var(--gradient-brand);
+  box-shadow: 0 2px 8px var(--accent-glow);
+  font-weight: 600;
 }
 
+/* Pricing */
 .pricing-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .pricing-grid label {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 0.82rem;
+  gap: 5px;
+  font-size: 0.8rem;
   color: var(--text-dim);
+  font-weight: 500;
 }
 
 .pricing-grid input {
@@ -629,29 +892,72 @@ onMounted(() => {
 }
 
 .pricing-hint {
-  margin: 12px 0 0;
+  margin: 14px 0 0;
   color: var(--text-dim);
-  font-size: 0.82rem;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  padding: 10px 14px;
+  background: var(--bg);
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-subtle);
+}
+
+/* Model cards */
+.model-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg);
+  padding: 0;
+  transition: border-color var(--transition), box-shadow var(--transition);
+}
+
+.model-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 25%, var(--border));
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.model-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--accent) 4%, var(--bg));
+}
+
+.model-card-index {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  padding: 2px 10px;
 }
 
 .model-card-main {
   display: grid;
   gap: 12px;
+  padding: 16px;
   min-width: 0;
 }
 
 .model-field-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
 }
 
 .model-field-grid label {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   font-size: 0.82rem;
   color: var(--text-dim);
+  font-weight: 500;
 }
 
 .model-field-grid input,
@@ -659,15 +965,113 @@ onMounted(() => {
   width: 100%;
 }
 
+/* Claude tier card */
+.claude-tier-card {
+  border: 1px solid color-mix(in srgb, var(--violet) 20%, var(--border-subtle));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--violet) 3%, var(--bg));
+  padding: 18px 20px;
+}
+
+.claude-tier-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.claude-tier-head strong {
+  color: var(--violet);
+  font-size: 0.95rem;
+}
+
+.claude-tier-head span {
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+/* Ghost button */
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-dim);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  color: var(--rose);
+  background: var(--rose-soft);
+  border-color: transparent;
+}
+
+/* Accent ghost button */
+.btn-accent-ghost {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 25%, var(--border));
+  color: var(--accent);
+}
+
+.btn-accent-ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-elevated));
+  border-color: var(--accent);
+}
+
 .btn-row .btn-sm:hover:not(:disabled) {
   background: var(--bg-elevated);
   border-color: var(--border);
 }
 
+/* Checkbox */
+.checkbox-label {
+  font-size: 0.88rem;
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* Save row */
 .save-row {
   justify-content: flex-end;
-  margin-top: 16px;
-  padding-top: 16px;
+  margin-top: 20px;
+  padding-top: 20px;
   border-top: 1px solid var(--border-subtle);
+}
+
+.btn-save {
+  min-width: 120px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* Spinner */
+.spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.6s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 700px) {
+  .edit-section {
+    padding: 16px;
+  }
+
+  .pricing-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .model-field-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

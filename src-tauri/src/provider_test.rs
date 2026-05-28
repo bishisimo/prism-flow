@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use crate::gateway::{apply_usage, extract_usage_from_json, log_capture};
 use crate::models::{
-    ClaudeModelTier, Provider, ProviderProtocol, ProviderTestResult, RequestLogDetailPayload,
-    RequestLogEntry, ResolvedRoute,
+    ClaudeModelTier, ModelTestResult, Provider, ProviderProtocol, ProviderTestResult,
+    RequestLogDetailPayload, RequestLogEntry, ResolvedRoute,
 };
 
 const PROBE_PROMPT: &str = "ping";
@@ -39,6 +39,7 @@ pub async fn test_provider_upstream(
                 message: "未配置 API Key".into(),
                 models: Vec::new(),
                 probe: None,
+                model_results: Vec::new(),
             },
             log: None,
         };
@@ -52,6 +53,7 @@ pub async fn test_provider_upstream(
                 message: "Provider 已禁用".into(),
                 models: Vec::new(),
                 probe: None,
+                model_results: Vec::new(),
             },
             log: None,
         };
@@ -61,236 +63,6 @@ pub async fn test_provider_upstream(
     let client = Client::new();
 
     probe_chat_request(&client, provider, api_key, started, client_label).await
-}
-
-async fn probe_chat_request(
-    client: &Client,
-    provider: &Provider,
-    api_key: &str,
-    started: Instant,
-    client_label: &'static str,
-) -> ProviderProbeOutcome {
-    let model = match pick_probe_model(provider) {
-        Some(model) => model,
-        None => {
-            return ProviderProbeOutcome {
-                result: ProviderTestResult {
-                    ok: false,
-                    latency_ms: started.elapsed().as_millis() as u64,
-                    message: "请至少配置一个上游模型 ID 后再测试".into(),
-                    models: Vec::new(),
-                    probe: None,
-                },
-                log: None,
-            };
-        }
-    };
-
-    match provider.protocol {
-        ProviderProtocol::OpenAiCompatible => {
-            probe_openai_compatible(client, provider, api_key, &model, started, client_label).await
-        }
-        ProviderProtocol::AnthropicCompatible => {
-            let (url, body, headers) = match build_anthropic_chat_probe(provider, api_key, &model) {
-                Ok(parts) => parts,
-                Err(message) => {
-                    return ProviderProbeOutcome {
-                        result: ProviderTestResult {
-                            ok: false,
-                            latency_ms: started.elapsed().as_millis() as u64,
-                            message,
-                            models: Vec::new(),
-                            probe: Some("chat".into()),
-                        },
-                        log: None,
-                    };
-                }
-            };
-            send_chat_probe(
-                client,
-                provider,
-                client_label,
-                url,
-                body,
-                headers,
-                &model,
-                started,
-                "chat",
-            )
-            .await
-        }
-    }
-}
-
-async fn probe_openai_compatible(
-    client: &Client,
-    provider: &Provider,
-    api_key: &str,
-    model: &str,
-    started: Instant,
-    client_label: &'static str,
-) -> ProviderProbeOutcome {
-    let (chat_url, chat_body, chat_headers) = match build_openai_chat_probe(provider, api_key, model)
-    {
-        Ok(parts) => parts,
-        Err(message) => {
-            return ProviderProbeOutcome {
-                result: ProviderTestResult {
-                    ok: false,
-                    latency_ms: started.elapsed().as_millis() as u64,
-                    message,
-                    models: Vec::new(),
-                    probe: Some("chat".into()),
-                },
-                log: None,
-            };
-        }
-    };
-
-    let chat_outcome = send_chat_probe(
-        client,
-        provider,
-        client_label,
-        chat_url,
-        chat_body,
-        chat_headers,
-        model,
-        started,
-        "chat",
-    )
-    .await;
-
-    if chat_outcome.result.ok {
-        return chat_outcome;
-    }
-
-    if !should_fallback_to_responses(&chat_outcome.result.message) {
-        return chat_outcome;
-    }
-
-    let (responses_url, responses_body, responses_headers) =
-        match build_openai_responses_probe(provider, api_key, model) {
-            Ok(parts) => parts,
-            Err(message) => {
-                return ProviderProbeOutcome {
-                    result: ProviderTestResult {
-                        ok: false,
-                        latency_ms: started.elapsed().as_millis() as u64,
-                        message,
-                        models: Vec::new(),
-                        probe: Some("responses".into()),
-                    },
-                    log: chat_outcome.log,
-                };
-            }
-        };
-
-    let mut responses_outcome = send_chat_probe(
-        client,
-        provider,
-        client_label,
-        responses_url,
-        responses_body,
-        responses_headers,
-        model,
-        started,
-        "responses",
-    )
-    .await;
-
-    if !responses_outcome.result.ok {
-        responses_outcome.result.message = format!(
-            "对话探测失败（chat: {}；responses: {}）",
-            chat_outcome.result.message, responses_outcome.result.message
-        );
-    }
-
-    responses_outcome
-}
-
-async fn send_chat_probe(
-    client: &Client,
-    provider: &Provider,
-    client_label: &'static str,
-    url: String,
-    body: Value,
-    headers: Vec<(&'static str, String)>,
-    model: &str,
-    started: Instant,
-    probe: &str,
-) -> ProviderProbeOutcome {
-    let mut request = client.post(&url).json(&body);
-    for (name, value) in headers {
-        request = request.header(name, value);
-    }
-
-    let response = match request.send().await {
-        Ok(response) => response,
-        Err(err) => {
-            let latency_ms = started.elapsed().as_millis() as u64;
-            let message = err.to_string();
-            return ProviderProbeOutcome {
-                result: ProviderTestResult {
-                    ok: false,
-                    latency_ms,
-                    message: message.clone(),
-                    models: Vec::new(),
-                    probe: Some(probe.to_string()),
-                },
-                log: Some(build_probe_record(
-                    provider,
-                    client_label,
-                    &url,
-                    model,
-                    &body,
-                    0,
-                    latency_ms,
-                    "",
-                    Some(message),
-                )),
-            };
-        }
-    };
-
-    let status = response.status().as_u16();
-    let response_body = response.text().await.unwrap_or_default();
-    let latency_ms = started.elapsed().as_millis() as u64;
-    let log = Some(build_probe_record(
-        provider,
-        client_label,
-        &url,
-        model,
-        &body,
-        status,
-        latency_ms,
-        &response_body,
-        None,
-    ));
-
-    if status >= 200 && status < 300 {
-        return ProviderProbeOutcome {
-            result: ProviderTestResult {
-                ok: true,
-                latency_ms,
-                message: format!("对话探测成功（{probe} · {model}）"),
-                models: vec![model.to_string()],
-                probe: Some(probe.to_string()),
-            },
-            log,
-        };
-    }
-
-    let message = format_http_error(status, &response_body);
-    ProviderProbeOutcome {
-        result: ProviderTestResult {
-            ok: false,
-            latency_ms,
-            message,
-            models: Vec::new(),
-            probe: Some(probe.to_string()),
-        },
-        log,
-    }
 }
 
 fn build_probe_record(
@@ -352,6 +124,8 @@ fn build_probe_record(
         message_count: detail.analysis.message_count,
         turn_number: detail.analysis.turn_number,
         is_multi_turn: detail.analysis.is_multi_turn,
+        upstream_connect_ms: None,
+        ttft_ms: None,
     };
 
     if (200..300).contains(&status) {
@@ -442,7 +216,8 @@ fn should_fallback_to_responses(error: &str) -> bool {
         || lower.contains("chat/completions")
 }
 
-fn pick_probe_model(provider: &Provider) -> Option<String> {
+fn all_probe_models(provider: &Provider) -> Vec<String> {
+    let mut models = Vec::new();
     if provider.protocol == ProviderProtocol::AnthropicCompatible {
         for tier in [
             ClaudeModelTier::Default,
@@ -456,18 +231,232 @@ fn pick_probe_model(provider: &Provider) -> Option<String> {
                 .find(|entry| entry.tier.as_ref() == Some(&tier))
             {
                 let id = alias.upstream_id.clone().unwrap_or_else(|| alias.registry_id.clone());
-                if !id.is_empty() {
-                    return Some(id);
+                if !id.is_empty() && !models.contains(&id) {
+                    models.push(id);
                 }
             }
         }
     }
+    for alias in &provider.models {
+        let id = alias.upstream_id.clone().unwrap_or_else(|| alias.registry_id.clone());
+        if !id.is_empty() && !models.contains(&id) {
+            models.push(id);
+        }
+    }
+    models
+}
 
-    provider
-        .models
-        .first()
-        .map(|alias| alias.upstream_id.clone().unwrap_or_else(|| alias.registry_id.clone()))
-        .filter(|id| !id.is_empty())
+async fn probe_chat_request(
+    client: &Client,
+    provider: &Provider,
+    api_key: &str,
+    started: Instant,
+    client_label: &'static str,
+) -> ProviderProbeOutcome {
+    let models = all_probe_models(provider);
+    if models.is_empty() {
+        return ProviderProbeOutcome {
+            result: ProviderTestResult {
+                ok: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: "请至少配置一个上游模型 ID 后再测试".into(),
+                models: Vec::new(),
+                probe: None,
+                model_results: Vec::new(),
+            },
+            log: None,
+        };
+    }
+
+    let primary_model = &models[0];
+    let mut model_results: Vec<ModelTestResult> = Vec::new();
+    let mut first_log: Option<(RequestLogEntry, RequestLogDetailPayload)> = None;
+    let mut first_probe: Option<String> = None;
+
+    for model in &models {
+        let probe_start = Instant::now();
+        let (probe_result, log) = match provider.protocol {
+            ProviderProtocol::OpenAiCompatible => {
+                probe_single_openai(client, provider, api_key, model, client_label).await
+            }
+            ProviderProtocol::AnthropicCompatible => {
+                probe_single_anthropic(client, provider, api_key, model, client_label).await
+            }
+        };
+        let _probe_ms = probe_start.elapsed().as_millis() as u64;
+
+        model_results.push(ModelTestResult {
+            model: model.clone(),
+            ok: probe_result.ok,
+            latency_ms: probe_result.latency_ms,
+            status: probe_result.status,
+            upstream_connect_ms: probe_result.upstream_connect_ms,
+            ttft_ms: probe_result.ttft_ms,
+            error: if probe_result.ok { None } else { Some(probe_result.message.clone()) },
+        });
+
+        if first_log.is_none() && log.is_some() {
+            first_log = log;
+            first_probe = probe_result.probe.clone();
+        }
+    }
+
+    let any_ok = model_results.iter().any(|r| r.ok);
+    let total_ms = started.elapsed().as_millis() as u64;
+    let primary_result = model_results.iter().find(|r| &r.model == primary_model);
+
+    let message = if models.len() == 1 {
+        let r = &model_results[0];
+        if r.ok {
+            format!("对话探测成功（{} · {}）", first_probe.as_deref().unwrap_or("chat"), r.model)
+        } else {
+            r.error.clone().unwrap_or_else(|| "探测失败".into())
+        }
+    } else {
+        let ok_count = model_results.iter().filter(|r| r.ok).count();
+        format!("模型测试 {}/{} 成功", ok_count, models.len())
+    };
+
+    ProviderProbeOutcome {
+        result: ProviderTestResult {
+            ok: any_ok,
+            latency_ms: primary_result.map(|r| r.latency_ms).unwrap_or(total_ms),
+            message,
+            models: models.clone(),
+            probe: first_probe,
+            model_results,
+        },
+        log: first_log,
+    }
+}
+
+struct SingleProbeResult {
+    ok: bool,
+    latency_ms: u64,
+    status: u16,
+    upstream_connect_ms: Option<u64>,
+    ttft_ms: Option<u64>,
+    message: String,
+    probe: Option<String>,
+}
+
+async fn probe_single_openai(
+    client: &Client,
+    provider: &Provider,
+    api_key: &str,
+    model: &str,
+    client_label: &str,
+) -> (SingleProbeResult, Option<(RequestLogEntry, RequestLogDetailPayload)>) {
+    let started = Instant::now();
+    let (chat_url, chat_body, chat_headers) = match build_openai_chat_probe(provider, api_key, model) {
+        Ok(parts) => parts,
+        Err(message) => {
+            return (SingleProbeResult {
+                ok: false, latency_ms: 0, status: 0,
+                upstream_connect_ms: None, ttft_ms: None,
+                message, probe: Some("chat".into()),
+            }, None);
+        }
+    };
+
+    let (result, log) = send_probe(client, provider, client_label, &chat_url, chat_body, chat_headers, model, started, "chat").await;
+    if result.ok {
+        return (result, log);
+    }
+    if !should_fallback_to_responses(&result.message) {
+        return (result, log);
+    }
+
+    let (resp_url, resp_body, resp_headers) = match build_openai_responses_probe(provider, api_key, model) {
+        Ok(parts) => parts,
+        Err(message) => {
+            return (SingleProbeResult {
+                ok: false, latency_ms: started.elapsed().as_millis() as u64, status: 0,
+                upstream_connect_ms: None, ttft_ms: None,
+                message, probe: Some("responses".into()),
+            }, log);
+        }
+    };
+    let (mut resp_result, resp_log) = send_probe(client, provider, client_label, &resp_url, resp_body, resp_headers, model, started, "responses").await;
+    if !resp_result.ok {
+        resp_result.message = format!("对话探测失败（chat: {}；responses: {}）", result.message, resp_result.message);
+    }
+    (resp_result, resp_log.or(log))
+}
+
+async fn probe_single_anthropic(
+    client: &Client,
+    provider: &Provider,
+    api_key: &str,
+    model: &str,
+    client_label: &str,
+) -> (SingleProbeResult, Option<(RequestLogEntry, RequestLogDetailPayload)>) {
+    let started = Instant::now();
+    let (url, body, headers) = match build_anthropic_chat_probe(provider, api_key, model) {
+        Ok(parts) => parts,
+        Err(message) => {
+            return (SingleProbeResult {
+                ok: false, latency_ms: 0, status: 0,
+                upstream_connect_ms: None, ttft_ms: None,
+                message, probe: Some("chat".into()),
+            }, None);
+        }
+    };
+    send_probe(client, provider, client_label, &url, body, headers, model, started, "chat").await
+}
+
+async fn send_probe(
+    client: &Client,
+    provider: &Provider,
+    client_label: &str,
+    url: &str,
+    body: Value,
+    headers: Vec<(&str, String)>,
+    model: &str,
+    started: Instant,
+    probe: &str,
+) -> (SingleProbeResult, Option<(RequestLogEntry, RequestLogDetailPayload)>) {
+    let connect_start = Instant::now();
+    let mut request = client.post(url).json(&body);
+    for (name, value) in &headers {
+        request = request.header(*name, value);
+    }
+
+    let response = match request.send().await {
+        Ok(r) => r,
+        Err(err) => {
+            let latency_ms = started.elapsed().as_millis() as u64;
+            let connect_ms = connect_start.elapsed().as_millis() as u64;
+            let log = build_probe_record(provider, client_label, url, model, &body, 0, latency_ms, "", Some(err.to_string()));
+            return (SingleProbeResult {
+                ok: false, latency_ms, status: 0,
+                upstream_connect_ms: Some(connect_ms), ttft_ms: Some(connect_ms),
+                message: err.to_string(), probe: Some(probe.into()),
+            }, Some(log));
+        }
+    };
+
+    let status = response.status().as_u16();
+    let connect_ms = connect_start.elapsed().as_millis() as u64;
+    let response_body = response.text().await.unwrap_or_default();
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let log = build_probe_record(provider, client_label, url, model, &body, status, latency_ms, &response_body, None);
+
+    if (200..300).contains(&status) {
+        (SingleProbeResult {
+            ok: true, latency_ms, status,
+            upstream_connect_ms: Some(connect_ms), ttft_ms: Some(connect_ms),
+            message: format!("对话探测成功（{probe} · {model}）"),
+            probe: Some(probe.into()),
+        }, Some(log))
+    } else {
+        let message = format_http_error(status, &response_body);
+        (SingleProbeResult {
+            ok: false, latency_ms, status,
+            upstream_connect_ms: Some(connect_ms), ttft_ms: Some(connect_ms),
+            message, probe: Some(probe.into()),
+        }, Some(log))
+    }
 }
 
 fn format_http_error(status: u16, body: &str) -> String {
@@ -538,7 +527,8 @@ mod tests {
             has_api_key: true,
         };
 
-        assert_eq!(pick_probe_model(&provider).as_deref(), Some("claude-default-id"));
+        let models = all_probe_models(&provider);
+        assert_eq!(models.first().map(|s| s.as_str()), Some("claude-default-id"));
     }
 
     #[test]

@@ -594,6 +594,8 @@ mod tests {
             message_count: 1,
             turn_number: 1,
             is_multi_turn: false,
+            upstream_connect_ms: None,
+            ttft_ms: None,
         }
     }
 

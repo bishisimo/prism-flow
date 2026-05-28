@@ -6,8 +6,8 @@ use axum::response::Response;
 use futures::StreamExt;
 
 use crate::error::AppError;
-use crate::gateway::log_capture::{capture_response, ResponseContentCapture};
-use crate::gateway::usage::{extract_usage_from_json, TokenUsage, UsageTracker};
+use crate::gateway::log_capture::capture_response;
+use crate::gateway::usage::{extract_usage_from_json, StreamLogCapture, TokenUsage};
 use crate::models::{RequestLogDetailPayload, RequestLogEntry};
 use crate::state::SharedState;
 
@@ -46,19 +46,14 @@ fn wrap_streaming_response(
     response: Response,
 ) -> Response {
     let (parts, body) = response.into_parts();
-    let tracker = Arc::new(Mutex::new(UsageTracker::default()));
-    let content = Arc::new(Mutex::new(ResponseContentCapture::new(path)));
-    let tracker_chunk = tracker.clone();
-    let content_chunk = content.clone();
+    let capture = Arc::new(Mutex::new(StreamLogCapture::new(path)));
+    let capture_chunk = capture.clone();
     let state_done = state;
 
     let byte_stream = body.into_data_stream().flat_map(move |chunk_result| {
         match chunk_result {
             Ok(chunk) => {
-                if let Ok(mut tr) = tracker_chunk.lock() {
-                    tr.feed(&chunk);
-                }
-                if let Ok(mut cap) = content_chunk.lock() {
+                if let Ok(mut cap) = capture_chunk.lock() {
                     cap.feed(&chunk);
                 }
                 futures::stream::once(async move { Ok(chunk) }).boxed()
@@ -68,15 +63,12 @@ fn wrap_streaming_response(
     });
 
     let finish_stream = futures::stream::once(async move {
-        if let Ok(mut tr) = tracker.lock() {
-            tr.finish();
-            if let Some(usage) = tr.usage() {
+        if let Ok(mut cap) = capture.lock() {
+            cap.finish();
+            if let Some(usage) = cap.usage() {
                 apply_usage(&mut entry, usage);
             }
-        }
-        if let Ok(mut cap) = content.lock() {
-            cap.finish();
-            detail.response = cap.node();
+            detail.response = cap.content_node();
         }
         state_done.append_log(entry, detail);
         Ok(Bytes::new())
