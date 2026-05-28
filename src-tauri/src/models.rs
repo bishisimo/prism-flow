@@ -92,7 +92,7 @@ pub struct ModelPricing {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelDefinition {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<ModelPricing>,
@@ -529,7 +529,7 @@ pub struct ResolveRoutePreviewArgs {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RouteContext {
     pub client: Option<String>,
-    /// 请求头 `X-Code-Flow-Profile` 的值，对应 `ProjectProfile.id`。
+    /// 请求头 `X-Prism-Flow-Profile` 的值，对应 `ProjectProfile.id`。
     pub profile: Option<String>,
     pub workspace: Option<String>,
     /// 工具级会话 ID：Claude Code `x-claude-code-session-id` 或 Codex `session_id` header。

@@ -50,8 +50,8 @@ function formatLastTestTooltip(log: RequestLogEntry, result?: ProviderTestResult
   if (log.ttft_ms != null) parts.push(`首 Token: ${log.ttft_ms}ms`);
   parts.push(`总延迟: ${log.latency_ms}ms`);
 
-  // Show per-model results if multiple models were tested
-  if (result?.model_results && result.model_results.length > 1) {
+  // Show per-model results
+  if (result?.model_results?.length) {
     parts.push("--- 各模型结果 ---");
     for (const mr of result.model_results) {
       const mrStatus = mr.ok ? "✓" : "✗";

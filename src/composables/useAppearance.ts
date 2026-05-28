@@ -3,7 +3,7 @@ import { darkTheme, type GlobalTheme, type GlobalThemeOverrides } from "naive-ui
 import { api } from "../api";
 import type { AppearanceMode } from "../types";
 
-export const APPEARANCE_CACHE_KEY = "code-flow:appearance";
+export const APPEARANCE_CACHE_KEY = "prism-flow:appearance";
 
 function themeColors(isDark: boolean) {
   if (isDark) {

@@ -5,9 +5,9 @@ use iota_stronghold::{Client, ClientError, KeyProvider, SnapshotPath};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-const DEVICE_VAULT_SECRET: &str = "com.aiden.code-flow.vault";
+const DEVICE_VAULT_SECRET: &str = "com.aiden.prism-flow.vault";
 const HASH_LENGTH: usize = 32;
-pub const CLIENT_NAME: &[u8] = b"code-flow-secrets";
+pub const CLIENT_NAME: &[u8] = b"prism-flow-secrets";
 
 #[derive(Debug, Error)]
 pub enum VaultError {
@@ -37,7 +37,7 @@ impl StrongholdVault {
         key_mode: VaultKeyMode<'_>,
     ) -> Result<Self, VaultError> {
         let password = match key_mode {
-            VaultKeyMode::Device => derive_device_key(salt_path),
+            VaultKeyMode::Device => derive_device_key(salt_path, DEVICE_VAULT_SECRET),
             VaultKeyMode::MasterPassword(master) => derive_master_key(master, salt_path)?,
         };
         let path = SnapshotPath::from_path(vault_path);
@@ -60,7 +60,7 @@ impl StrongholdVault {
     }
 
     pub fn save(&self) -> Result<(), VaultError> {
-        self.inner.write_client(CLIENT_NAME)?;
+        let _ = self.inner.write_client(CLIENT_NAME);
         self.inner
             .commit_with_keyprovider(&self.path, &self.keyprovider)?;
         Ok(())
@@ -87,9 +87,9 @@ impl StrongholdVault {
 
 }
 
-fn derive_device_key(salt_path: &Path) -> Vec<u8> {
+fn derive_device_key(salt_path: &Path, device_secret: &str) -> Vec<u8> {
     let salt = load_or_create_salt(salt_path);
-    argon2::hash_raw(DEVICE_VAULT_SECRET.as_bytes(), &salt, &vault_kdf_config())
+    argon2::hash_raw(device_secret.as_bytes(), &salt, &vault_kdf_config())
         .expect("failed to derive stronghold device key")
 }
 

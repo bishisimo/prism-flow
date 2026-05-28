@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
+import { useProviderTestStore } from "../composables/useProviderTestStore";
 import {
   claudeModelsToPayload,
   cloneModel,
@@ -23,6 +24,7 @@ import type {
 } from "../types";
 
 const nav = useNavigation();
+const testStore = useProviderTestStore();
 const loading = ref(false);
 const saving = ref(false);
 const testingForm = ref(false);
@@ -123,6 +125,10 @@ async function loadForm() {
     } catch {
       // ignore
     }
+
+    // Restore cached test result
+    const cached = testStore.getResult(editId);
+    if (cached) formTestResult.value = cached;
   } catch (err) {
     formNotice.value = err instanceof Error ? err.message : String(err);
   } finally {
@@ -168,8 +174,7 @@ async function saveProvider() {
 }
 
 function formatTestSummary(result: ProviderTestResult) {
-  // If multiple models tested, show summary
-  if (result.model_results && result.model_results.length > 1) {
+  if (result.model_results?.length) {
     const okCount = result.model_results.filter((r) => r.ok).length;
     return `${result.latency_ms}ms · ${okCount}/${result.model_results.length} 模型成功 · ${result.message}`;
   }
@@ -232,6 +237,10 @@ async function testProviderForm() {
     };
   } finally {
     testingForm.value = false;
+    // Cache test result in shared store
+    if (form.id && formTestResult.value) {
+      testStore.setResult(form.id, formTestResult.value);
+    }
     // Refresh last test log
     if (form.id) {
       try {
@@ -638,7 +647,7 @@ onMounted(() => {
             <span class="provider-test-status">{{ formTestResult.ok ? "成功" : "失败" }}</span>
             <span>{{ formatTestSummary(formTestResult) }}</span>
           </div>
-          <div v-if="formTestResult?.model_results && formTestResult.model_results.length > 1" class="model-test-results">
+          <div v-if="formTestResult?.model_results?.length" class="model-test-results">
             <div v-for="mr in formTestResult.model_results" :key="mr.model" class="model-test-row" :class="mr.ok ? 'ok' : 'err'">
               <span class="model-test-status">{{ mr.ok ? "✓" : "✗" }}</span>
               <code class="model-test-name">{{ mr.model }}</code>

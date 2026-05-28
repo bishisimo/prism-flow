@@ -1,12 +1,13 @@
 import { inject, provide, ref, type Ref } from "vue";
 import type { LogsFilter, ViewId } from "../types";
 
-const NAV_KEY = Symbol("code-flow-navigation");
+const NAV_KEY = Symbol("prism-flow-navigation");
 
 export interface Navigation {
   currentView: Ref<ViewId>;
   providerEditId: Ref<string | undefined>;
   projectEditId: Ref<string | undefined>;
+  modelRegistryEditId: Ref<string | undefined>;
   logsFilter: Ref<LogsFilter | null>;
   sessionFocusId: Ref<string | null>;
   navigate: (view: ViewId) => void;
@@ -19,12 +20,16 @@ export interface Navigation {
   openProjectCreate: () => void;
   openProjectEdit: (id: string) => void;
   closeProjectEdit: () => void;
+  openModelRegistryCreate: () => void;
+  openModelRegistryEdit: (id: string) => void;
+  closeModelRegistryEdit: () => void;
 }
 
 export function provideNavigation(): Navigation {
   const currentView = ref<ViewId>("dashboard");
   const providerEditId = ref<string | undefined>(undefined);
   const projectEditId = ref<string | undefined>(undefined);
+  const modelRegistryEditId = ref<string | undefined>(undefined);
   const logsFilter = ref<LogsFilter | null>(null);
   const sessionFocusId = ref<string | null>(null);
 
@@ -34,6 +39,9 @@ export function provideNavigation(): Navigation {
     }
     if (view !== "project-edit") {
       projectEditId.value = undefined;
+    }
+    if (view !== "model-registry-edit") {
+      modelRegistryEditId.value = undefined;
     }
     if (view !== "logs") {
       logsFilter.value = null;
@@ -88,10 +96,26 @@ export function provideNavigation(): Navigation {
     currentView.value = "projects";
   }
 
+  function openModelRegistryCreate() {
+    modelRegistryEditId.value = undefined;
+    currentView.value = "model-registry-edit";
+  }
+
+  function openModelRegistryEdit(id: string) {
+    modelRegistryEditId.value = id;
+    currentView.value = "model-registry-edit";
+  }
+
+  function closeModelRegistryEdit() {
+    modelRegistryEditId.value = undefined;
+    currentView.value = "model-registry";
+  }
+
   const navigation: Navigation = {
     currentView,
     providerEditId,
     projectEditId,
+    modelRegistryEditId,
     logsFilter,
     sessionFocusId,
     navigate,
@@ -104,6 +128,9 @@ export function provideNavigation(): Navigation {
     openProjectCreate,
     openProjectEdit,
     closeProjectEdit,
+    openModelRegistryCreate,
+    openModelRegistryEdit,
+    closeModelRegistryEdit,
   };
 
   provide(NAV_KEY, navigation);

@@ -10,7 +10,7 @@ use crate::models::VaultStatus;
 use crate::store::stronghold_vault::{self, StrongholdVault, VaultError, VaultKeyMode};
 use crate::store::vault_meta::VaultMeta;
 
-const KEYCHAIN_SERVICE: &str = "com.aiden.code-flow";
+const KEYCHAIN_SERVICE: &str = "com.aiden.prism-flow";
 const KEYCHAIN_ACCOUNT: &str = "vault-master-password";
 
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -473,7 +473,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .expect("time")
             .as_nanos();
-        std::env::temp_dir().join(format!("code-flow-{name}-{nanos}"))
+        std::env::temp_dir().join(format!("prism-flow-{name}-{nanos}"))
     }
 
     #[test]

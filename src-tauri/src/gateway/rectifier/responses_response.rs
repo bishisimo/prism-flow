@@ -57,7 +57,7 @@ pub fn chat_completions_to_responses(body: &[u8], model: &str) -> AppResult<Vec<
         parsed
             .get("id")
             .and_then(|v| v.as_str())
-            .unwrap_or("codeflow")
+            .unwrap_or("prismflow")
             .trim_start_matches("chatcmpl-")
     );
 

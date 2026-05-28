@@ -33,6 +33,7 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .expect("failed to resolve app data dir");
+
             store::SecretStore::init(&data_dir)?;
 
             if let Err(err) = store::SecretStore::try_keychain_auto_unlock() {
@@ -45,12 +46,12 @@ pub fn run() {
                 }
             }
 
-            let config_path = app
+            let config_dir = app
                 .path()
                 .app_config_dir()
-                .expect("failed to resolve app config dir")
-                .join("config.json");
-            let db_path = data_dir.join("code-flow.db");
+                .expect("failed to resolve app config dir");
+            let config_path = config_dir.join("config.json");
+            let db_path = data_dir.join("prism-flow.db");
 
             let state = AppState::new(config_path, db_path)?;
             let shared = Arc::new(state);

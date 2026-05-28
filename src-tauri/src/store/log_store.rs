@@ -1078,7 +1078,7 @@ mod tests {
 
     #[test]
     fn list_filtered_by_timestamp_range() {
-        let dir = std::env::temp_dir().join(format!("code-flow-log-filter-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("prism-flow-log-filter-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = LogStore::open(dir.join("test.db")).unwrap();
         let detail = sample_detail();
@@ -1120,7 +1120,7 @@ mod tests {
 
     #[test]
     fn list_filtered_by_provider_id() {
-        let dir = std::env::temp_dir().join(format!("code-flow-log-provider-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("prism-flow-log-provider-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = LogStore::open(dir.join("test.db")).unwrap();
         let detail = sample_detail();
@@ -1142,7 +1142,7 @@ mod tests {
 
     #[test]
     fn upserts_client_session_stats_on_append() {
-        let dir = std::env::temp_dir().join(format!("code-flow-session-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("prism-flow-session-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = LogStore::open(dir.join("test.db")).unwrap();
         let detail = sample_detail();
@@ -1181,7 +1181,7 @@ mod tests {
     #[test]
     fn list_client_sessions_filters_by_last_seen_and_provider() {
         let dir = std::env::temp_dir().join(format!(
-            "code-flow-session-list-{}",
+            "prism-flow-session-list-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1221,7 +1221,7 @@ mod tests {
     #[test]
     fn upserts_conversation_stats_on_append() {
         let dir = std::env::temp_dir().join(format!(
-            "code-flow-conversation-{}",
+            "prism-flow-conversation-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1264,7 +1264,7 @@ mod tests {
     #[test]
     fn list_conversations_filters_by_last_seen_and_provider() {
         let dir = std::env::temp_dir().join(format!(
-            "code-flow-conversation-list-{}",
+            "prism-flow-conversation-list-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1304,7 +1304,7 @@ mod tests {
     #[test]
     fn migrates_v4_database_without_client_session_provider_id() {
         let dir = std::env::temp_dir().join(format!(
-            "code-flow-migrate-v4-{}",
+            "prism-flow-migrate-v4-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1401,13 +1401,13 @@ mod tests {
     fn migrates_real_world_v4_database_copy() {
         let src = dirs::home_dir()
             .unwrap()
-            .join("Library/Application Support/com.aiden.code-flow/code-flow.db");
+            .join("Library/Application Support/com.aiden.prism-flow/prism-flow.db");
         if !src.exists() {
             return;
         }
 
         let dir = std::env::temp_dir().join(format!(
-            "code-flow-migrate-user-{}",
+            "prism-flow-migrate-user-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1428,7 +1428,7 @@ mod tests {
 
     #[test]
     fn append_list_detail_and_trim() {
-        let dir = std::env::temp_dir().join(format!("code-flow-log-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("prism-flow-log-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("test.db");
         let store = LogStore::open(&db_path).unwrap();

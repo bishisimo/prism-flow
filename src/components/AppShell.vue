@@ -25,7 +25,7 @@ const items: { id: ViewId; label: string; icon: string }[] = [
 ];
 
 const title = computed(
-  () => props.pageTitle ?? items.find((i) => i.id === props.current)?.label ?? "Code Flow",
+  () => props.pageTitle ?? items.find((i) => i.id === props.current)?.label ?? "Prism Flow",
 );
 
 function isNavActive(itemId: ViewId) {
@@ -35,7 +35,10 @@ function isNavActive(itemId: ViewId) {
   if (itemId === "providers" && props.current === "provider-edit") {
     return true;
   }
-  return itemId === "projects" && props.current === "project-edit";
+  if (itemId === "projects" && props.current === "project-edit") {
+    return true;
+  }
+  return itemId === "model-registry" && props.current === "model-registry-edit";
 }
 </script>
 
@@ -43,9 +46,9 @@ function isNavActive(itemId: ViewId) {
   <div class="app-shell">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-mark">CF</div>
+        <div class="brand-mark">PF</div>
         <div>
-          <div class="brand-title">Code Flow</div>
+          <div class="brand-title">Prism Flow</div>
           <div class="brand-sub">AI 代理控制平面</div>
         </div>
       </div>

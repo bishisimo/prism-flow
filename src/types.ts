@@ -386,6 +386,7 @@ export type ViewId =
   | "projects"
   | "project-edit"
   | "model-registry"
+  | "model-registry-edit"
   | "usage"
   | "sessions"
   | "logs"

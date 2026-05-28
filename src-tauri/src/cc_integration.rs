@@ -71,7 +71,7 @@ fn claude_settings_path() -> AppResult<PathBuf> {
 
 fn hook_script_path() -> AppResult<PathBuf> {
     let home = dirs::home_dir().ok_or_else(|| AppError::Message("无法定位用户主目录".into()))?;
-    Ok(home.join(".claude").join("code-flow-bind-session.sh"))
+    Ok(home.join(".claude").join("prism-flow-bind-session.sh"))
 }
 
 fn write_hook_script(path: &PathBuf, gateway_url: &str) -> AppResult<()> {
@@ -114,7 +114,7 @@ curl -sf -X POST "{base}/v1/routing/sessions" \
 fn apply_gateway_auth(env_map: &mut Map<String, Value>) {
     env_map.insert(
         "ANTHROPIC_AUTH_TOKEN".into(),
-        Value::String("code-flow-local".into()),
+        Value::String("prism-flow-local".into()),
     );
     env_map.remove("ANTHROPIC_API_KEY");
     env_map.insert(
@@ -156,12 +156,12 @@ mod tests {
         let mut env = Map::new();
         env.insert(
             "ANTHROPIC_API_KEY".into(),
-            Value::String("code-flow-local".into()),
+            Value::String("prism-flow-local".into()),
         );
         apply_gateway_auth(&mut env);
         assert_eq!(
             env.get("ANTHROPIC_AUTH_TOKEN").and_then(Value::as_str),
-            Some("code-flow-local")
+            Some("prism-flow-local")
         );
         assert!(!env.contains_key("ANTHROPIC_API_KEY"));
         assert_eq!(

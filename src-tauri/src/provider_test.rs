@@ -305,17 +305,8 @@ async fn probe_chat_request(
     let total_ms = started.elapsed().as_millis() as u64;
     let primary_result = model_results.iter().find(|r| &r.model == primary_model);
 
-    let message = if models.len() == 1 {
-        let r = &model_results[0];
-        if r.ok {
-            format!("对话探测成功（{} · {}）", first_probe.as_deref().unwrap_or("chat"), r.model)
-        } else {
-            r.error.clone().unwrap_or_else(|| "探测失败".into())
-        }
-    } else {
-        let ok_count = model_results.iter().filter(|r| r.ok).count();
-        format!("模型测试 {}/{} 成功", ok_count, models.len())
-    };
+    let ok_count = model_results.iter().filter(|r| r.ok).count();
+    let message = format!("模型测试 {}/{} 成功", ok_count, models.len());
 
     ProviderProbeOutcome {
         result: ProviderTestResult {

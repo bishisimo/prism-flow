@@ -11,7 +11,7 @@ import type {
 
 export type BootPhase = "shell" | "connecting" | "ready" | "degraded";
 
-const APP_STORE_KEY = Symbol("code-flow-app-store");
+const APP_STORE_KEY = Symbol("prism-flow-app-store");
 
 const DEFAULT_SETTINGS: AppSettings = {
   gateway_port: 8787,

@@ -19,21 +19,18 @@ fn header_value(headers: &HeaderMap, names: &[&str]) -> Option<String> {
 
 pub fn route_context_from_headers(headers: &HeaderMap, inferred_client: Option<&str>) -> RouteContext {
     let client = headers
-        .get("x-code-flow-client")
-        .or_else(|| headers.get("x-codeflow-client"))
+        .get("x-prism-flow-client")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string)
         .or_else(|| inferred_client.map(str::to_string));
 
     let profile = headers
-        .get("x-code-flow-profile")
-        .or_else(|| headers.get("x-codeflow-profile"))
+        .get("x-prism-flow-profile")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 
     let workspace = headers
-        .get("x-code-flow-workspace")
-        .or_else(|| headers.get("x-codeflow-workspace"))
+        .get("x-prism-flow-workspace")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 

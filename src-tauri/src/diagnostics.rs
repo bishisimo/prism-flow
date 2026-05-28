@@ -77,13 +77,13 @@ pub fn shell_commands(gateway_url: &str) -> Vec<SelfCheckCommand> {
         SelfCheckCommand {
             name: "路由探针（Codex）".into(),
             command: format!(
-                "curl -sS '{gateway_url}/v1/chat/completions' \\\n  -H 'Content-Type: application/json' \\\n  -H 'X-Code-Flow-Client: codex' \\\n  -H 'X-Code-Flow-Profile: your-profile-id' \\\n  -d '{{\"model\":\"gpt-4o\",\"messages\":[{{\"role\":\"user\",\"content\":\"ping\"}}],\"max_tokens\":5}}' | jq ."
+                "curl -sS '{gateway_url}/v1/chat/completions' \\\n  -H 'Content-Type: application/json' \\\n  -H 'X-Prism-Flow-Client: codex' \\\n  -H 'X-Prism-Flow-Profile: your-profile-id' \\\n  -d '{{\"model\":\"gpt-4o\",\"messages\":[{{\"role\":\"user\",\"content\":\"ping\"}}],\"max_tokens\":5}}' | jq ."
             ),
         },
         SelfCheckCommand {
             name: "路由探针（Claude Code）".into(),
             command: format!(
-                "curl -sS '{gateway_url}/anthropic/v1/messages' \\\n  -H 'Content-Type: application/json' \\\n  -H 'X-Code-Flow-Client: claude-code' \\\n  -H 'X-Code-Flow-Profile: your-profile-id' \\\n  -d '{{\"model\":\"claude-sonnet-4-20250514\",\"max_tokens\":5,\"messages\":[{{\"role\":\"user\",\"content\":\"ping\"}}]}}' | jq ."
+                "curl -sS '{gateway_url}/anthropic/v1/messages' \\\n  -H 'Content-Type: application/json' \\\n  -H 'X-Prism-Flow-Client: claude-code' \\\n  -H 'X-Prism-Flow-Profile: your-profile-id' \\\n  -d '{{\"model\":\"claude-sonnet-4-20250514\",\"max_tokens\":5,\"messages\":[{{\"role\":\"user\",\"content\":\"ping\"}}]}}' | jq ."
             ),
         },
     ]

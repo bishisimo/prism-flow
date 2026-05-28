@@ -270,18 +270,18 @@ pub fn get_client_setup(state: tauri::State<'_, SharedState>) -> AppResult<serde
         "gateway_url": status.url,
         "openai": {
             "OPENAI_BASE_URL": format!("{}/v1", status.url),
-            "OPENAI_API_KEY": "code-flow-local"
+            "OPENAI_API_KEY": "prism-flow-local"
         },
         "anthropic": {
             "ANTHROPIC_BASE_URL": format!("{}/anthropic", status.url),
-            "ANTHROPIC_AUTH_TOKEN": "code-flow-local"
+            "ANTHROPIC_AUTH_TOKEN": "prism-flow-local"
         },
         "codex_hint": "Point OPENAI_BASE_URL to the gateway /v1 endpoint; Codex uses POST /v1/responses",
-        "claude_code_hint": "在 Code Flow 中安装 Claude Code 集成（仅需一次）；切换项目时由 Session Hook 自动上报目录，无需改各项目 settings",
+        "claude_code_hint": "在 Prism Flow 中安装 Claude Code 集成（仅需一次）；切换项目时由 Session Hook 自动上报目录，无需改各项目 settings",
         "routing_headers": {
-            "X-Code-Flow-Profile": "your-profile-id (optional, manual override)",
-            "X-Code-Flow-Client": "codex | claude-code | default",
-            "X-Code-Flow-Workspace": "/absolute/path/to/project (optional fallback)"
+            "X-Prism-Flow-Profile": "your-profile-id (optional, manual override)",
+            "X-Prism-Flow-Client": "codex | claude-code | default",
+            "X-Prism-Flow-Workspace": "/absolute/path/to/project (optional fallback)"
         }
     }))
 }

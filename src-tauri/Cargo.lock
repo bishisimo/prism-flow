@@ -690,41 +690,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "code-flow"
-version = "0.1.0"
-dependencies = [
- "axum",
- "bytes",
- "chrono",
- "dirs 6.0.0",
- "futures",
- "iota_stronghold",
- "keyring",
- "parking_lot",
- "rand_chacha 0.9.0",
- "rand_core 0.9.5",
- "regex",
- "reqwest 0.12.28",
- "rusqlite",
- "rust-argon2 2.1.0",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "thiserror 2.0.18",
- "tokio",
- "toml 0.8.2",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "zeroize",
- "zstd",
-]
-
-[[package]]
 name = "combine"
 version = "4.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3574,6 +3539,41 @@ checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
 dependencies = [
  "proc-macro2",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "prism-flow"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "chrono",
+ "dirs 6.0.0",
+ "futures",
+ "iota_stronghold",
+ "keyring",
+ "parking_lot",
+ "rand_chacha 0.9.0",
+ "rand_core 0.9.5",
+ "regex",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "rust-argon2 2.1.0",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "thiserror 2.0.18",
+ "tokio",
+ "toml 0.8.2",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "zeroize",
+ "zstd",
 ]
 
 [[package]]

@@ -42,7 +42,7 @@
         <div class="storage-info">
           <div class="storage-top">
             <span class="storage-name">请求日志</span>
-            <code class="storage-filename">code-flow.db</code>
+            <code class="storage-filename">prism-flow.db</code>
           </div>
           <p class="storage-detail">SQLite 数据库</p>
         </div>

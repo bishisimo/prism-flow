@@ -1,12 +1,12 @@
 [package]
-name = "code-flow"
+name = "prism-flow"
 version = "0.1.0"
 description = "AI coding tool proxy and control plane"
 authors = ["aiden"]
 edition = "2021"
 
 [lib]
-name = "code_flow_lib"
+name = "prism_flow_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

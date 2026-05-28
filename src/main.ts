@@ -10,8 +10,8 @@ function showFatalBootError(message: string) {
   root.innerHTML = `
     <div class="boot-fatal">
       <div class="boot-card">
-        <div class="boot-mark">CF</div>
-        <div class="boot-title">Code Flow 无法启动</div>
+        <div class="boot-mark">PF</div>
+        <div class="boot-title">Prism Flow 无法启动</div>
         <div class="boot-sub">${message}</div>
       </div>
     </div>
