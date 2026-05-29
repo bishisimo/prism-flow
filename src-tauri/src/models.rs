@@ -92,6 +92,8 @@ pub struct ModelPricing {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelDefinition {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,6 +227,9 @@ pub struct AppSettings {
     /// 是否对请求日志明细启用 zstd 压缩存储。
     #[serde(default)]
     pub compress_details: bool,
+    /// 是否启用 Gateway 调试日志（等效于 RUST_LOG=debug）。
+    #[serde(default)]
+    pub gateway_debug_log: bool,
 }
 
 impl Default for AppSettings {
@@ -236,6 +241,7 @@ impl Default for AppSettings {
             appearance: AppearanceMode::default(),
             archive_after_days: 0,
             compress_details: false,
+            gateway_debug_log: false,
         }
     }
 }
@@ -251,6 +257,9 @@ pub struct RequestLogEntry {
     pub profile_id: Option<String>,
     pub provider_id: Option<String>,
     pub model: Option<String>,
+    /// 客户端请求中的原始模型名（映射前），用于调试路由问题。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
     pub status: u16,
     pub latency_ms: u64,
     pub error: Option<String>,
@@ -752,6 +761,8 @@ pub struct UsageSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpsertModelDefinitionPayload {
     pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]

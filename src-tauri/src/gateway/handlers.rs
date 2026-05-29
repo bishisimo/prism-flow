@@ -90,6 +90,19 @@ async fn chat_completions(
     let api_key = state.provider_api_key(&provider.id)?;
     let mapped_model = state.map_model(&provider, &route.model);
 
+    tracing::debug!(
+        path = "/v1/chat/completions",
+        client = %ctx.client.as_deref().unwrap_or("-"),
+        session = %ctx.session_id.as_deref().unwrap_or("-"),
+        workspace = %ctx.workspace.as_deref().unwrap_or("-"),
+        profile = %route.profile_id.as_deref().unwrap_or("-"),
+        provider = %provider.name,
+        requested_model = %model,
+        mapped_model = %mapped_model,
+        stream,
+        "route resolved"
+    );
+
     let mut parsed: Value = serde_json::from_slice(&body)?;
     if mapped_model != model {
         if let Some(obj) = parsed.as_object_mut() {
@@ -131,6 +144,7 @@ async fn chat_completions(
         "POST",
         "/v1/chat/completions",
         Some(mapped_model),
+        Some(model),
         stream,
         &body,
         result,
@@ -150,6 +164,20 @@ async fn responses_create(
     let (route, provider) = state.resolve_route(&ctx, &model)?;
     let api_key = state.provider_api_key(&provider.id)?;
     let mapped_model = state.map_model(&provider, &route.model);
+
+    tracing::debug!(
+        path = "/v1/responses",
+        client = %ctx.client.as_deref().unwrap_or("-"),
+        session = %ctx.session_id.as_deref().unwrap_or("-"),
+        workspace = %ctx.workspace.as_deref().unwrap_or("-"),
+        profile = %route.profile_id.as_deref().unwrap_or("-"),
+        provider = %provider.name,
+        requested_model = %model,
+        mapped_model = %mapped_model,
+        stream,
+        "route resolved"
+    );
+
     let parsed: Value = serde_json::from_slice(&body)?;
 
     let mut proxy_metrics = ProxyMetrics::default();
@@ -172,6 +200,7 @@ async fn responses_create(
         "POST",
         "/v1/responses",
         Some(mapped_model),
+        Some(model),
         stream,
         &body,
         result,
@@ -191,6 +220,19 @@ async fn anthropic_messages(
     let (route, provider) = state.resolve_route(&ctx, &model)?;
     let api_key = state.provider_api_key(&provider.id)?;
     let mapped_model = state.map_model(&provider, &model);
+
+    tracing::debug!(
+        path = "/anthropic/v1/messages",
+        client = %ctx.client.as_deref().unwrap_or("-"),
+        session = %ctx.session_id.as_deref().unwrap_or("-"),
+        workspace = %ctx.workspace.as_deref().unwrap_or("-"),
+        profile = %route.profile_id.as_deref().unwrap_or("-"),
+        provider = %provider.name,
+        requested_model = %model,
+        mapped_model = %mapped_model,
+        stream,
+        "route resolved"
+    );
 
     let mut parsed: Value = serde_json::from_slice(&body)?;
     if mapped_model != model {
@@ -226,6 +268,7 @@ async fn anthropic_messages(
         "POST",
         "/anthropic/v1/messages",
         Some(mapped_model),
+        Some(model),
         stream,
         &body,
         result,
@@ -241,6 +284,7 @@ async fn finish_request(
     method: &str,
     path: &str,
     model: Option<String>,
+    requested_model: Option<String>,
     stream: bool,
     request_body: &[u8],
     result: Result<Response, AppError>,
@@ -252,7 +296,7 @@ async fn finish_request(
     match result {
         Ok(response) => {
             let status = response.status().as_u16();
-            let entry = build_log_entry(route, method, path, model, status, latency_ms, None, &detail, proxy_metrics);
+            let entry = build_log_entry(route, method, path, model, requested_model, status, latency_ms, None, &detail, proxy_metrics);
             response_log::wrap_logged_response(state, entry, &mut detail, path, stream, response).await
         }
         Err(err) => {
@@ -261,6 +305,7 @@ async fn finish_request(
                 method,
                 path,
                 model,
+                requested_model,
                 500,
                 latency_ms,
                 Some(err.to_string()),
@@ -278,6 +323,7 @@ fn build_log_entry(
     method: &str,
     path: &str,
     model: Option<String>,
+    requested_model: Option<String>,
     status: u16,
     latency_ms: u64,
     error: Option<String>,
@@ -294,6 +340,7 @@ fn build_log_entry(
         profile_id: route.profile_id.clone(),
         provider_id: Some(route.provider_id.clone()),
         model,
+        requested_model,
         status,
         latency_ms,
         error,

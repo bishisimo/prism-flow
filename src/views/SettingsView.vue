@@ -40,6 +40,7 @@ const settings = reactive<AppSettings>({
   appearance: "dark",
   archive_after_days: 0,
   compress_details: false,
+  gateway_debug_log: false,
 });
 const gateway = ref<GatewayStatus | null>(null);
 const vaultStatus = ref<VaultStatus>({
@@ -124,6 +125,17 @@ async function onCompressToggle(enabled: boolean) {
   }
 }
 
+async function onDebugToggle(enabled: boolean) {
+  settings.gateway_debug_log = enabled;
+  try {
+    await api.updateSettings({ ...settings });
+    message.success(enabled ? "已启用调试日志" : "已关闭调试日志");
+  } catch (err) {
+    message.error(String(err));
+    settings.gateway_debug_log = !enabled;
+  }
+}
+
 onMounted(refresh);
 
 defineExpose({ refresh });
@@ -169,6 +181,7 @@ defineExpose({ refresh });
         :settings="settings"
         :saving="saving"
         @save="saveGatewaySettings"
+        @toggle-debug="onDebugToggle"
       />
       <SettingsVaultPanel
         v-else-if="activeSection === 'vault'"

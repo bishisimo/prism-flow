@@ -7,6 +7,7 @@ const props = defineProps<{
   pageTitle?: string;
   gatewayRunning: boolean;
   gatewayUrl: string;
+  debugEnabled: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -21,7 +22,6 @@ const items: { id: ViewId; label: string; icon: string }[] = [
   { id: "usage", label: "用量统计", icon: "◔" },
   { id: "sessions", label: "Sessions", icon: "◎" },
   { id: "logs", label: "请求日志", icon: "≡" },
-  { id: "settings", label: "设置", icon: "⚙" },
 ];
 
 const title = computed(
@@ -63,6 +63,27 @@ function isNavActive(itemId: ViewId) {
         <span class="nav-icon" aria-hidden="true">{{ item.icon }}</span>
         {{ item.label }}
       </button>
+
+      <div v-if="props.debugEnabled" class="nav-divider" />
+      <button
+        v-if="props.debugEnabled"
+        class="nav-btn"
+        :class="{ active: props.current === 'debug-logs' }"
+        @click="emit('navigate', 'debug-logs')"
+      >
+        <span class="nav-icon" aria-hidden="true">⚑</span>
+        调试日志
+      </button>
+
+      <div class="nav-spacer" />
+      <button
+        class="nav-btn"
+        :class="{ active: props.current === 'settings' }"
+        @click="emit('navigate', 'settings')"
+      >
+        <span class="nav-icon" aria-hidden="true">⚙</span>
+        设置
+      </button>
     </aside>
 
     <div class="main">
@@ -82,3 +103,15 @@ function isNavActive(itemId: ViewId) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.nav-divider {
+  height: 1px;
+  margin: 6px 14px;
+  background: var(--border-subtle, rgba(255,255,255,0.08));
+}
+
+.nav-spacer {
+  flex: 1;
+}
+</style>

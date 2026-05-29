@@ -407,7 +407,7 @@ defineExpose({ refresh });
     </div>
 
     <template v-else-if="summary">
-    <div class="grid-3 usage-metrics-top">
+    <div class="usage-metrics-top">
       <div class="metric">
         <div class="metric-val">{{ formatCost(summary.totals.estimated_cost_usd) }}</div>
         <div class="metric-label">{{ costLabel }}</div>
@@ -419,6 +419,22 @@ defineExpose({ refresh });
       <div class="metric">
         <div class="metric-val">{{ formatTokens(summary.totals.output_tokens) }}</div>
         <div class="metric-label">输出 Token</div>
+      </div>
+      <div class="metric">
+        <div class="metric-val">{{ formatTokens(summary.totals.input_tokens + (summary.totals.cache_read_tokens ?? 0) + (summary.totals.cache_write_tokens ?? 0)) }}</div>
+        <div class="metric-label">输入 Token</div>
+      </div>
+      <div class="metric">
+        <div class="metric-val">{{ formatTokens(summary.totals.input_tokens) }}</div>
+        <div class="metric-label">非缓存读取</div>
+      </div>
+      <div class="metric">
+        <div class="metric-val">{{ formatTokens(summary.totals.cache_read_tokens ?? 0) }}</div>
+        <div class="metric-label">缓存读取</div>
+      </div>
+      <div class="metric">
+        <div class="metric-val">{{ formatTokens(summary.totals.cache_write_tokens ?? 0) }}</div>
+        <div class="metric-label">缓存写入</div>
       </div>
     </div>
 
@@ -706,6 +722,9 @@ defineExpose({ refresh });
 }
 
 .usage-metrics-top {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 14px;
   margin-bottom: 0;
 }
 

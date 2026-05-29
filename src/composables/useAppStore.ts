@@ -20,6 +20,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   appearance: readCachedAppearance(),
   archive_after_days: 0,
   compress_details: false,
+  gateway_debug_log: false,
 };
 
 const DEFAULT_GATEWAY = (settings: AppSettings): GatewayStatus => ({

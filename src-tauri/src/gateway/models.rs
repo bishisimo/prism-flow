@@ -121,6 +121,7 @@ mod tests {
             models: vec![
                 ModelDefinition {
                     id: "gpt-4o".into(),
+                    group: None,
                     tags: vec![],
                     pricing: None,
                     max_context: None,
@@ -131,6 +132,7 @@ mod tests {
                 },
                 ModelDefinition {
                     id: "gpt-4.1".into(),
+                    group: None,
                     tags: vec![],
                     pricing: None,
                     max_context: None,

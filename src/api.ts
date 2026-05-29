@@ -34,6 +34,8 @@ export const api = {
   getSettings: () => backendInvoke<AppSettings>("get_settings"),
   updateSettings: (settings: AppSettings) =>
     backendInvoke<AppSettings>("update_settings", { settings }),
+  getDebugLogs: () => backendInvoke<import("./types").DebugLogEntry[]>("get_debug_logs"),
+  clearDebugLogs: () => backendInvoke<void>("clear_debug_logs"),
   listProviders: () => backendInvoke<Provider[]>("list_providers"),
   upsertProvider: (payload: UpsertProviderPayload) =>
     backendInvoke<Provider>("upsert_provider", { payload }),
@@ -139,4 +141,5 @@ export const api = {
     backendInvoke<ModelDefinition>("upsert_model_definition", { payload }),
   deleteModelDefinition: (id: string) =>
     backendInvoke<void>("delete_model_definition", { id }),
+  autoGroupModels: () => backendInvoke<ModelDefinition[]>("auto_group_models"),
 };

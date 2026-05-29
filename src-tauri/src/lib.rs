@@ -1,6 +1,7 @@
 mod cc_integration;
 mod codex_integration;
 mod commands;
+mod debug_log;
 mod diagnostics;
 mod provider_test;
 mod error;
@@ -16,19 +17,68 @@ mod usage;
 use std::sync::Arc;
 
 use tauri::Manager;
+use tracing_subscriber::prelude::*;
 
 use state::AppState;
 
+/// Type-erased handle to reload the tracing filter at runtime.
+pub(crate) trait FilterReloader: Send + Sync {
+    fn reload_debug(&self, enabled: bool);
+}
+
+struct ReloadHandle {
+    inner: tracing_subscriber::reload::Handle<
+        tracing_subscriber::EnvFilter,
+        tracing_subscriber::Registry,
+    >,
+    default_directives: String,
+}
+
+impl FilterReloader for ReloadHandle {
+    fn reload_debug(&self, enabled: bool) {
+        let directives = if enabled {
+            format!("{},prism_flow=debug", self.default_directives)
+        } else {
+            self.default_directives.clone()
+        };
+        match tracing_subscriber::EnvFilter::try_new(&directives) {
+            Ok(filter) => {
+                if let Err(err) = self.inner.reload(filter) {
+                    eprintln!("Failed to reload tracing filter: {err}");
+                }
+            }
+            Err(err) => {
+                eprintln!("Invalid tracing filter directives: {err}");
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+    let default_directives =
+        std::env::var("RUST_LOG").unwrap_or_else(|_| "prism_flow=info".to_string());
+    let env_filter = tracing_subscriber::EnvFilter::try_new(&default_directives)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("prism_flow=info"));
+
+    let (filter, reload_handle) = tracing_subscriber::reload::Layer::new(env_filter);
+    let filter_reloader: Arc<dyn FilterReloader> = Arc::new(ReloadHandle {
+        inner: reload_handle,
+        default_directives,
+    });
+
+    let debug_log_buffer = debug_log::DebugLogBuffer::new();
+
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(debug_log::DebugLogLayer::new(debug_log_buffer.clone()))
+        .with(tracing_subscriber::fmt::layer())
         .init();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -53,9 +103,15 @@ pub fn run() {
             let config_path = config_dir.join("config.json");
             let db_path = data_dir.join("prism-flow.db");
 
-            let state = AppState::new(config_path, db_path)?;
+            let state = AppState::new(config_path, db_path, filter_reloader, debug_log_buffer.clone())?;
             let shared = Arc::new(state);
             shared.set_app_handle(app.handle().clone());
+            debug_log_buffer.set_app_handle(app.handle().clone());
+
+            // 启动时应用调试日志设置
+            if shared.settings().gateway_debug_log {
+                shared.set_debug_log(true);
+            }
 
             // 启动时自动归档过期日志
             shared.run_archive();
@@ -81,6 +137,8 @@ pub fn run() {
             commands::stop_gateway,
             commands::get_settings,
             commands::update_settings,
+            commands::get_debug_logs,
+            commands::clear_debug_logs,
             commands::list_providers,
             commands::upsert_provider,
             commands::delete_provider,
@@ -115,6 +173,7 @@ pub fn run() {
             commands::get_model_registry,
             commands::list_model_definitions,
             commands::upsert_model_definition,
+            commands::auto_group_models,
             commands::delete_model_definition,
             commands::run_log_archive,
             commands::run_log_archive_before,

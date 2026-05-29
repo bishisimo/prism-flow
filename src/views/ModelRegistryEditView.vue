@@ -11,6 +11,7 @@ const formNotice = ref("");
 
 const form = reactive<UpsertModelDefinitionPayload & { id: string }>({
   id: "",
+  group: undefined,
   tags: [],
   pricing: { input_per_million: 0, output_per_million: 0 },
 });
@@ -19,6 +20,7 @@ const isEditing = computed(() => Boolean(nav.modelRegistryEditId.value));
 
 function resetCreateForm() {
   form.id = "";
+  form.group = undefined;
   form.tags = [];
   form.pricing = { input_per_million: 0, output_per_million: 0 };
   form.max_context = undefined;
@@ -28,8 +30,9 @@ function resetCreateForm() {
   form.supports_vision = undefined;
 }
 
-function applyDefinition(def: { id: string; tags: string[]; pricing?: { input_per_million: number; output_per_million: number; cache_read_per_million?: number; cache_write_per_million?: number }; max_context?: number; max_output?: number; supports_streaming?: boolean; supports_tools?: boolean; supports_vision?: boolean }) {
+function applyDefinition(def: { id: string; group?: string; tags: string[]; pricing?: { input_per_million: number; output_per_million: number; cache_read_per_million?: number; cache_write_per_million?: number }; max_context?: number; max_output?: number; supports_streaming?: boolean; supports_tools?: boolean; supports_vision?: boolean }) {
   form.id = def.id;
+  form.group = def.group;
   form.tags = [...(def.tags ?? [])];
   form.pricing = def.pricing
     ? { ...def.pricing }
@@ -130,6 +133,13 @@ onMounted(() => {
               v-model="form.id"
               :disabled="isEditing"
               placeholder="例如 gpt-4o、claude-sonnet-4-20250514"
+            />
+          </label>
+          <label>
+            分组
+            <input
+              v-model="form.group"
+              placeholder="例如 claude、deepseek（留空则无分组）"
             />
           </label>
           <label>

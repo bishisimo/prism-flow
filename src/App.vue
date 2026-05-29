@@ -13,6 +13,7 @@ import ProjectsView from "./views/ProjectsView.vue";
 import UsageView from "./views/UsageView.vue";
 import SessionsView from "./views/SessionsView.vue";
 import LogsView from "./views/LogsView.vue";
+import DebugLogView from "./views/DebugLogView.vue";
 import SettingsView from "./views/SettingsView.vue";
 import { provideAppStore } from "./composables/useAppStore";
 import { provideNavigation } from "./composables/useNavigation";
@@ -53,6 +54,7 @@ onMounted(() => {
           :page-title="pageTitle"
           :gateway-running="store.gateway.value.running"
           :gateway-url="store.gateway.value.url"
+          :debug-enabled="store.settings.value.gateway_debug_log"
           @navigate="nav.navigate"
         >
           <SystemStatusBar
@@ -68,6 +70,7 @@ onMounted(() => {
           <UsageView v-else-if="nav.currentView.value === 'usage'" />
           <SessionsView v-else-if="nav.currentView.value === 'sessions'" />
           <LogsView v-else-if="nav.currentView.value === 'logs'" />
+          <DebugLogView v-else-if="nav.currentView.value === 'debug-logs'" />
           <SettingsView v-else-if="nav.currentView.value === 'settings'" />
         </AppShell>
       </div>

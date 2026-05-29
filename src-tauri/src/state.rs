@@ -52,10 +52,12 @@ pub struct AppState {
     pub app_handle: RwLock<Option<AppHandle>>,
     /// Claude Code session_id → 当前项目目录（由 CC Hook 上报，启动时从 DB 恢复）
     pub session_dirs: RwLock<HashMap<String, String>>,
+    filter_reloader: Arc<dyn crate::FilterReloader>,
+    pub debug_log_buffer: Arc<crate::debug_log::DebugLogBuffer>,
 }
 
 impl AppState {
-    pub fn new(config_path: std::path::PathBuf, db_path: std::path::PathBuf) -> AppResult<Self> {
+    pub fn new(config_path: std::path::PathBuf, db_path: std::path::PathBuf, filter_reloader: Arc<dyn crate::FilterReloader>, debug_log_buffer: Arc<crate::debug_log::DebugLogBuffer>) -> AppResult<Self> {
         let config = ConfigStore::load(config_path)?;
         // Log any invalid registry references
         let invalid = config.read(|c| {
@@ -96,11 +98,17 @@ impl AppState {
             log_writer: tx,
             app_handle: RwLock::new(None),
             session_dirs: RwLock::new(session_dirs),
+            filter_reloader,
+            debug_log_buffer,
         })
     }
 
     pub fn set_app_handle(&self, handle: AppHandle) {
         *self.app_handle.write() = Some(handle);
+    }
+
+    pub fn set_debug_log(&self, enabled: bool) {
+        self.filter_reloader.reload_debug(enabled);
     }
 
     pub fn emit_log(&self, entry: &RequestLogEntry) {

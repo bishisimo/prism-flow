@@ -579,6 +579,7 @@ mod tests {
             profile_id: None,
             provider_id: Some("p1".into()),
             model: Some(model.into()),
+            requested_model: None,
             status: 200,
             latency_ms: 100,
             error: None,

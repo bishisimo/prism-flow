@@ -9,6 +9,7 @@ defineProps<{
 
 const emit = defineEmits<{
   save: [];
+  "toggle-debug": [enabled: boolean];
 }>();
 </script>
 
@@ -57,6 +58,24 @@ const emit = defineEmits<{
             应用启动时自动启动 Gateway
           </NCheckbox>
           <span class="checkbox-hint">开启后每次打开应用将自动启动代理服务</span>
+        </label>
+      </section>
+
+      <section class="gateway-section">
+        <div class="section-header">
+          <svg class="section-icon" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+          <span class="section-title">调试</span>
+        </div>
+        <label class="checkbox-card">
+          <NCheckbox
+            :checked="settings.gateway_debug_log"
+            @update:checked="emit('toggle-debug', $event)"
+          >
+            启用 Gateway 调试日志
+          </NCheckbox>
+          <span class="checkbox-hint">
+            开启后，左侧菜单会出现「调试日志」入口，实时查看请求路由决策。
+          </span>
         </label>
       </section>
 

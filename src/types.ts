@@ -23,6 +23,7 @@ export interface ModelAlias {
 
 export interface ModelDefinition {
   id: string;
+  group?: string;
   tags: string[];
   pricing?: ModelPricing;
   max_context?: number;
@@ -38,6 +39,7 @@ export interface ModelRegistry {
 
 export interface UpsertModelDefinitionPayload {
   id?: string;
+  group?: string;
   tags?: string[];
   pricing?: ModelPricing;
   max_context?: number;
@@ -156,6 +158,7 @@ export interface AppSettings {
   appearance: AppearanceMode;
   archive_after_days: number;
   compress_details: boolean;
+  gateway_debug_log: boolean;
 }
 
 export interface RequestLogEntry {
@@ -168,6 +171,7 @@ export interface RequestLogEntry {
   profile_id: string | null;
   provider_id: string | null;
   model: string | null;
+  requested_model?: string | null;
   status: number;
   latency_ms: number;
   error: string | null;
@@ -390,4 +394,12 @@ export type ViewId =
   | "usage"
   | "sessions"
   | "logs"
+  | "debug-logs"
   | "settings";
+
+export interface DebugLogEntry {
+  timestamp: string;
+  level: string;
+  target: string;
+  message: string;
+}

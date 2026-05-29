@@ -103,6 +103,7 @@ fn build_probe_record(
         profile_id: None,
         provider_id: Some(provider.id.clone()),
         model: Some(model.to_string()),
+        requested_model: None,
         status,
         latency_ms,
         error: transport_error.or_else(|| {

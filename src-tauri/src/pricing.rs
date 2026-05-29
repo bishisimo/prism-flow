@@ -110,10 +110,7 @@ fn effective_cache_rate(cache_rate: Option<f64>, fallback: f64) -> f64 {
 
 /// 根据 token 用量与单价估算花费（USD）。
 pub fn estimate_cost(usage: &TokenUsage, pricing: &ModelPricing) -> f64 {
-    let regular_input = usage
-        .input_tokens
-        .saturating_sub(usage.cache_read_tokens)
-        .saturating_sub(usage.cache_write_tokens);
+    let regular_input = usage.input_tokens;
 
     let input_cost = tokens_to_cost(regular_input, pricing.input_per_million);
     let output_cost = tokens_to_cost(usage.output_tokens, pricing.output_per_million);
@@ -124,7 +121,7 @@ pub fn estimate_cost(usage: &TokenUsage, pricing: &ModelPricing) -> f64 {
     );
     let cache_write_rate = effective_cache_rate(
         pricing.cache_write_per_million,
-        pricing.output_per_million,
+        pricing.input_per_million,
     );
 
     let cache_read_cost = tokens_to_cost(usage.cache_read_tokens, cache_read_rate);
@@ -191,6 +188,7 @@ mod tests {
         ModelRegistry {
             models: vec![ModelDefinition {
                 id: "gpt-4o".into(),
+                group: None,
                 tags: vec![],
                 pricing,
                 max_context: None,

@@ -50,10 +50,25 @@ pub fn update_settings(
     state: tauri::State<'_, SharedState>,
     settings: AppSettings,
 ) -> AppResult<AppSettings> {
+    let debug_changed = state.settings().gateway_debug_log != settings.gateway_debug_log;
     state.config.write(|config| {
         config.settings = settings;
         Ok(config.settings.clone())
-    })
+    })?;
+    if debug_changed {
+        state.set_debug_log(state.settings().gateway_debug_log);
+    }
+    Ok(state.settings())
+}
+
+#[tauri::command]
+pub fn get_debug_logs(state: tauri::State<'_, SharedState>) -> Vec<crate::debug_log::DebugLogEntry> {
+    state.debug_log_buffer.list()
+}
+
+#[tauri::command]
+pub fn clear_debug_logs(state: tauri::State<'_, SharedState>) {
+    state.debug_log_buffer.clear();
 }
 
 #[tauri::command]
@@ -502,6 +517,7 @@ pub fn upsert_model_definition(
     state.config.write(|config| {
         let def = ModelDefinition {
             id: model_id.clone(),
+            group: payload.group,
             tags: payload.tags,
             pricing: payload.pricing,
             max_context: payload.max_context,
@@ -529,6 +545,23 @@ pub fn delete_model_definition(
     state.config.write(|config| {
         config.model_registry.models.retain(|m| m.id != id);
         Ok(())
+    })
+}
+
+/// 按模型 ID 的第一段（以 `-` 或 `_` 分割）自动分组
+#[tauri::command]
+pub fn auto_group_models(state: tauri::State<'_, SharedState>) -> AppResult<Vec<ModelDefinition>> {
+    state.config.write(|config| {
+        for def in &mut config.model_registry.models {
+            let group = def
+                .id
+                .split(|c: char| c == '-' || c == '_')
+                .next()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_lowercase());
+            def.group = group;
+        }
+        Ok(config.model_registry.models.clone())
     })
 }
 

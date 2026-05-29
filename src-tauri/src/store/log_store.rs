@@ -15,12 +15,12 @@ pub struct DbSizeBreakdown {
     pub log_count: i64,
 }
 
-const SCHEMA_VERSION: i32 = 10;
+const SCHEMA_VERSION: i32 = 11;
 
 const LOG_SELECT: &str = "
     SELECT
         id, timestamp, method, path, client, workspace,
-        profile_id, provider_id, model, status, latency_ms,
+        profile_id, provider_id, model, requested_model, status, latency_ms,
         error, input_tokens, output_tokens, total_tokens,
         cache_read_tokens, cache_write_tokens, estimated_cost_usd,
         conversation_key, client_session_id, thread_id,
@@ -158,13 +158,13 @@ impl LogStore {
             "
             INSERT INTO request_logs (
                 id, timestamp, method, path, client, workspace,
-                profile_id, provider_id, model, status, latency_ms,
+                profile_id, provider_id, model, requested_model, status, latency_ms,
                 error, input_tokens, output_tokens, total_tokens,
                 cache_read_tokens, cache_write_tokens, estimated_cost_usd,
                 conversation_key, client_session_id, thread_id,
                 message_count, turn_number, is_multi_turn,
                 upstream_connect_ms, ttft_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
             ",
             params![
                 entry.id,
@@ -176,6 +176,7 @@ impl LogStore {
                 entry.profile_id,
                 entry.provider_id,
                 entry.model,
+                entry.requested_model,
                 entry.status,
                 entry.latency_ms,
                 entry.error,
@@ -853,6 +854,9 @@ fn ensure_columns(conn: &Connection) -> AppResult<()> {
     if !has_column("request_logs", "ttft_ms") {
         add_column("ALTER TABLE request_logs ADD COLUMN ttft_ms INTEGER")?;
     }
+    if !has_column("request_logs", "requested_model") {
+        add_column("ALTER TABLE request_logs ADD COLUMN requested_model TEXT")?;
+    }
 
     // One-time recompute: fix total_tokens that was missing cache_read + cache_write
     conn.execute_batch(
@@ -998,23 +1002,24 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestLogEntry> {
         profile_id: row.get(6)?,
         provider_id: row.get(7)?,
         model: row.get(8)?,
-        status: row.get::<_, i64>(9)? as u16,
-        latency_ms: row.get::<_, i64>(10)? as u64,
-        error: row.get(11)?,
-        input_tokens: row.get(12)?,
-        output_tokens: row.get(13)?,
-        total_tokens: row.get(14)?,
-        cache_read_tokens: row.get(15)?,
-        cache_write_tokens: row.get(16)?,
-        estimated_cost_usd: row.get(17)?,
-        conversation_key: row.get(18)?,
-        client_session_id: row.get(19)?,
-        thread_id: row.get(20)?,
-        message_count: row.get::<_, i64>(21)? as u32,
-        turn_number: row.get::<_, i64>(22)? as u32,
-        is_multi_turn: row.get::<_, i64>(23)? != 0,
-        upstream_connect_ms: row.get::<_, Option<i64>>(24)?.map(|v| v as u64),
-        ttft_ms: row.get::<_, Option<i64>>(25)?.map(|v| v as u64),
+        requested_model: row.get(9)?,
+        status: row.get::<_, i64>(10)? as u16,
+        latency_ms: row.get::<_, i64>(11)? as u64,
+        error: row.get(12)?,
+        input_tokens: row.get(13)?,
+        output_tokens: row.get(14)?,
+        total_tokens: row.get(15)?,
+        cache_read_tokens: row.get(16)?,
+        cache_write_tokens: row.get(17)?,
+        estimated_cost_usd: row.get(18)?,
+        conversation_key: row.get(19)?,
+        client_session_id: row.get(20)?,
+        thread_id: row.get(21)?,
+        message_count: row.get::<_, i64>(22)? as u32,
+        turn_number: row.get::<_, i64>(23)? as u32,
+        is_multi_turn: row.get::<_, i64>(24)? != 0,
+        upstream_connect_ms: row.get::<_, Option<i64>>(25)?.map(|v| v as u64),
+        ttft_ms: row.get::<_, Option<i64>>(26)?.map(|v| v as u64),
     })
 }
 
@@ -1034,6 +1039,7 @@ mod tests {
             profile_id: None,
             provider_id: Some("p1".into()),
             model: Some("gpt-4o".into()),
+            requested_model: None,
             status: 200,
             latency_ms: 42,
             error: None,

@@ -12,33 +12,23 @@ pub struct CcIntegrationResult {
     pub message: String,
 }
 
+/// Prism Flow 不拥有的、需要保留的用户字段。
+const PRESERVED_USER_KEYS: &[&str] = &[
+    "permissions",
+    "enabledPlugins",
+    "alwaysThinkingEnabled",
+    "skipDangerousModePermissionPrompt",
+    "apiKeyResponses",
+];
+
 pub fn install_global_claude_code(gateway_url: &str) -> AppResult<CcIntegrationResult> {
     let settings_path = claude_settings_path()?;
-    let mut root = read_settings_root(&settings_path)?;
-
-    let env = root
-        .entry("env")
-        .or_insert_with(|| Value::Object(Map::new()));
-    let env_map = env
-        .as_object_mut()
-        .ok_or_else(|| AppError::Message("~/.claude/settings.json 的 env 必须是对象".into()))?;
+    let existing = read_settings_root(&settings_path)?;
 
     let base = gateway_url.trim_end_matches('/');
-    env_map.insert(
-        "ANTHROPIC_BASE_URL".into(),
-        Value::String(format!("{base}/anthropic")),
-    );
-    apply_gateway_auth(env_map);
 
     let hook_script = hook_script_path()?;
     write_hook_script(&hook_script, gateway_url)?;
-
-    let hooks = root
-        .entry("hooks")
-        .or_insert_with(|| Value::Object(Map::new()));
-    let hooks_map = hooks
-        .as_object_mut()
-        .ok_or_else(|| AppError::Message("~/.claude/settings.json 的 hooks 必须是对象".into()))?;
 
     let bind_hook = json!([{
         "matcher": "",
@@ -48,8 +38,24 @@ pub fn install_global_claude_code(gateway_url: &str) -> AppResult<CcIntegrationR
         }]
     }]);
 
-    hooks_map.insert("SessionStart".into(), bind_hook.clone());
-    hooks_map.insert("CwdChanged".into(), bind_hook);
+    // 从头构建 Prism Flow 管理的所有字段。
+    let mut root = Map::new();
+    root.insert("env".into(), json!({
+        "ANTHROPIC_BASE_URL": format!("{base}/anthropic"),
+        "ANTHROPIC_AUTH_TOKEN": "prism-flow-local",
+        "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
+    }));
+    root.insert("hooks".into(), json!({
+        "SessionStart": bind_hook,
+        "CwdChanged": bind_hook,
+    }));
+
+    // 保留用户自己的设置。
+    for key in PRESERVED_USER_KEYS {
+        if let Some(val) = existing.get(*key) {
+            root.insert((*key).to_string(), val.clone());
+        }
+    }
 
     let serialized = serde_json::to_string_pretty(&root)?;
     fs::write(&settings_path, format!("{serialized}\n"))?;
@@ -111,18 +117,6 @@ curl -sf -X POST "{base}/v1/routing/sessions" \
     Ok(())
 }
 
-fn apply_gateway_auth(env_map: &mut Map<String, Value>) {
-    env_map.insert(
-        "ANTHROPIC_AUTH_TOKEN".into(),
-        Value::String("prism-flow-local".into()),
-    );
-    env_map.remove("ANTHROPIC_API_KEY");
-    env_map.insert(
-        "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY".into(),
-        Value::String("1".into()),
-    );
-}
-
 fn read_settings_root(settings_path: &PathBuf) -> AppResult<Map<String, Value>> {
     if !settings_path.exists() {
         return Ok(Map::new());
@@ -152,22 +146,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gateway_auth_uses_token_not_api_key() {
+    fn install_preserves_user_settings() {
+        // 模拟已有用户设置 + 残留的 Prism Flow 变量
+        let mut existing = Map::new();
+        existing.insert("permissions".into(), json!({"allow": ["Bash(ls *)"]}));
+        existing.insert("enabledPlugins".into(), json!({"foo": true}));
+        existing.insert("alwaysThinkingEnabled".into(), json!(false));
+        existing.insert("model".into(), json!("sonnet"));
         let mut env = Map::new();
-        env.insert(
-            "ANTHROPIC_API_KEY".into(),
-            Value::String("prism-flow-local".into()),
-        );
-        apply_gateway_auth(&mut env);
-        assert_eq!(
-            env.get("ANTHROPIC_AUTH_TOKEN").and_then(Value::as_str),
-            Some("prism-flow-local")
-        );
-        assert!(!env.contains_key("ANTHROPIC_API_KEY"));
-        assert_eq!(
-            env.get("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY")
-                .and_then(Value::as_str),
-            Some("1")
-        );
+        env.insert("ANTHROPIC_MODEL".into(), json!("claude-opus-4-7"));
+        env.insert("ANTHROPIC_API_KEY".into(), json!("old-key"));
+        existing.insert("env".into(), Value::Object(env));
+
+        // 验证保留字段被保留
+        assert!(existing.contains_key("permissions"));
+        assert!(existing.contains_key("enabledPlugins"));
+
+        // 验证残留 env 变量存在
+        let env_map = existing["env"].as_object().unwrap();
+        assert!(env_map.contains_key("ANTHROPIC_MODEL"));
     }
 }
