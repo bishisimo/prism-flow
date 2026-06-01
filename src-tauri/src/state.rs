@@ -26,8 +26,9 @@ pub fn resolve_git_root(path: &str) -> Option<String> {
 use crate::error::{AppError, AppResult};
 use crate::gateway::GatewayHandle;
 use crate::models::{
-    AppSettings, ClaudeModelTier, GatewayStatus, ProjectProfile, Provider, ProviderProtocol,
-    RequestLogEntry, ResolvedRoute, RouteContext, UpsertProjectProfilePayload,
+    AppSettings, ClaudeModelTier, ClientBinding, GatewayStatus, MatchRule, MatchRuleType,
+    ProjectProfile, Provider, ProviderProtocol, RequestLogEntry, ResolvedRoute, RouteContext,
+    UpsertProjectProfilePayload,
 };
 use crate::router;
 use crate::sessions;
@@ -228,16 +229,53 @@ impl AppState {
             }
         }
 
-        let route = self.config.read(|c| {
-            router::resolve_route(
+        let (route, has_match) = self.config.read(|c| {
+            let r = router::resolve_route(
                 &c.project_profiles,
                 &c.manual_profile_id,
                 &c.default_provider_id,
                 &default_model,
                 &ctx,
                 requested_model,
-            )
-        })?;
+            );
+            let hm = ctx.workspace.as_deref().map_or(false, |w| {
+                router::workspace_has_match(&c.project_profiles, w)
+            });
+            (r, hm)
+        });
+        let route = route?;
+
+        // 当无 Profile 匹配但有 workspace 时，自动创建
+        if route.profile_id.is_none() && !has_match {
+            if let Some(workspace) = ctx.workspace.as_deref() {
+                if let Some(auto_profile) = self.auto_create_profile_for_workspace(workspace)
+                {
+                    let new_ctx = RouteContext {
+                        profile: Some(auto_profile.id.clone()),
+                        ..ctx.clone()
+                    };
+                    if let Ok(new_route) = self.config.read(|c| {
+                        router::resolve_route(
+                            &c.project_profiles,
+                            &c.manual_profile_id,
+                            &c.default_provider_id,
+                            &default_model,
+                            &new_ctx,
+                            requested_model,
+                        )
+                    }) {
+                        let provider = self.get_provider(&new_route.provider_id)?;
+                        let route = ResolvedRoute {
+                            client_session_id: ctx.session_id.clone(),
+                            thread_id: ctx.thread_id.clone(),
+                            ..new_route
+                        };
+                        return Ok((route, provider));
+                    }
+                }
+            }
+        }
+
         let provider = self.get_provider(&route.provider_id)?;
         let route = ResolvedRoute {
             client_session_id: ctx.session_id.clone(),
@@ -245,6 +283,51 @@ impl AppState {
             ..route
         };
         Ok((route, provider))
+    }
+
+    fn auto_create_profile_for_workspace(&self, workspace: &str) -> Option<ProjectProfile> {
+        let default_provider_id = self.config.read(|c| c.default_provider_id.clone())?;
+        let default_model = self.default_model();
+        let dir_name = std::path::Path::new(workspace)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| workspace.to_string());
+
+        let mut bindings = HashMap::new();
+        for key in ["claude-code", "codex", "default"] {
+            bindings.insert(
+                key.to_string(),
+                ClientBinding {
+                    provider_id: default_provider_id.clone(),
+                    model: default_model.clone(),
+                },
+            );
+        }
+
+        let profile = ProjectProfile {
+            id: Uuid::new_v4().to_string(),
+            name: format!("{dir_name} (自动)"),
+            project_dir: Some(workspace.to_string()),
+            match_rule: MatchRule {
+                rule_type: MatchRuleType::PathPrefix,
+                pattern: workspace.to_string(),
+            },
+            bindings,
+            enabled: true,
+            auto_created: true,
+        };
+
+        let _ = self.config.write(|config| {
+            config.project_profiles.push(profile.clone());
+            Ok(())
+        });
+
+        tracing::info!(
+            "Auto-created project profile '{}' for workspace {}",
+            profile.name,
+            workspace
+        );
+        Some(profile)
     }
 
     pub fn provider_api_key(&self, provider_id: &str) -> AppResult<String> {
@@ -332,6 +415,7 @@ impl AppState {
                 match_rule,
                 bindings: payload.bindings,
                 enabled: payload.enabled,
+                auto_created: false,
             };
 
             if let Some(index) = config
@@ -350,6 +434,10 @@ impl AppState {
 
     pub fn install_claude_code_integration(&self) -> AppResult<crate::cc_integration::CcIntegrationResult> {
         crate::cc_integration::install_global_claude_code(&self.gateway_status().url)
+    }
+
+    pub fn confirm_claude_code_integration(&self) -> AppResult<crate::cc_integration::CcIntegrationResult> {
+        crate::cc_integration::confirm_install_global_claude_code(&self.gateway_status().url)
     }
 
     pub fn claude_code_integration_installed(&self) -> bool {

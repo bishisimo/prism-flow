@@ -161,7 +161,7 @@ defineExpose({ refresh });
             </thead>
             <tbody>
               <tr v-for="profile in profiles" :key="profile.id">
-                <td>{{ profile.name }}</td>
+                <td>{{ profile.name }} <span v-if="profile.auto_created" class="badge auto">自动</span></td>
                 <td class="mono-cell">{{ profile.project_dir ?? "—" }}</td>
                 <td><code>{{ profile.id }}</code></td>
                 <td>{{ bindingSummary(profile, "claude-code") }}</td>
@@ -329,5 +329,11 @@ defineExpose({ refresh });
   margin-top: 12px;
   color: var(--rose);
   font-size: 13px;
+}
+
+.badge.auto {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 </style>

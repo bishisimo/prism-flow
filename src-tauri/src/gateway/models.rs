@@ -11,34 +11,13 @@ const TIER_DISCOVERY: [(ClaudeModelTier, &str); 4] = [
     (ClaudeModelTier::Haiku, "Claude Haiku"),
 ];
 
-/// 模型的上下文窗口解析：is_customized + max_context → 注册表 → provider fallback。
-fn resolve_model_max_context(
-    alias: &crate::models::ModelAlias,
-    provider: &Provider,
-    registry: &ModelRegistry,
-) -> Option<u32> {
-    // 渠道自定义上下文
-    if alias.is_customized {
-        if let Some(ctx) = alias.max_context {
-            return Some(ctx);
-        }
-    }
-    // 继承注册表上下文
-    if let Some(def) = registry.get(&alias.registry_id) {
-        if let Some(ctx) = def.max_context {
-            return Some(ctx);
-        }
-    }
-    Some(provider.capabilities.max_context)
-}
-
 /// OpenAI 风格的模型列表（Codex / OpenAI 客户端）。
 pub fn openai_model_list(providers: &[Provider], registry: &ModelRegistry) -> Value {
     let mut data = Vec::new();
     for provider in providers.iter().filter(|p| p.enabled) {
         for alias in &provider.models {
             let upstream_id = alias.effective_upstream_id(registry);
-            let max_context = resolve_model_max_context(alias, provider, registry);
+            let max_context = alias.resolve_max_context(provider, registry);
             let names = alias.matchable_names(registry);
             data.push(json!({
                 "id": upstream_id,
@@ -55,7 +34,7 @@ pub fn openai_model_list(providers: &[Provider], registry: &ModelRegistry) -> Va
 }
 
 /// Claude Code Gateway 模型发现：ID 须以 `claude` 或 `anthropic` 开头。
-pub fn anthropic_discovery_model_list(providers: &[Provider], registry: &ModelRegistry) -> Value {
+pub fn anthropic_discovery_model_list(providers: &[Provider], _registry: &ModelRegistry) -> Value {
     let mut seen = HashSet::new();
     let mut data = Vec::new();
 
@@ -73,24 +52,6 @@ pub fn anthropic_discovery_model_list(providers: &[Provider], registry: &ModelRe
                     "id": discovery_id,
                     "object": "model",
                     "display_name": format!("{label} · {}", provider.name),
-                    "owned_by": provider.name,
-                }));
-            }
-        }
-
-        for alias in &provider.models {
-            let upstream_id = alias.effective_upstream_id(registry);
-            if upstream_id.is_empty() {
-                continue;
-            }
-            if !upstream_id.starts_with("claude") && !upstream_id.starts_with("anthropic") {
-                continue;
-            }
-            if seen.insert(upstream_id.to_string()) {
-                data.push(json!({
-                    "id": upstream_id,
-                    "object": "model",
-                    "display_name": format!("{upstream_id} · {}", provider.name),
                     "owned_by": provider.name,
                 }));
             }

@@ -22,14 +22,33 @@ function nodePlainText(node: LogContentNode): string {
   return parts.join("\n");
 }
 
-function isSystemInjected(node: LogContentNode): boolean {
-  return !!node.text?.trimStart().startsWith("<system-reminder>");
+const INJECTED_TAGS = [
+  "system-reminder",
+  "local-command-caveat",
+  "command-name",
+  "command-message",
+  "command-args",
+  "local-command-stdout",
+];
+
+function stripInjectedTags(text: string): string {
+  let result = text;
+  for (const tag of INJECTED_TAGS) {
+    // Paired tags: <tag ...>...</tag>
+    result = result.replace(new RegExp(`<${tag}\\b[\\s\\S]*?</${tag}>`, "g"), "");
+    // Self-closing: <tag .../>
+    result = result.replace(new RegExp(`<${tag}\\b[^>]*/>`, "g"), "");
+  }
+  return result.trim();
 }
 
 function nodePlainTextFiltered(node: LogContentNode): string {
   const parts: string[] = [];
-  if (node.text?.trim() && !isSystemInjected(node)) {
-    parts.push(node.text.trim());
+  if (node.text?.trim()) {
+    const cleaned = stripInjectedTags(node.text);
+    if (cleaned) {
+      parts.push(cleaned);
+    }
   }
   for (const child of node.children ?? []) {
     const childText = nodePlainTextFiltered(child);

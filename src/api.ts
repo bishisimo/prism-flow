@@ -59,6 +59,8 @@ export const api = {
     backendInvoke<ProjectProfile>("upsert_project_profile", { payload }),
   installClaudeCodeIntegration: () =>
     backendInvoke<CcIntegrationResult>("install_claude_code_integration"),
+  confirmClaudeCodeIntegration: () =>
+    backendInvoke<CcIntegrationResult>("confirm_claude_code_integration"),
   getClaudeCodeIntegrationInstalled: () =>
     backendInvoke<boolean>("get_claude_code_integration_installed"),
   installCodexIntegration: () =>

@@ -13,6 +13,7 @@ mod sessions;
 mod state;
 mod store;
 mod usage;
+mod util;
 
 use std::sync::Arc;
 
@@ -154,6 +155,7 @@ pub fn run() {
             commands::list_project_profiles,
             commands::upsert_project_profile,
             commands::install_claude_code_integration,
+            commands::confirm_claude_code_integration,
             commands::get_claude_code_integration_installed,
             commands::install_codex_integration,
             commands::get_codex_integration_installed,

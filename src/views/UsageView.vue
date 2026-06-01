@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { listen } from "@tauri-apps/api/event";
-import { NDatePicker, NSelect } from "naive-ui";
+import { NDatePicker, NSelect, NTooltip } from "naive-ui";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
 import UsageBreakdownTable from "../components/usage/UsageBreakdownTable.vue";
 import UsageCostBarChart from "../components/usage/UsageCostBarChart.vue";
 import UsageDailyChart from "../components/usage/UsageDailyChart.vue";
 import UsageDonutChart from "../components/usage/UsageDonutChart.vue";
-import UsageStackedBarChart from "../components/usage/UsageStackedBarChart.vue";
+import UsageModelTable from "../components/usage/UsageModelTable.vue";
 import { formatCost, formatTokens, type ChartSeriesItem } from "../components/usage/chartUtils";
 import {
   defaultCustomRange,
@@ -417,20 +417,20 @@ defineExpose({ refresh });
         <div class="metric-label">总 Token</div>
       </div>
       <div class="metric">
-        <div class="metric-val">{{ formatTokens(summary.totals.output_tokens) }}</div>
-        <div class="metric-label">输出 Token</div>
-      </div>
-      <div class="metric">
         <div class="metric-val">{{ formatTokens(summary.totals.input_tokens + (summary.totals.cache_read_tokens ?? 0) + (summary.totals.cache_write_tokens ?? 0)) }}</div>
-        <div class="metric-label">输入 Token</div>
+        <div class="metric-label">读取</div>
       </div>
       <div class="metric">
-        <div class="metric-val">{{ formatTokens(summary.totals.input_tokens) }}</div>
-        <div class="metric-label">非缓存读取</div>
+        <div class="metric-val">{{ formatTokens(summary.totals.output_tokens) }}</div>
+        <div class="metric-label">输出</div>
       </div>
       <div class="metric">
         <div class="metric-val">{{ formatTokens(summary.totals.cache_read_tokens ?? 0) }}</div>
         <div class="metric-label">缓存读取</div>
+      </div>
+      <div class="metric">
+        <div class="metric-val">{{ formatTokens(summary.totals.input_tokens) }}</div>
+        <div class="metric-label">非缓存读取</div>
       </div>
       <div class="metric">
         <div class="metric-val">{{ formatTokens(summary.totals.cache_write_tokens ?? 0) }}</div>
@@ -495,12 +495,19 @@ defineExpose({ refresh });
     </template>
 
     <div v-if="usagePanelMode === 'sessions'" class="panel">
-      <div class="panel-title">Client Session 用量</div>
-      <p class="usage-scope-text">
-        按工具级 Session 汇总（Claude Code session / Codex session_id）。点击行可打开 Session 详情页。
-        有请求明细时以当前时间范围内的日志为准；标记「累计」的行来自本地持久化，表示 Session
-        生命周期统计，明细可能已被日志轮转裁掉。
-      </p>
+      <div class="panel-title">
+        Client Session 用量
+        <NTooltip trigger="hover" placement="top" :style="{ maxWidth: '360px' }">
+          <template #trigger>
+            <span class="panel-title-help">?</span>
+          </template>
+          <div class="help-tooltip-content">
+            按工具级 Session 汇总（Claude Code session / Codex session_id）。点击行可打开 Session 详情页。
+            有请求明细时以当前时间范围内的日志为准；标记「累计」的行来自本地持久化，表示 Session
+            生命周期统计，明细可能已被日志轮转裁掉。
+          </div>
+        </NTooltip>
+      </div>
       <p v-if="hasPartialHistorySessions" class="usage-scope-text usage-scope-note">
         当前列表含 {{ sessionItems.filter((item) => item.partial_history).length }}
         个仅来自持久化的 Session；其 Token / 花费为累计值，不一定等于上方概览中的时间范围合计。
@@ -516,12 +523,19 @@ defineExpose({ refresh });
     </div>
 
     <div v-if="usagePanelMode === 'conversations'" class="panel">
-      <div class="panel-title">Conversation 用量</div>
-      <p class="usage-scope-text">
-        按对话线汇总（conversation_key / Codex thread_id）。点击行可查看对应对话日志。
-        有请求明细时以当前时间范围内的日志为准；标记「累计」的行来自本地持久化，表示对话
-        生命周期统计，明细可能已被日志轮转裁掉。
-      </p>
+      <div class="panel-title">
+        Conversation 用量
+        <NTooltip trigger="hover" placement="top" :style="{ maxWidth: '360px' }">
+          <template #trigger>
+            <span class="panel-title-help">?</span>
+          </template>
+          <div class="help-tooltip-content">
+            按对话线汇总（conversation_key / Codex thread_id）。点击行可查看对应对话日志。
+            有请求明细时以当前时间范围内的日志为准；标记「累计」的行来自本地持久化，表示对话
+            生命周期统计，明细可能已被日志轮转裁掉。
+          </div>
+        </NTooltip>
+      </div>
       <p v-if="hasPartialHistoryConversations" class="usage-scope-text usage-scope-note">
         当前列表含 {{ conversationItems.filter((item) => item.partial_history).length }}
         个仅来自持久化的 Conversation；其 Token / 花费为累计值，不一定等于上方概览中的时间范围合计。
@@ -566,7 +580,7 @@ defineExpose({ refresh });
 
       <div class="panel">
         <div class="panel-title">模型 Token 用量</div>
-        <UsageStackedBarChart
+        <UsageModelTable
           :key="`${selectedProviderId ?? 'all'}-model`"
           :items="summary.by_model"
         />
@@ -757,5 +771,28 @@ defineExpose({ refresh });
 
 .usage-charts {
   margin-top: 16px;
+}
+
+.panel-title-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 4px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  cursor: help;
+  vertical-align: middle;
+  line-height: 1;
+  user-select: none;
+}
+
+.help-tooltip-content {
+  white-space: normal;
+  line-height: 1.6;
 }
 </style>

@@ -9,6 +9,7 @@ import type {
   RequestLogEntry,
   SelfCheckReport,
   UsageSummary,
+  CcIntegrationResult,
 } from "../types";
 
 const store = useAppStore();
@@ -28,6 +29,12 @@ const ccMessage = ref("");
 const codexIntegrationInstalled = ref(false);
 const codexInstalling = ref(false);
 const codexMessage = ref("");
+
+// 冲突确认弹窗
+const ccDiffVisible = ref(false);
+const ccDiffResult = ref<CcIntegrationResult | null>(null);
+const ccDiffResolving = ref(false);
+
 const message = ref("");
 const usageSummary = ref<UsageSummary | null>(null);
 
@@ -97,14 +104,49 @@ async function installCcIntegration() {
   ccMessage.value = "";
   try {
     const result = await api.installClaudeCodeIntegration();
-    ccIntegrationInstalled.value = result.ok;
-    ccMessage.value = result.message;
+
+    if (result.has_conflicts) {
+      // 有冲突 → 显示确认弹窗
+      ccDiffResult.value = result;
+      ccDiffVisible.value = true;
+    } else {
+      ccIntegrationInstalled.value = result.ok;
+      ccMessage.value = result.message;
+    }
   } catch (err) {
     ccMessage.value = String(err);
   } finally {
     ccInstalling.value = false;
   }
 }
+
+async function confirmCcInstall() {
+  ccDiffResolving.value = true;
+  try {
+    const result = await api.confirmClaudeCodeIntegration();
+    ccIntegrationInstalled.value = result.ok;
+    ccMessage.value = result.message;
+    ccDiffVisible.value = false;
+  } catch (err) {
+    ccMessage.value = String(err);
+  } finally {
+    ccDiffResolving.value = false;
+    ccDiffResult.value = null;
+  }
+}
+
+function closeCcDiff() {
+  ccDiffVisible.value = false;
+  ccDiffResult.value = null;
+}
+
+const kindLabel = (k: string): string => ({
+  added: "新增",
+  modified: "修改",
+  overwritten: "覆盖",
+  removed: "移除",
+  preserved: "保留",
+}[k] ?? k);
 
 async function installCodexIntegration() {
   codexInstalling.value = true;
@@ -287,6 +329,51 @@ defineExpose({ refresh });
       <div class="integration-card-footer">
         <p v-if="codexIntegrationInstalled" class="cc-status-hint">若 Gateway 地址变更，可重新安装以更新配置。</p>
         <p v-if="codexMessage" class="panel-hint cc-message">{{ codexMessage }}</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 配置冲突确认弹窗 -->
+  <div v-if="ccDiffVisible && ccDiffResult" class="modal-overlay" @click.self="closeCcDiff">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>检测到现有配置冲突</h3>
+        <button class="modal-close" @click="closeCcDiff">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-intro">
+          安装 Claude Code 集成将修改 <code>~/.claude/settings.json</code>。
+          以下变更将被应用。请仔细检查后确认。
+        </p>
+
+        <div
+          v-for="d in ccDiffResult.differences"
+          :key="d.key"
+          class="diff-row"
+          :class="'diff-' + d.kind"
+        >
+          <div class="diff-key-row">
+            <span class="diff-badge" :class="'badge-' + d.kind">{{ kindLabel(d.kind) }}</span>
+            <code class="diff-key">{{ d.key }}</code>
+          </div>
+          <p class="diff-note">{{ d.note }}</p>
+          <div v-if="d.current != null || d.incoming != null" class="diff-values">
+            <div v-if="d.current != null" class="diff-value old">
+              <span class="diff-value-label">当前</span>
+              <code>{{ d.current }}</code>
+            </div>
+            <div v-if="d.incoming != null" class="diff-value new">
+              <span class="diff-value-label">新值</span>
+              <code>{{ d.incoming }}</code>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" @click="closeCcDiff">取消</button>
+        <button class="btn btn-primary" :disabled="ccDiffResolving" @click="confirmCcInstall">
+          {{ ccDiffResolving ? "安装中…" : "确认安装" }}
+        </button>
       </div>
     </div>
   </div>
@@ -536,5 +623,210 @@ defineExpose({ refresh });
 
 .table-scroll table {
   min-width: 700px;
+}
+
+/* 冲突弹窗 */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+}
+
+.modal {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  width: min(90vw, 640px);
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.modal-header h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.modal-close {
+  background: none;
+  border: none;
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+  color: var(--text-dim);
+  padding: 0 4px;
+}
+
+.modal-close:hover {
+  color: var(--text);
+}
+
+.modal-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.modal-intro {
+  font-size: 0.88rem;
+  color: var(--text-muted);
+  margin: 0 0 14px;
+}
+
+.modal-intro code {
+  font-family: var(--mono);
+  font-size: 0.84rem;
+  color: var(--accent);
+}
+
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* 差异行 */
+.diff-row {
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg);
+}
+
+.diff-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.diff-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.badge-added {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--green) 30%, transparent);
+}
+
+.badge-modified {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.badge-overwritten {
+  color: var(--rose);
+  background: var(--rose-soft);
+  border: 1px solid color-mix(in srgb, var(--rose) 30%, transparent);
+}
+
+.badge-removed {
+  color: var(--rose);
+  background: var(--rose-soft);
+  border: 1px solid color-mix(in srgb, var(--rose) 30%, transparent);
+}
+
+.badge-preserved {
+  color: var(--text-dim);
+  background: color-mix(in srgb, var(--text-dim) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text-dim) 20%, transparent);
+}
+
+.diff-key {
+  font-family: var(--mono);
+  font-size: 0.84rem;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.diff-note {
+  margin: 2px 0 0;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+}
+
+.diff-values {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.diff-value {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.diff-value-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+
+.diff-value code {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  padding: 3px 6px;
+  border-radius: 3px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.diff-value.old code {
+  background: var(--rose-soft);
+  color: var(--rose);
+}
+
+.diff-value.new code {
+  background: color-mix(in srgb, var(--green) 8%, transparent);
+  color: var(--green);
+}
+
+.diff-overwritten {
+  border-left: 3px solid var(--rose);
+}
+
+.diff-removed {
+  border-left: 3px solid var(--rose);
+}
+
+.diff-modified {
+  border-left: 3px solid var(--accent);
+}
+
+.diff-added {
+  border-left: 3px solid var(--green);
+}
+
+.diff-preserved {
+  border-left: 3px solid transparent;
 }
 </style>

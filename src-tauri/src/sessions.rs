@@ -1,4 +1,6 @@
 use chrono::{DateTime, Utc};
+use regex::Regex;
+use std::sync::LazyLock;
 
 use crate::error::AppResult;
 use crate::models::{
@@ -6,6 +8,7 @@ use crate::models::{
     RequestLogDetailPayload, SessionActivityStatus, SessionConversationOverview,
 };
 use crate::store::LogStore;
+use crate::util;
 
 const ACTIVE_WINDOW_MS: i64 = 30 * 60 * 1000;
 const IDLE_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
@@ -113,7 +116,7 @@ fn build_conversation_overview(
 
 fn summarize_conversation(detail: &RequestLogDetailPayload, conversation_key: &str) -> String {
     if let Some(text) = first_user_text(&detail.request_messages) {
-        return truncate_summary(&text, 120);
+        return util::truncate_str(&text, 120);
     }
     fallback_summary_from_key(conversation_key)
 }
@@ -122,7 +125,7 @@ fn fallback_conversation_summary(conversation: &crate::models::ConversationRecor
     if conversation.conversation_key.starts_with("fp_") {
         format!("{} · 对话", conversation.client.as_deref().unwrap_or("unknown"))
     } else {
-        truncate_summary(&conversation.conversation_key, 120)
+        util::truncate_str(&conversation.conversation_key, 120)
     }
 }
 
@@ -130,7 +133,7 @@ fn fallback_summary_from_key(conversation_key: &str) -> String {
     if conversation_key.starts_with("fp_") {
         "未命名对话".into()
     } else {
-        truncate_summary(conversation_key, 120)
+        util::truncate_str(conversation_key, 120)
     }
 }
 
@@ -138,7 +141,10 @@ fn first_user_text(messages: &[LogContentNode]) -> Option<String> {
     for message in messages {
         if message.role.as_deref() == Some("user") {
             if let Some(text) = non_empty_text(message.text.as_deref()) {
-                return Some(text.to_string());
+                let cleaned = strip_injected_tags(text);
+                if !cleaned.is_empty() {
+                    return Some(cleaned);
+                }
             }
         }
         if let Some(text) = first_user_text(&message.children) {
@@ -148,18 +154,34 @@ fn first_user_text(messages: &[LogContentNode]) -> Option<String> {
     None
 }
 
-fn non_empty_text(value: Option<&str>) -> Option<&str> {
-    value.map(str::trim).filter(|text| !text.is_empty())
+const INJECTED_TAGS: &[&str] = &[
+    "system-reminder",
+    "local-command-caveat",
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-stdout",
+];
+
+static STRIP_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    let mut patterns = Vec::with_capacity(INJECTED_TAGS.len() * 2);
+    for tag in INJECTED_TAGS {
+        patterns.push(Regex::new(&format!(r"(?s)<{tag}\b.*?</{tag}>")).unwrap());
+        patterns.push(Regex::new(&format!(r"<{tag}\b[^>]*/>")).unwrap());
+    }
+    patterns
+});
+
+fn strip_injected_tags(text: &str) -> String {
+    let mut result = text.to_string();
+    for re in STRIP_REGEXES.iter() {
+        result = re.replace_all(&result, "").into_owned();
+    }
+    result.trim().to_string()
 }
 
-fn truncate_summary(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    format!(
-        "{}…",
-        text.chars().take(max_chars).collect::<String>()
-    )
+fn non_empty_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
 }
 
 fn project_label(workspace: Option<&str>) -> Option<String> {
@@ -211,7 +233,8 @@ fn context_usage_for_log(
     Some((((input + cache_read + cache_write) as f64 / max_context as f64) * 100.0).min(100.0))
 }
 
-/// 解析模型的上下文窗口大小：is_customized + max_context → 注册表 → ProviderCapabilities.max_context。
+/// 解析模型的上下文窗口大小：通过 ModelAlias.resolve_max_context，
+/// 找不到匹配 alias 时查注册表，再降到 provider 兜底。
 fn resolve_max_context(
     model_name: &str,
     provider: Option<&Provider>,
@@ -221,18 +244,7 @@ fn resolve_max_context(
         for alias in &p.models {
             let names = alias.matchable_names(registry);
             if names.iter().any(|n| n == model_name) {
-                // 渠道自定义上下文
-                if alias.is_customized {
-                    if let Some(ctx) = alias.max_context {
-                        return ctx as u64;
-                    }
-                }
-                // 继承注册表上下文
-                if let Some(def) = registry.get(&alias.registry_id) {
-                    if let Some(ctx) = def.max_context {
-                        return ctx as u64;
-                    }
-                }
+                return alias.resolve_max_context(p, registry);
             }
         }
 

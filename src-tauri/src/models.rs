@@ -189,6 +189,22 @@ impl ModelAlias {
             vec![self.registry_id.clone()]
         }
     }
+
+    /// 解析该 alias 对应的上游上下文窗口（u64），用于会话视图与用量统计。
+    /// 解析链：is_customized → alias.max_context → registry → provider.capabilities
+    pub fn resolve_max_context(&self, provider: &Provider, registry: &ModelRegistry) -> u64 {
+        if self.is_customized {
+            if let Some(ctx) = self.max_context {
+                return ctx as u64;
+            }
+        }
+        if let Some(def) = registry.get(&self.registry_id) {
+            if let Some(ctx) = def.max_context {
+                return ctx as u64;
+            }
+        }
+        provider.capabilities.max_context as u64
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -502,6 +518,8 @@ pub struct ProjectProfile {
     pub match_rule: MatchRule,
     pub bindings: HashMap<String, ClientBinding>,
     pub enabled: bool,
+    #[serde(default)]
+    pub auto_created: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

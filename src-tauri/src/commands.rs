@@ -13,6 +13,7 @@ use crate::models::{
 };
 use crate::state::SharedState;
 use crate::store::SecretStore;
+use crate::util;
 
 #[tauri::command]
 pub fn get_bootstrap(state: tauri::State<'_, SharedState>) -> BootstrapSnapshot {
@@ -327,6 +328,13 @@ pub fn install_claude_code_integration(
 }
 
 #[tauri::command]
+pub fn confirm_claude_code_integration(
+    state: tauri::State<'_, SharedState>,
+) -> AppResult<crate::cc_integration::CcIntegrationResult> {
+    state.confirm_claude_code_integration()
+}
+
+#[tauri::command]
 pub fn get_claude_code_integration_installed(
     state: tauri::State<'_, SharedState>,
 ) -> bool {
@@ -370,11 +378,11 @@ pub fn resolve_route_preview(
     state: tauri::State<'_, SharedState>,
     args: ResolveRoutePreviewArgs,
 ) -> AppResult<ResolvedRoute> {
-    let profile = non_empty_option(args.profile);
-    let session_id = non_empty_option(args.session_id);
-    let workspace = non_empty_option(args.workspace);
-    let client = non_empty_option(args.client);
-    let model = non_empty_option(args.model);
+    let profile = util::non_empty_option(&args.profile).map(String::from);
+    let session_id = util::non_empty_option(&args.session_id).map(String::from);
+    let workspace = util::non_empty_option(&args.workspace).map(String::from);
+    let client = util::non_empty_option(&args.client).map(String::from);
+    let model = util::non_empty_option(&args.model).map(String::from);
 
     if let (Some(session_id), Some(workspace)) = (&session_id, &workspace) {
         state.bind_session_dir(session_id, workspace);
@@ -390,12 +398,6 @@ pub fn resolve_route_preview(
     let requested = model.unwrap_or_else(|| state.default_model());
     let (route, _provider) = state.resolve_route(&ctx, &requested)?;
     Ok(route)
-}
-
-fn non_empty_option(value: Option<String>) -> Option<String> {
-    value
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
 }
 
 #[tauri::command]
@@ -429,10 +431,7 @@ pub fn disable_vault_master_password(
     state: tauri::State<'_, SharedState>,
     payload: DisableVaultMasterPasswordPayload,
 ) -> AppResult<VaultStatus> {
-    let provider_ids: Vec<String> = state
-        .config
-        .read(|config| config.providers.iter().map(|p| p.id.clone()).collect());
-    SecretStore::disable_master_password(&payload.current_password, &provider_ids)?;
+    SecretStore::disable_master_password(&payload.current_password, &all_provider_ids(&state))?;
     Ok(SecretStore::status())
 }
 
@@ -447,10 +446,7 @@ pub fn set_vault_master_password(
     state: tauri::State<'_, SharedState>,
     payload: SetVaultMasterPasswordPayload,
 ) -> AppResult<VaultStatus> {
-    let provider_ids: Vec<String> = state
-        .config
-        .read(|config| config.providers.iter().map(|p| p.id.clone()).collect());
-    SecretStore::set_master_password(&payload.new_password, &provider_ids)?;
+    SecretStore::set_master_password(&payload.new_password, &all_provider_ids(&state))?;
     Ok(SecretStore::status())
 }
 
@@ -459,15 +455,18 @@ pub fn change_vault_master_password(
     state: tauri::State<'_, SharedState>,
     payload: ChangeVaultMasterPasswordPayload,
 ) -> AppResult<VaultStatus> {
-    let provider_ids: Vec<String> = state
-        .config
-        .read(|config| config.providers.iter().map(|p| p.id.clone()).collect());
     SecretStore::change_master_password(
         &payload.current_password,
         &payload.new_password,
-        &provider_ids,
+        &all_provider_ids(&state),
     )?;
     Ok(SecretStore::status())
+}
+
+fn all_provider_ids(state: &SharedState) -> Vec<String> {
+    state
+        .config
+        .read(|config| config.providers.iter().map(|p| p.id.clone()).collect())
 }
 
 #[tauri::command]

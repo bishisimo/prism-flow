@@ -237,7 +237,15 @@ onMounted(async () => {
             </div>
             <div class="detail-info-item">
               <span class="detail-info-label">Profile</span>
-              <span class="detail-info-value">{{ selectedSession.profile_id ?? "—" }}</span>
+              <span class="detail-info-value">
+                {{ selectedSession.profile_id ?? "全局默认" }}
+                <button
+                  v-if="selectedSession.profile_id"
+                  class="btn btn-sm"
+                  style="margin-left: 8px"
+                  @click="nav.openProjectEdit(selectedSession.profile_id)"
+                >编辑路由</button>
+              </span>
             </div>
             <div class="detail-info-item">
               <span class="detail-info-label">总 Token</span>

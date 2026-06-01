@@ -7,13 +7,15 @@ use crate::models::{
     UsageBreakdown, UsageSummary, UsageTotals,
 };
 use crate::pricing;
+use crate::util;
 
 struct BreakdownBucket {
     breakdown: UsageBreakdown,
     conversation_keys: HashSet<String>,
 }
 
-#[allow(dead_code)]
+/// Test helper — wraps `summarize_logs_with_granularity` with daily granularity.
+#[cfg(test)]
 pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider], registry: &crate::models::ModelRegistry) -> UsageSummary {
     summarize_logs_with_granularity(logs, providers, registry, TimeGranularity::Daily, None, None)
 }
@@ -112,7 +114,7 @@ pub fn summarize_logs_with_granularity(
             cost,
         );
 
-        if let Some(session_id) = non_empty_option(&log.client_session_id) {
+        if let Some(session_id) = util::non_empty_option(&log.client_session_id) {
             let label = session_group_label(&client_key, session_id);
             accumulate_group(
                 &mut by_client_session,
@@ -129,7 +131,7 @@ pub fn summarize_logs_with_granularity(
             );
         }
 
-        if let Some(conversation_key) = non_empty_option(&log.conversation_key) {
+        if let Some(conversation_key) = util::non_empty_option(&log.conversation_key) {
             let label = conversation_group_label(&client_key, conversation_key);
             accumulate_group(
                 &mut by_conversation,
@@ -311,27 +313,16 @@ pub fn merge_persisted_conversations(
         .sort_by(|a, b| b.last_seen_at.cmp(&a.last_seen_at).then_with(|| b.total_tokens.cmp(&a.total_tokens)));
 }
 
-fn non_empty_option(value: &Option<String>) -> Option<&str> {
-    value.as_deref().map(str::trim).filter(|s| !s.is_empty())
-}
-
 fn session_group_label(client: &str, session_id: &str) -> String {
-    format!("{client} · {}", truncate_label(session_id, 14))
+    format!("{client} · {}", util::truncate_str(session_id, 14))
 }
 
 fn conversation_group_label(client: &str, conversation_key: &str) -> String {
     if conversation_key.starts_with("fp_") {
         format!("{client} · 对话")
     } else {
-        format!("{client} · {}", truncate_label(conversation_key, 14))
+        format!("{client} · {}", util::truncate_str(conversation_key, 14))
     }
-}
-
-fn truncate_label(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    format!("{}…", text.chars().take(max_chars).collect::<String>())
 }
 
 fn accumulate_group(
@@ -370,7 +361,7 @@ fn accumulate_group(
         cost,
     );
     touch_group_metadata(&mut bucket.breakdown, log);
-    if let Some(conversation_key) = non_empty_option(&log.conversation_key) {
+    if let Some(conversation_key) = util::non_empty_option(&log.conversation_key) {
         bucket.conversation_keys.insert(conversation_key.to_string());
     }
     bucket.breakdown.conversation_count = bucket.conversation_keys.len() as u64;

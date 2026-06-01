@@ -108,6 +108,7 @@ export interface ProjectProfile {
   match_rule: MatchRule;
   bindings: Record<string, ClientBinding>;
   enabled: boolean;
+  auto_created?: boolean;
 }
 
 export interface UpsertProjectProfilePayload {
@@ -119,10 +120,20 @@ export interface UpsertProjectProfilePayload {
   enabled: boolean;
 }
 
+export interface SettingsDiff {
+  kind: "added" | "modified" | "overwritten" | "removed" | "preserved";
+  key: string;
+  current: string | null;
+  incoming: string | null;
+  note: string;
+}
+
 export interface CcIntegrationResult {
   ok: boolean;
   settings_path: string;
   message: string;
+  has_conflicts: boolean;
+  differences: SettingsDiff[];
 }
 
 export interface CodexIntegrationResult {

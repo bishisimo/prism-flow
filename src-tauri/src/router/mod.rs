@@ -1,7 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::models::{
-    MatchRuleType, ProjectProfile, ResolvedRoute, RouteContext,
-};
+use crate::models::{MatchRuleType, ProjectProfile, ResolvedRoute, RouteContext};
 
 pub fn resolve_route(
     profiles: &[ProjectProfile],
@@ -102,6 +100,21 @@ fn effective_match_pattern(profile: &ProjectProfile) -> Option<&str> {
     }
 }
 
+pub fn workspace_has_match(profiles: &[ProjectProfile], workspace: &str) -> bool {
+    profiles.iter().filter(|p| p.enabled).any(|profile| {
+        let Some(pattern) = effective_match_pattern(profile) else {
+            return false;
+        };
+        match profile.match_rule.rule_type {
+            MatchRuleType::ExactPath => pattern == workspace,
+            MatchRuleType::PathPrefix => workspace.starts_with(pattern),
+            MatchRuleType::GitRemote => git_remote_url(workspace)
+                .ok()
+                .is_some_and(|remote| regex_match(pattern, &remote)),
+        }
+    })
+}
+
 fn binding_from_profile(
     profile: &ProjectProfile,
     ctx: &RouteContext,
@@ -193,6 +206,7 @@ mod tests {
             },
             bindings,
             enabled: true,
+            auto_created: false,
         }
     }
 
