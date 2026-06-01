@@ -50,7 +50,7 @@ pub fn summarize_logs_with_granularity(
         let output = log.output_tokens.unwrap_or(0);
         let cache_read = log.cache_read_tokens.unwrap_or(0);
         let cache_write = log.cache_write_tokens.unwrap_or(0);
-        let total = input + output + cache_read + cache_write;
+        let total = input + output;
         let cost = cost_for_log(log, providers, registry);
         let is_priced = has_usage && cost.is_some();
         let is_unpriced = has_usage && cost.is_none();

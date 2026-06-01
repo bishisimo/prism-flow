@@ -226,7 +226,7 @@ impl LogStore {
         let output = entry.output_tokens.unwrap_or(0) as i64;
         let cache_read = entry.cache_read_tokens.unwrap_or(0) as i64;
         let cache_write = entry.cache_write_tokens.unwrap_or(0) as i64;
-        let total = entry.total_tokens.unwrap_or(input as u64 + output as u64 + cache_read as u64 + cache_write as u64) as i64;
+        let total = entry.total_tokens.unwrap_or(input as u64 + output as u64) as i64;
         let cost = entry.estimated_cost_usd.unwrap_or(0.0);
 
         conn.execute(
@@ -331,7 +331,7 @@ impl LogStore {
         let output = entry.output_tokens.unwrap_or(0) as i64;
         let cache_read = entry.cache_read_tokens.unwrap_or(0) as i64;
         let cache_write = entry.cache_write_tokens.unwrap_or(0) as i64;
-        let total = entry.total_tokens.unwrap_or(input as u64 + output as u64 + cache_read as u64 + cache_write as u64) as i64;
+        let total = entry.total_tokens.unwrap_or(input as u64 + output as u64) as i64;
         let cost = entry.estimated_cost_usd.unwrap_or(0.0);
         let turn_num = entry.turn_number as i64;
 

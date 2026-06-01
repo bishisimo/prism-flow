@@ -110,7 +110,10 @@ fn effective_cache_rate(cache_rate: Option<f64>, fallback: f64) -> f64 {
 
 /// 根据 token 用量与单价估算花费（USD）。
 pub fn estimate_cost(usage: &TokenUsage, pricing: &ModelPricing) -> f64 {
-    let regular_input = usage.input_tokens;
+    let regular_input = usage
+        .input_tokens
+        .saturating_sub(usage.cache_read_tokens)
+        .saturating_sub(usage.cache_write_tokens);
 
     let input_cost = tokens_to_cost(regular_input, pricing.input_per_million);
     let output_cost = tokens_to_cost(usage.output_tokens, pricing.output_per_million);
@@ -318,9 +321,9 @@ mod tests {
         // regular input = 700k -> $2.1
         // output 100k -> $1.5
         // cache read 200k @ 3.0 (input rate) -> $0.6
-        // cache write 100k @ 15.0 (output rate) -> $1.5
+        // cache write 100k @ 3.0 (input rate) -> $0.3
         let cost = estimate_cost(&usage, &pricing);
-        assert!((cost - 5.7).abs() < 0.001);
+        assert!((cost - 4.5).abs() < 0.001);
     }
 
     #[test]

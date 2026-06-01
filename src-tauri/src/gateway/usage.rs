@@ -82,7 +82,7 @@ fn parse_usage_object(usage: &Value) -> Option<TokenUsage> {
     let total = usage
         .get("total_tokens")
         .and_then(|v| v.as_u64())
-        .unwrap_or(input + output + cache_read + cache_write);
+        .unwrap_or(input + output);
 
     Some(TokenUsage {
         input_tokens: input,
