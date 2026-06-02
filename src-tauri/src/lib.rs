@@ -165,6 +165,7 @@ pub fn run() {
             commands::run_gateway_self_check,
             commands::get_gateway_self_check_commands,
             commands::get_usage_summary,
+            commands::recalculate_costs,
             commands::list_client_session_overviews,
             commands::get_vault_status,
             commands::unlock_vault,

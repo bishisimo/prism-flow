@@ -527,6 +527,13 @@ impl AppState {
         (logs, count)
     }
 
+    pub fn recalculate_costs(&self) -> AppResult<u64> {
+        let (providers, registry) = self.config.read(|config| {
+            (config.providers.clone(), config.model_registry.clone())
+        });
+        self.logs.recalculate_all_costs(&providers, &registry)
+    }
+
     pub fn usage_summary(
         &self,
         query: crate::models::UsageSummaryQuery,

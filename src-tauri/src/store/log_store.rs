@@ -413,6 +413,49 @@ impl LogStore {
         Ok(())
     }
 
+    pub fn recalculate_all_costs(
+        &self,
+        providers: &[crate::models::Provider],
+        registry: &crate::models::ModelRegistry,
+    ) -> AppResult<u64> {
+        let mut entries = self.list_filtered(None, None, None)?;
+        let mut updated = 0u64;
+
+        for entry in &mut entries {
+            let new_cost = crate::pricing::estimate_for_log(entry, providers, registry);
+            if entry.estimated_cost_usd != new_cost {
+                entry.estimated_cost_usd = new_cost;
+                updated += 1;
+            }
+        }
+
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let tx = conn.unchecked_transaction()?;
+
+        for entry in &entries {
+            tx.execute(
+                "UPDATE request_logs SET estimated_cost_usd = ?1 WHERE id = ?2",
+                params![entry.estimated_cost_usd, entry.id],
+            )?;
+        }
+
+        tx.execute_batch(
+            "
+            DELETE FROM client_session_conversations;
+            DELETE FROM client_sessions;
+            DELETE FROM conversations;
+            ",
+        )?;
+
+        for entry in &entries {
+            Self::upsert_client_session(&tx, entry)?;
+            Self::upsert_conversation(&tx, entry)?;
+        }
+
+        tx.commit()?;
+        Ok(updated)
+    }
+
     pub fn list(&self, limit: usize, offset: usize) -> AppResult<Vec<RequestLogEntry>> {
         let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let sql = format!("{LOG_SELECT} ORDER BY timestamp DESC LIMIT ?1 OFFSET ?2");

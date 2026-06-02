@@ -116,6 +116,7 @@ export const api = {
   compressExistingDetailsBatch: (batchSize?: number) =>
     backendInvoke<number>("compress_existing_details_batch", { batchSize }),
   vacuumDb: () => backendInvoke<void>("vacuum_db"),
+  recalculateCosts: () => backendInvoke<number>("recalculate_costs"),
   getVaultStatus: () => backendInvoke<VaultStatus>("get_vault_status"),
   unlockVault: (password: string, rememberInKeychain = false) =>
     backendInvoke<VaultStatus>("unlock_vault", {

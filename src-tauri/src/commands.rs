@@ -486,6 +486,11 @@ pub fn get_usage_summary(
 }
 
 #[tauri::command]
+pub fn recalculate_costs(state: tauri::State<'_, SharedState>) -> AppResult<u64> {
+    state.recalculate_costs()
+}
+
+#[tauri::command]
 pub fn list_client_session_overviews(
     state: tauri::State<'_, SharedState>,
     limit: Option<usize>,
