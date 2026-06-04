@@ -21,6 +21,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   archive_after_days: 0,
   compress_details: false,
   gateway_debug_log: false,
+  close_to_tray: true,
 };
 
 const DEFAULT_GATEWAY = (settings: AppSettings): GatewayStatus => ({
@@ -90,16 +91,20 @@ function createAppStore() {
     }
   }
 
+  function applyGatewayStatus(status: GatewayStatus) {
+    gateway.value = status;
+    if (phase.value === "degraded" && runningInTauri()) {
+      bootError.value = null;
+      phase.value = "ready";
+    }
+  }
+
   async function refreshGateway() {
     if (!runningInTauri()) {
       return;
     }
     try {
-      gateway.value = await api.getGatewayStatus();
-      if (phase.value === "degraded") {
-        bootError.value = null;
-        phase.value = "ready";
-      }
+      applyGatewayStatus(await api.getGatewayStatus());
     } catch (error) {
       bootError.value = formatBackendError(error);
       phase.value = "degraded";
@@ -127,6 +132,7 @@ function createAppStore() {
     isReady,
     isConnecting,
     bootstrap,
+    applyGatewayStatus,
     refreshGateway,
     refreshVault,
   };

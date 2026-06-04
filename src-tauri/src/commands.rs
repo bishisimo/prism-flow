@@ -32,12 +32,14 @@ pub fn get_gateway_status(state: tauri::State<'_, SharedState>) -> GatewayStatus
 #[tauri::command]
 pub async fn start_gateway(state: tauri::State<'_, SharedState>) -> AppResult<GatewayStatus> {
     state.gateway.start(state.inner().clone()).await?;
+    state.notify_gateway_changed();
     Ok(state.gateway_status())
 }
 
 #[tauri::command]
 pub async fn stop_gateway(state: tauri::State<'_, SharedState>) -> AppResult<GatewayStatus> {
     state.gateway.stop().await?;
+    state.notify_gateway_changed();
     Ok(state.gateway_status())
 }
 
@@ -59,6 +61,7 @@ pub fn update_settings(
     if debug_changed {
         state.set_debug_log(state.settings().gateway_debug_log);
     }
+    state.refresh_tray();
     Ok(state.settings())
 }
 
@@ -120,7 +123,7 @@ pub async fn upsert_provider(
         }
     };
 
-    state.config.write(|config| {
+    let provider = state.config.write(|config| {
         let mut provider = Provider {
             id: provider_id.clone(),
             name: payload.name,
@@ -143,7 +146,9 @@ pub async fn upsert_provider(
         }
 
         Ok(provider)
-    })
+    })?;
+    state.refresh_tray();
+    Ok(provider)
 }
 
 #[tauri::command]
@@ -159,7 +164,9 @@ pub async fn delete_provider(state: tauri::State<'_, SharedState>, id: String) -
             config.default_provider_id = config.providers.first().map(|p| p.id.clone());
         }
         Ok(())
-    })
+    })?;
+    state.refresh_tray();
+    Ok(())
 }
 
 #[tauri::command]
@@ -167,12 +174,7 @@ pub fn set_default_provider(
     state: tauri::State<'_, SharedState>,
     id: String,
 ) -> AppResult<()> {
-    state.get_provider(&id)?;
-
-    state.config.write(|config| {
-        config.default_provider_id = Some(id);
-        Ok(())
-    })
+    state.set_default_provider_id(&id)
 }
 
 #[tauri::command]

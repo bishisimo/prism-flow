@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted } from "vue";
+import { computed, onMounted, onUnmounted } from "vue";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { NConfigProvider, NMessageProvider } from "naive-ui";
 import AppShell from "./components/AppShell.vue";
 import SystemStatusBar from "./components/SystemStatusBar.vue";
@@ -18,6 +20,8 @@ import SettingsView from "./views/SettingsView.vue";
 import { provideAppStore } from "./composables/useAppStore";
 import { provideNavigation } from "./composables/useNavigation";
 import { useAppearance } from "./composables/useAppearance";
+import { runningInTauri } from "./services/backend";
+import type { GatewayStatus } from "./types";
 
 const store = provideAppStore();
 const nav = provideNavigation();
@@ -36,8 +40,31 @@ const pageTitle = computed(() => {
   return undefined;
 });
 
-onMounted(() => {
-  void store.bootstrap();
+const teardown: UnlistenFn[] = [];
+
+onMounted(async () => {
+  await store.bootstrap();
+  if (!runningInTauri()) {
+    return;
+  }
+  teardown.push(
+    await listen<GatewayStatus>("gateway:status_changed", (event) => {
+      store.applyGatewayStatus(event.payload);
+    }),
+  );
+  teardown.push(
+    await getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (focused) {
+        void store.refreshGateway();
+      }
+    }),
+  );
+});
+
+onUnmounted(() => {
+  for (const unlisten of teardown) {
+    unlisten();
+  }
 });
 </script>
 

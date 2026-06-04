@@ -59,6 +59,14 @@ const emit = defineEmits<{
           </NCheckbox>
           <span class="checkbox-hint">开启后每次打开应用将自动启动代理服务</span>
         </label>
+        <label class="checkbox-card">
+          <NCheckbox v-model:checked="settings.close_to_tray">
+            关闭窗口时保留在菜单栏
+          </NCheckbox>
+          <span class="checkbox-hint">
+            开启后点击窗口关闭按钮会隐藏主窗口并从 Dock 移除，仅在菜单栏托盘保留；关闭此项则关闭窗口即退出应用
+          </span>
+        </label>
       </section>
 
       <section class="gateway-section">

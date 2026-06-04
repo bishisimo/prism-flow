@@ -184,7 +184,7 @@ async function toggleGateway() {
     } else {
       await api.startGateway();
     }
-    store.refreshGateway();
+    await store.refreshGateway();
     clientSetup.value = await api.getClientSetup();
   } catch (err) {
     message.value = String(err);

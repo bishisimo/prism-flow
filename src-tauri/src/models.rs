@@ -246,6 +246,13 @@ pub struct AppSettings {
     /// 是否启用 Gateway 调试日志（等效于 RUST_LOG=debug）。
     #[serde(default)]
     pub gateway_debug_log: bool,
+    /// 关闭主窗口时隐藏到菜单栏托盘，而非退出应用。
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
+}
+
+fn default_close_to_tray() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -258,6 +265,7 @@ impl Default for AppSettings {
             archive_after_days: 0,
             compress_details: false,
             gateway_debug_log: false,
+            close_to_tray: true,
         }
     }
 }

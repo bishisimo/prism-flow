@@ -108,6 +108,35 @@ impl AppState {
         *self.app_handle.write() = Some(handle);
     }
 
+    pub fn refresh_tray(&self) {
+        if let Some(app) = self.app_handle.read().clone() {
+            crate::tray::refresh(&app, self);
+        }
+    }
+
+    /// 将当前 Gateway 状态推送给前端，并在菜单栏托盘可用时刷新托盘菜单。
+    pub fn notify_gateway_changed(&self) {
+        self.emit_gateway_status();
+        self.refresh_tray();
+    }
+
+    pub fn emit_gateway_status(&self) {
+        if let Some(handle) = self.app_handle.read().as_ref() {
+            let status = self.gateway_status();
+            let _ = handle.emit("gateway:status_changed", &status);
+        }
+    }
+
+    pub fn set_default_provider_id(&self, id: &str) -> AppResult<()> {
+        self.get_provider(id)?;
+        self.config.write(|config| {
+            config.default_provider_id = Some(id.to_string());
+            Ok(())
+        })?;
+        self.refresh_tray();
+        Ok(())
+    }
+
     pub fn set_debug_log(&self, enabled: bool) {
         self.filter_reloader.reload_debug(enabled);
     }
@@ -407,7 +436,7 @@ impl AppState {
             }
         }
 
-        self.config.write(|config| {
+        let profile = self.config.write(|config| {
             let profile = ProjectProfile {
                 id: profile_id.clone(),
                 name: payload.name,
@@ -429,7 +458,9 @@ impl AppState {
             }
 
             Ok(profile)
-        })
+        })?;
+        self.refresh_tray();
+        Ok(profile)
     }
 
     pub fn install_claude_code_integration(&self) -> AppResult<crate::cc_integration::CcIntegrationResult> {
@@ -459,7 +490,9 @@ impl AppState {
                 config.manual_profile_id = None;
             }
             Ok(())
-        })
+        })?;
+        self.refresh_tray();
+        Ok(())
     }
 
     pub fn set_manual_profile(&self, id: Option<String>) -> AppResult<()> {
@@ -477,7 +510,9 @@ impl AppState {
         self.config.write(|config| {
             config.manual_profile_id = id;
             Ok(())
-        })
+        })?;
+        self.refresh_tray();
+        Ok(())
     }
 
     pub fn append_log(&self, mut entry: RequestLogEntry, detail: crate::models::RequestLogDetailPayload) {

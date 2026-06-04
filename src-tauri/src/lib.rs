@@ -12,15 +12,16 @@ mod router;
 mod sessions;
 mod state;
 mod store;
+mod tray;
 mod usage;
 mod util;
 
 use std::sync::Arc;
 
-use tauri::Manager;
+use tauri::{Manager, RunEvent};
 use tracing_subscriber::prelude::*;
 
-use state::AppState;
+use state::{AppState, SharedState};
 
 /// Type-erased handle to reload the tracing filter at runtime.
 pub(crate) trait FilterReloader: Send + Sync {
@@ -120,13 +121,21 @@ pub fn run() {
             let auto_start = shared.settings().auto_start_gateway;
             app.manage(shared.clone());
 
+            if let Err(err) = tray::setup(app.handle(), shared.clone()) {
+                tracing::error!("Failed to initialize system tray: {err}");
+            }
+
             if auto_start {
                 let gateway_state = shared.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(err) = gateway_state.gateway.start(gateway_state.clone()).await {
                         tracing::error!("Failed to auto-start gateway: {err}");
+                    } else {
+                        gateway_state.notify_gateway_changed();
                     }
                 });
+            } else {
+                tray::refresh(app.handle(), shared.as_ref());
             }
 
             Ok(())
@@ -187,6 +196,22 @@ pub fn run() {
             commands::compress_existing_details_batch,
             commands::vacuum_db,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            match event {
+                RunEvent::ExitRequested { api, .. } => {
+                    if let Some(state) = app_handle.try_state::<SharedState>() {
+                        if state.settings().close_to_tray {
+                            api.prevent_exit();
+                            if let Some(window) = app_handle.get_webview_window("main") {
+                                tray::hide_main_window_to_tray(app_handle, &window);
+                            }
+                        }
+                    }
+                }
+                RunEvent::Reopen { .. } => tray::on_reopen(app_handle),
+                _ => {}
+            }
+        });
 }

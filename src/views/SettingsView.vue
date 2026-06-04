@@ -41,6 +41,7 @@ const settings = reactive<AppSettings>({
   archive_after_days: 0,
   compress_details: false,
   gateway_debug_log: false,
+  close_to_tray: true,
 });
 const gateway = ref<GatewayStatus | null>(null);
 const vaultStatus = ref<VaultStatus>({

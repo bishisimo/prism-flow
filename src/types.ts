@@ -170,6 +170,7 @@ export interface AppSettings {
   archive_after_days: number;
   compress_details: boolean;
   gateway_debug_log: boolean;
+  close_to_tray: boolean;
 }
 
 export interface RequestLogEntry {
