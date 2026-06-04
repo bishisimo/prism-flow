@@ -776,6 +776,17 @@ pub struct UsageSummary {
     pub filtered_provider_id: Option<String>,
 }
 
+/// 费用重算预览：按 (provider, model) 分组的记录数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CostRecalcPreviewItem {
+    pub provider_id: String,
+    /// 前端展示用的 Provider 名称（在 commands 层填充）。
+    #[serde(default)]
+    pub provider_name: String,
+    pub model: String,
+    pub record_count: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpsertModelDefinitionPayload {
     pub id: Option<String>,

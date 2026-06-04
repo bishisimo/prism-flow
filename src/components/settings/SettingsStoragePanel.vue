@@ -2,10 +2,25 @@
 import { ref } from "vue";
 import { useMessage } from "naive-ui";
 import { api } from "../../api";
+import type { CostRecalcPreviewItem } from "../../types";
 
 const message = useMessage();
 const recalculating = ref(false);
 const showRecalcConfirm = ref(false);
+const preview = ref<CostRecalcPreviewItem[]>([]);
+const previewLoading = ref(false);
+
+async function openConfirm() {
+  showRecalcConfirm.value = true;
+  previewLoading.value = true;
+  try {
+    preview.value = await api.getRecalculatePreview();
+  } catch (err) {
+    message.error(String(err));
+  } finally {
+    previewLoading.value = false;
+  }
+}
 
 async function doRecalculate() {
   recalculating.value = true;
@@ -74,7 +89,7 @@ async function doRecalculate() {
         <h2 class="settings-panel-title">数据校正</h2>
         <p class="settings-panel-desc">修正模型价格后，可使用当前定价重新计算全部历史请求的预估花费。</p>
       </header>
-      <button class="btn btn-danger" @click="showRecalcConfirm = true">
+      <button class="btn btn-danger" @click="openConfirm">
         重算金额
       </button>
     </section>
@@ -87,9 +102,29 @@ async function doRecalculate() {
           <button class="modal-close" @click="showRecalcConfirm = false">&times;</button>
         </div>
         <div class="modal-body">
-          <p>
+          <p class="modal-intro">
             将使用当前所有 Provider 的模型定价，重新计算全部请求日志中的预估花费，并重建会话与对话汇总数据。此操作不可撤销。
           </p>
+
+          <div v-if="previewLoading" class="preview-loading">加载中…</div>
+          <div v-else class="preview-table-wrap">
+            <table class="preview-table">
+              <thead>
+                <tr>
+                  <th>Provider</th>
+                  <th>模型</th>
+                  <th class="col-num">记录数</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in preview" :key="item.provider_id + item.model">
+                  <td>{{ item.provider_name }}</td>
+                  <td><code>{{ item.model }}</code></td>
+                  <td class="col-num">{{ item.record_count.toLocaleString() }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
         <div class="modal-footer">
           <button class="btn" @click="showRecalcConfirm = false">取消</button>
@@ -219,9 +254,6 @@ async function doRecalculate() {
   border-radius: var(--radius);
   font-size: 13px;
   cursor: pointer;
-  transition:
-    background var(--transition),
-    border-color var(--transition);
 }
 
 .btn-danger:hover {
@@ -229,14 +261,15 @@ async function doRecalculate() {
   border-color: rgba(244, 63, 94, 0.6);
 }
 
-/* 弹窗样式 — 复用了 DashboardView 的 modal 模式 */
+/* 弹窗样式 */
 .modal-overlay {
   position: fixed;
   inset: 0;
   z-index: 1000;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
+  padding-top: 10vh;
   background: rgba(0, 0, 0, 0.5);
   backdrop-filter: blur(4px);
 }
@@ -245,8 +278,11 @@ async function doRecalculate() {
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg, 12px);
-  width: 460px;
+  width: 520px;
   max-width: 90vw;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
 }
 
@@ -276,6 +312,12 @@ async function doRecalculate() {
   font-size: 14px;
   line-height: 1.6;
   color: var(--text-dim);
+  overflow-y: auto;
+  flex: 1;
+}
+
+.modal-intro {
+  margin-bottom: 14px;
 }
 
 .modal-footer {
@@ -283,6 +325,55 @@ async function doRecalculate() {
   justify-content: flex-end;
   gap: 10px;
   padding: 0 22px 18px;
+  flex-shrink: 0;
+}
+
+.preview-loading {
+  text-align: center;
+  padding: 20px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.preview-table-wrap {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.preview-table th {
+  text-align: left;
+  padding: 8px 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.preview-table td {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text);
+}
+
+.preview-table tr:last-child td {
+  border-bottom: none;
+}
+
+.preview-table code {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.col-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .btn {
@@ -293,23 +384,12 @@ async function doRecalculate() {
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
-  transition:
-    background var(--transition),
-    border-color var(--transition);
-}
-
-.btn:hover {
-  background: var(--bg-hover);
 }
 
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
-}
-
-.btn-primary:hover {
-  filter: brightness(1.1);
 }
 
 .btn:disabled {

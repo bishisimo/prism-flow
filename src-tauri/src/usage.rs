@@ -46,10 +46,19 @@ pub fn summarize_logs_with_granularity(
             totals.requests_with_usage += 1;
         }
 
-        let input = log.input_tokens.unwrap_or(0);
+        let raw_input = log.input_tokens.unwrap_or(0);
         let output = log.output_tokens.unwrap_or(0);
         let cache_read = log.cache_read_tokens.unwrap_or(0);
         let cache_write = log.cache_write_tokens.unwrap_or(0);
+
+        // 归一化 input 使其始终表示"总输入（含 cache）"
+        // 部分非标准 Provider 上报的 input_tokens 不含 cache
+        let cache_total = cache_read + cache_write;
+        let input = if cache_total > 0 && raw_input < cache_total {
+            raw_input + cache_total
+        } else {
+            raw_input
+        };
         let total = input + output;
         let cost = cost_for_log(log, providers, registry);
         let is_priced = has_usage && cost.is_some();

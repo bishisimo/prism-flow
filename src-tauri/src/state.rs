@@ -534,6 +534,10 @@ impl AppState {
         self.logs.recalculate_all_costs(&providers, &registry)
     }
 
+    pub fn recalculate_preview(&self) -> AppResult<Vec<crate::models::CostRecalcPreviewItem>> {
+        self.logs.recalculate_preview()
+    }
+
     pub fn usage_summary(
         &self,
         query: crate::models::UsageSummaryQuery,

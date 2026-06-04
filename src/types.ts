@@ -294,6 +294,13 @@ export interface UsageSummary {
 
 export type TimeGranularity = "daily" | "hourly" | "minute";
 
+export interface CostRecalcPreviewItem {
+  provider_id: string;
+  provider_name: string;
+  model: string;
+  record_count: number;
+}
+
 export interface UsageSummaryQuery {
   start?: string | null;
   end?: string | null;

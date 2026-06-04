@@ -491,6 +491,20 @@ pub fn recalculate_costs(state: tauri::State<'_, SharedState>) -> AppResult<u64>
 }
 
 #[tauri::command]
+pub fn get_recalculate_preview(state: tauri::State<'_, SharedState>) -> AppResult<Vec<crate::models::CostRecalcPreviewItem>> {
+    let mut items = state.recalculate_preview()?;
+    let providers = state.list_providers();
+    for item in &mut items {
+        if let Some(p) = providers.iter().find(|p| p.id == item.provider_id) {
+            item.provider_name = p.name.clone();
+        } else {
+            item.provider_name = item.provider_id.clone();
+        }
+    }
+    Ok(items)
+}
+
+#[tauri::command]
 pub fn list_client_session_overviews(
     state: tauri::State<'_, SharedState>,
     limit: Option<usize>,

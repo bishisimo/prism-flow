@@ -88,15 +88,26 @@ fn resolve_pricing<'a>(
 }
 
 pub fn token_usage_from_entry(entry: &RequestLogEntry) -> Option<TokenUsage> {
-    let input = entry.input_tokens?;
+    let raw_input = entry.input_tokens?;
     let output = entry.output_tokens?;
-    let total = entry.total_tokens.unwrap_or(input + output);
+    let cache_read = entry.cache_read_tokens.unwrap_or(0);
+    let cache_write = entry.cache_write_tokens.unwrap_or(0);
+
+    // 归一化 input 使其始终表示"总输入（含 cache）"
+    let cache_total = cache_read + cache_write;
+    let input = if cache_total > 0 && raw_input < cache_total {
+        raw_input + cache_total
+    } else {
+        raw_input
+    };
+    let total = input + output;
+
     Some(TokenUsage {
         input_tokens: input,
         output_tokens: output,
         total_tokens: total,
-        cache_read_tokens: entry.cache_read_tokens.unwrap_or(0),
-        cache_write_tokens: entry.cache_write_tokens.unwrap_or(0),
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
     })
 }
 

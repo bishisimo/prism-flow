@@ -57,15 +57,21 @@ struct DiagnosticsQuery {
 
 async fn list_models(State(state): State<SharedState>) -> Result<impl IntoResponse, AppError> {
     let registry = state.model_registry();
-    Ok(axum::Json(openai_model_list(&state.list_providers(), &registry)))
+    let providers = state.list_providers();
+    let count = providers.iter().filter(|p| p.enabled).count();
+    tracing::debug!(path = "/v1/models", providers = count, "model list requested");
+    Ok(axum::Json(openai_model_list(&providers, &registry)))
 }
 
 async fn list_anthropic_models(
     State(state): State<SharedState>,
 ) -> Result<impl IntoResponse, AppError> {
     let registry = state.model_registry();
+    let providers = state.list_providers();
+    let count = providers.iter().filter(|p| p.enabled).count();
+    tracing::debug!(path = "/anthropic/v1/models", providers = count, "model list requested");
     Ok(axum::Json(anthropic_discovery_model_list(
-        &state.list_providers(),
+        &providers,
         &registry,
     )))
 }

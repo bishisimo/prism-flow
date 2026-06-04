@@ -22,6 +22,20 @@ impl TokenUsage {
             cache_write_tokens: other.cache_write_tokens.max(self.cache_write_tokens),
         }
     }
+
+    /// 归一化 input_tokens 和 total_tokens，使上游 API 的差异在系统内部统一。
+    ///
+    /// 部分非标准 Provider 上报的 `input_tokens` 不包含 cache（与 Anthropic/OpenAI
+    /// 的标准行为相反）。检测条件：`input_tokens < cache_read + cache_write`。
+    /// 归一化后 input_tokens 始终表示"总输入（含 cache）"。
+    pub fn normalize(mut self) -> Self {
+        let cache_total = self.cache_read_tokens + self.cache_write_tokens;
+        if cache_total > 0 && self.input_tokens < cache_total {
+            self.input_tokens += cache_total;
+        }
+        self.total_tokens = self.input_tokens + self.output_tokens;
+        self
+    }
 }
 
 pub fn extract_usage_from_json(body: &[u8]) -> Option<TokenUsage> {
@@ -84,13 +98,16 @@ fn parse_usage_object(usage: &Value) -> Option<TokenUsage> {
         .and_then(|v| v.as_u64())
         .unwrap_or(input + output);
 
-    Some(TokenUsage {
-        input_tokens: input,
-        output_tokens: output,
-        total_tokens: total,
-        cache_read_tokens: cache_read,
-        cache_write_tokens: cache_write,
-    })
+    Some(
+        TokenUsage {
+            input_tokens: input,
+            output_tokens: output,
+            total_tokens: total,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: cache_write,
+        }
+        .normalize(),
+    )
 }
 
 const MAX_TEXT_LEN: usize = 8_000;

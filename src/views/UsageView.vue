@@ -9,6 +9,7 @@ import UsageCostBarChart from "../components/usage/UsageCostBarChart.vue";
 import UsageDailyChart from "../components/usage/UsageDailyChart.vue";
 import UsageDonutChart from "../components/usage/UsageDonutChart.vue";
 import UsageModelTable from "../components/usage/UsageModelTable.vue";
+import UsageStackedBarChart from "../components/usage/UsageStackedBarChart.vue";
 import { formatCost, formatTokens, type ChartSeriesItem } from "../components/usage/chartUtils";
 import {
   defaultCustomRange,
@@ -127,6 +128,10 @@ function withProviderNames(items: UsageBreakdown[]): ChartSeriesItem[] {
 
 const providerCostItems = computed(() =>
   overviewSummary.value ? withProviderNames(overviewSummary.value.by_provider) : [],
+);
+
+const modelTokenItems = computed<ChartSeriesItem[]>(() =>
+  summary.value ? summary.value.by_model : [],
 );
 
 const providerOptions = computed(() => {
@@ -461,20 +466,30 @@ defineExpose({ refresh });
     </div>
 
     <template v-if="!isProviderDetail && usagePanelMode === 'overview'">
-      <div class="panel usage-charts">
-        <div class="panel-title">Provider 预估花费</div>
-        <p class="usage-scope-text provider-cost-note">
-          点击条目可查看该 Provider 的使用详情。
-          <template v-if="hasPartialUnknown">
-            仅统计已配置单价的请求；各 Provider 若有未计价请求会在明细中标注。
-          </template>
-        </p>
-        <UsageCostBarChart
-          :items="providerCostItems"
-          selectable
-          :selected-key="selectedProviderId"
-          @select="selectProviderFromChart"
-        />
+      <div class="grid-2 usage-charts">
+        <div class="panel">
+          <div class="panel-title">模型 Token 用量</div>
+          <UsageStackedBarChart
+            :key="`${selectedProviderId ?? 'all'}-model-stacked`"
+            :items="modelTokenItems"
+          />
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">Provider 预估花费</div>
+          <p class="usage-scope-text provider-cost-note">
+            点击条目可查看该 Provider 的使用详情。
+            <template v-if="hasPartialUnknown">
+              仅统计已配置单价的请求；各 Provider 若有未计价请求会在明细中标注。
+            </template>
+          </p>
+          <UsageCostBarChart
+            :items="providerCostItems"
+            selectable
+            :selected-key="selectedProviderId"
+            @select="selectProviderFromChart"
+          />
+        </div>
       </div>
 
       <div class="grid-2 usage-charts">

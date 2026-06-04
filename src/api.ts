@@ -4,6 +4,7 @@ import type {
   BootstrapSnapshot,
   ClientSetup,
   ClientSessionOverview,
+  CostRecalcPreviewItem,
   GatewayStatus,
   ModelDefinition,
   ModelRegistry,
@@ -117,6 +118,8 @@ export const api = {
     backendInvoke<number>("compress_existing_details_batch", { batchSize }),
   vacuumDb: () => backendInvoke<void>("vacuum_db"),
   recalculateCosts: () => backendInvoke<number>("recalculate_costs"),
+  getRecalculatePreview: () =>
+    backendInvoke<CostRecalcPreviewItem[]>("get_recalculate_preview"),
   getVaultStatus: () => backendInvoke<VaultStatus>("get_vault_status"),
   unlockVault: (password: string, rememberInKeychain = false) =>
     backendInvoke<VaultStatus>("unlock_vault", {

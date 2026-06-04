@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{params, Connection};
 
 use crate::error::{AppError, AppResult};
-use crate::models::{ClientSessionRecord, ConversationRecord, RequestLogDetailPayload, RequestLogEntry};
+use crate::models::{ClientSessionRecord, ConversationRecord, CostRecalcPreviewItem, RequestLogDetailPayload, RequestLogEntry};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DbSizeBreakdown {
@@ -411,6 +411,25 @@ impl LogStore {
         )?;
 
         Ok(())
+    }
+
+    /// 返回按 (provider_id, model) 分组的记录数，用于重算前预览。
+    pub fn recalculate_preview(&self) -> AppResult<Vec<CostRecalcPreviewItem>> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let mut stmt = conn.prepare(
+            "SELECT COALESCE(provider_id, 'unknown'), COALESCE(model, 'unknown'), COUNT(*)
+             FROM request_logs WHERE input_tokens IS NOT NULL
+             GROUP BY provider_id, model ORDER BY COUNT(*) DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(CostRecalcPreviewItem {
+                provider_id: row.get(0)?,
+                provider_name: String::new(),
+                model: row.get(1)?,
+                record_count: row.get::<_, i64>(2)? as u64,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
     }
 
     pub fn recalculate_all_costs(

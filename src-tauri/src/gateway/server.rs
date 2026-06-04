@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use axum::Router;
 use tokio::sync::RwLock as AsyncRwLock;
 use tokio::task::JoinHandle;
+use tower_http::trace::TraceLayer;
 
 use crate::error::{AppError, AppResult};
 use crate::state::SharedState;
@@ -42,6 +43,7 @@ impl GatewayHandle {
 
         let app = Router::new()
             .merge(handlers::routes())
+            .layer(TraceLayer::new_for_http())
             .with_state(state);
 
         let listener = tokio::net::TcpListener::bind(addr)
