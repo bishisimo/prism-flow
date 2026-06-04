@@ -11,7 +11,13 @@ pub fn resolve_route(
 ) -> AppResult<ResolvedRoute> {
     if let Some(manual_id) = manual_profile_id {
         if let Some(profile) = profiles.iter().find(|p| p.id == *manual_id && p.enabled) {
-            return binding_from_profile(profile, ctx, requested_model);
+            return binding_from_profile(
+                profile,
+                ctx,
+                requested_model,
+                default_provider_id,
+                default_model,
+            );
         }
     }
 
@@ -24,7 +30,13 @@ pub fn resolve_route(
                     "Project profile not found or disabled: {profile_id}"
                 ))
             })?;
-        return binding_from_profile(profile, ctx, requested_model);
+        return binding_from_profile(
+            profile,
+            ctx,
+            requested_model,
+            default_provider_id,
+            default_model,
+        );
     }
 
     let mut matched: Option<&ProjectProfile> = None;
@@ -63,7 +75,13 @@ pub fn resolve_route(
     }
 
     if let Some(profile) = matched {
-        return binding_from_profile(profile, ctx, requested_model);
+        return binding_from_profile(
+            profile,
+            ctx,
+            requested_model,
+            default_provider_id,
+            default_model,
+        );
     }
 
     let provider_id = default_provider_id.clone().ok_or_else(|| {
@@ -119,6 +137,8 @@ fn binding_from_profile(
     profile: &ProjectProfile,
     ctx: &RouteContext,
     requested_model: &str,
+    default_provider_id: &Option<String>,
+    default_model: &str,
 ) -> AppResult<ResolvedRoute> {
     let client_key = ctx.client.as_deref().unwrap_or("default");
     let binding = profile
@@ -132,14 +152,11 @@ fn binding_from_profile(
             ))
         })?;
 
-    let model = if requested_model.is_empty() || requested_model == "unknown" {
-        binding.model.clone()
-    } else {
-        requested_model.to_string()
-    };
+    let (provider_id, model) =
+        binding.resolve(default_provider_id, default_model, requested_model)?;
 
     Ok(ResolvedRoute {
-        provider_id: binding.provider_id.clone(),
+        provider_id,
         model,
         profile_id: Some(profile.id.clone()),
         profile_name: Some(profile.name.clone()),
@@ -175,6 +192,7 @@ mod tests {
 
     use crate::models::{
         ClientBinding, MatchRule, MatchRuleType, ProjectProfile, RouteContext,
+        GLOBAL_DEFAULT_BINDING_PROVIDER_ID,
     };
 
     use super::resolve_route;
@@ -345,6 +363,50 @@ mod tests {
 
         assert!(route.profile_id.is_none());
         assert_eq!(route.provider_id, "default-prov");
+    }
+
+    #[test]
+    fn virtual_global_default_binding_follows_runtime_default() {
+        let mut bindings = HashMap::new();
+        bindings.insert(
+            "codex".into(),
+            ClientBinding {
+                provider_id: GLOBAL_DEFAULT_BINDING_PROVIDER_ID.into(),
+                model: String::new(),
+            },
+        );
+        let profiles = vec![ProjectProfile {
+            id: "auto".into(),
+            name: "auto".into(),
+            project_dir: Some("/Users/dev/app".into()),
+            match_rule: MatchRule {
+                rule_type: MatchRuleType::PathPrefix,
+                pattern: "/Users/dev/app".into(),
+            },
+            bindings,
+            enabled: true,
+            auto_created: true,
+        }];
+        let ctx = RouteContext {
+            client: Some("codex".into()),
+            profile: None,
+            workspace: Some("/Users/dev/app/src".into()),
+            session_id: None,
+            thread_id: None,
+        };
+
+        let route = resolve_route(
+            &profiles,
+            &None,
+            &Some("runtime-default".into()),
+            "deepseek-chat",
+            &ctx,
+            "unknown",
+        )
+        .unwrap();
+
+        assert_eq!(route.provider_id, "runtime-default");
+        assert_eq!(route.model, "deepseek-chat");
     }
 
     #[test]

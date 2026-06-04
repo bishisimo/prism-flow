@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from "vue";
 import { NTabPane, NTabs } from "naive-ui";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
+import { isGlobalDefaultBindingProvider } from "../providerPresets";
 import type {
   ProjectProfile,
   Provider,
@@ -88,6 +89,10 @@ function bindingSummary(profile: ProjectProfile, client: (typeof clientKeys)[num
   const binding = profile.bindings[client];
   if (!binding?.provider_id) {
     return "未配置";
+  }
+  if (isGlobalDefaultBindingProvider(binding.provider_id)) {
+    const model = binding.model.trim() ? binding.model : "跟随全局默认";
+    return `全局默认 / ${model}`;
   }
   return `${providerName(binding.provider_id)} / ${binding.model}`;
 }

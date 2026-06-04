@@ -306,6 +306,13 @@ export interface ProviderModelDisplayItem {
   configured: boolean;
 }
 
+/** 项目绑定中的虚拟 Provider，路由时解析为当前全局默认。 */
+export const GLOBAL_DEFAULT_BINDING_PROVIDER_ID = "__global_default__";
+
+export function isGlobalDefaultBindingProvider(providerId: string): boolean {
+  return providerId === GLOBAL_DEFAULT_BINDING_PROVIDER_ID;
+}
+
 export function providerModelDisplayItems(provider: Provider): ProviderModelDisplayItem[] {
   if (isAnthropicProvider(provider)) {
     return normalizeClaudeModels(provider.models).map((model) => ({

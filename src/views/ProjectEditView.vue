@@ -5,6 +5,8 @@ import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
 import {
   defaultModelForClient,
+  GLOBAL_DEFAULT_BINDING_PROVIDER_ID,
+  isGlobalDefaultBindingProvider,
   modelOptionsForProvider,
 } from "../providerPresets";
 import type {
@@ -51,6 +53,9 @@ function providerById(id: string) {
 }
 
 function bindingModelOptions(providerId: string) {
+  if (isGlobalDefaultBindingProvider(providerId)) {
+    return [];
+  }
   return modelOptionsForProvider(providerById(providerId));
 }
 
@@ -68,11 +73,19 @@ function profileIdPattern(id: string) {
 }
 
 function onBindingProviderChange(client: (typeof clientKeys)[number]) {
-  const provider = providerById(form.bindings[client].provider_id);
+  const providerId = form.bindings[client].provider_id;
+  if (isGlobalDefaultBindingProvider(providerId)) {
+    form.bindings[client].model = "";
+    return;
+  }
+  const provider = providerById(providerId);
   form.bindings[client].model = defaultModelForClient(client, provider);
 }
 
 function ensureBindingModel(client: (typeof clientKeys)[number]) {
+  if (isGlobalDefaultBindingProvider(form.bindings[client].provider_id)) {
+    return;
+  }
   const options = bindingModelOptions(form.bindings[client].provider_id);
   if (!options.length) {
     return;
@@ -202,7 +215,10 @@ function validateForm() {
     if (!binding.provider_id) {
       return `请为 ${clientLabels[key]} 选择 Provider`;
     }
-    if (!binding.model.trim()) {
+    if (
+      !isGlobalDefaultBindingProvider(binding.provider_id) &&
+      !binding.model.trim()
+    ) {
       return `请为 ${clientLabels[key]} 选择或填写模型`;
     }
   }
@@ -318,14 +334,23 @@ onMounted(() => {
               @change="onBindingProviderChange(key)"
             >
               <option disabled value="">选择 Provider</option>
+              <option :value="GLOBAL_DEFAULT_BINDING_PROVIDER_ID">
+                全局默认（跟随切换）
+              </option>
               <option v-for="p in enabledProviders" :key="p.id" :value="p.id">
                 {{ p.name }}
               </option>
             </select>
           </td>
           <td>
+            <span
+              v-if="isGlobalDefaultBindingProvider(form.bindings[key].provider_id)"
+              class="binding-follow-hint"
+            >
+              跟随全局默认模型
+            </span>
             <select
-              v-if="bindingModelOptions(form.bindings[key].provider_id).length"
+              v-else-if="bindingModelOptions(form.bindings[key].provider_id).length"
               v-model="form.bindings[key].model"
               class="binding-select"
             >
@@ -423,6 +448,11 @@ onMounted(() => {
   color: var(--text-dim);
   font-family: var(--mono);
   margin-top: 2px;
+}
+
+.binding-follow-hint {
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 .binding-select,

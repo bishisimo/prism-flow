@@ -511,10 +511,77 @@ pub struct MatchRule {
     pub pattern: String,
 }
 
+/// 项目绑定中的虚拟 Provider：路由时解析为当前全局默认 Provider。
+pub const GLOBAL_DEFAULT_BINDING_PROVIDER_ID: &str = "__global_default__";
+
+pub fn is_global_default_binding_provider(provider_id: &str) -> bool {
+    provider_id == GLOBAL_DEFAULT_BINDING_PROVIDER_ID
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientBinding {
     pub provider_id: String,
     pub model: String,
+}
+
+impl ClientBinding {
+    /// 将绑定解析为实际 Provider 与模型；`requested_model` 非空且非 `unknown` 时优先使用。
+    pub fn resolve(
+        &self,
+        default_provider_id: &Option<String>,
+        default_model: &str,
+        requested_model: &str,
+    ) -> crate::error::AppResult<(String, String)> {
+        use crate::error::{AppError, AppResult};
+
+        let provider_id = if is_global_default_binding_provider(&self.provider_id) {
+            default_provider_id.clone().ok_or_else(|| {
+                AppError::Message("未配置全局默认 Provider".into())
+            })?
+        } else {
+            self.provider_id.clone()
+        };
+
+        let model = if !requested_model.is_empty() && requested_model != "unknown" {
+            requested_model.to_string()
+        } else if is_global_default_binding_provider(&self.provider_id)
+            && self.model.trim().is_empty()
+        {
+            default_model.to_string()
+        } else {
+            self.model.clone()
+        };
+
+        Ok((provider_id, model))
+    }
+}
+
+/// 将自动创建的项目配置恢复为虚拟全局默认绑定（各客户端绑定同一具体 Provider 时）。
+pub fn migrate_auto_created_global_default_bindings(config: &mut AppConfig) {
+    for profile in &mut config.project_profiles {
+        if !profile.auto_created {
+            continue;
+        }
+        let provider_ids: Vec<&str> = profile
+            .bindings
+            .values()
+            .map(|b| b.provider_id.as_str())
+            .collect();
+        if provider_ids.is_empty() {
+            continue;
+        }
+        let first = provider_ids[0];
+        if is_global_default_binding_provider(first) {
+            continue;
+        }
+        if !provider_ids.iter().all(|id| *id == first) {
+            continue;
+        }
+        for binding in profile.bindings.values_mut() {
+            binding.provider_id = GLOBAL_DEFAULT_BINDING_PROVIDER_ID.to_string();
+            binding.model.clear();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

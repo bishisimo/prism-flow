@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use parking_lot::RwLock;
 
 use crate::error::AppResult;
-use crate::models::AppConfig;
+use crate::models::{migrate_auto_created_global_default_bindings, AppConfig};
 
 pub struct ConfigStore {
     path: PathBuf,
@@ -13,7 +13,7 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     pub fn load(path: PathBuf) -> AppResult<Self> {
-        let config = if path.exists() {
+        let mut config = if path.exists() {
             let raw = fs::read_to_string(&path)?;
             serde_json::from_str(&raw)?
         } else {
@@ -22,11 +22,17 @@ impl ConfigStore {
                 ..Default::default()
             }
         };
+        migrate_auto_created_global_default_bindings(&mut config);
 
-        Ok(Self {
+        let existed = path.exists();
+        let store = Self {
             path,
             inner: RwLock::new(config),
-        })
+        };
+        if existed {
+            let _ = store.persist();
+        }
+        Ok(store)
     }
 
     pub fn read<F, T>(&self, f: F) -> T

@@ -315,8 +315,12 @@ impl AppState {
     }
 
     fn auto_create_profile_for_workspace(&self, workspace: &str) -> Option<ProjectProfile> {
-        let default_provider_id = self.config.read(|c| c.default_provider_id.clone())?;
-        let default_model = self.default_model();
+        if self
+            .config
+            .read(|c| c.default_provider_id.is_none())
+        {
+            return None;
+        }
         let dir_name = std::path::Path::new(workspace)
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -327,8 +331,8 @@ impl AppState {
             bindings.insert(
                 key.to_string(),
                 ClientBinding {
-                    provider_id: default_provider_id.clone(),
-                    model: default_model.clone(),
+                    provider_id: crate::models::GLOBAL_DEFAULT_BINDING_PROVIDER_ID.to_string(),
+                    model: String::new(),
                 },
             );
         }
