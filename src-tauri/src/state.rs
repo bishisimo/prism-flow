@@ -27,6 +27,7 @@ use crate::error::{AppError, AppResult};
 use crate::gateway::GatewayHandle;
 use crate::models::{
     AppSettings, ClaudeModelTier, ClientBinding, GatewayStatus, MatchRule, MatchRuleType,
+    ProviderSwitchMode,
     ProjectProfile, Provider, ProviderProtocol, RequestLogEntry, ResolvedRoute, RouteContext,
     UpsertProjectProfilePayload,
 };
@@ -53,6 +54,8 @@ pub struct AppState {
     pub app_handle: RwLock<Option<AppHandle>>,
     /// Claude Code session_id → 当前项目目录（由 CC Hook 上报，启动时从 DB 恢复）
     pub session_dirs: RwLock<HashMap<String, String>>,
+    /// 客户端会话 session_id → 首次命中的 provider_id（用于会话绑定模式）
+    pub session_provider_bindings: RwLock<HashMap<String, String>>,
     filter_reloader: Arc<dyn crate::FilterReloader>,
     pub debug_log_buffer: Arc<crate::debug_log::DebugLogBuffer>,
 }
@@ -70,6 +73,10 @@ impl AppState {
         let logs = LogStore::open(db_path)?;
         let session_dirs = logs.load_session_dirs().unwrap_or_else(|err| {
             tracing::warn!("Failed to restore session dirs from database: {err}");
+            HashMap::new()
+        });
+        let session_provider_bindings = logs.load_session_provider_bindings().unwrap_or_else(|err| {
+            tracing::warn!("Failed to restore session provider bindings from database: {err}");
             HashMap::new()
         });
         let http_client = Client::builder()
@@ -99,6 +106,7 @@ impl AppState {
             log_writer: tx,
             app_handle: RwLock::new(None),
             session_dirs: RwLock::new(session_dirs),
+            session_provider_bindings: RwLock::new(session_provider_bindings),
             filter_reloader,
             debug_log_buffer,
         })
@@ -245,6 +253,22 @@ impl AppState {
         self.session_dirs.read().get(session_id).cloned()
     }
 
+    pub fn bind_session_provider(&self, session_id: &str, provider_id: &str) {
+        let session_id = session_id.trim();
+        let provider_id = provider_id.trim();
+        if session_id.is_empty() || provider_id.is_empty() {
+            return;
+        }
+        self.session_provider_bindings
+            .write()
+            .entry(session_id.to_string())
+            .or_insert_with(|| provider_id.to_string());
+    }
+
+    pub fn session_provider(&self, session_id: &str) -> Option<String> {
+        self.session_provider_bindings.read().get(session_id).cloned()
+    }
+
     pub fn resolve_route(
         &self,
         ctx: &RouteContext,
@@ -272,7 +296,19 @@ impl AppState {
             });
             (r, hm)
         });
-        let route = route?;
+        let mut route = route?;
+
+        if matches!(self.settings().provider_switch_mode, ProviderSwitchMode::SessionBind) {
+            if let Some(session_id) = ctx.session_id.as_deref() {
+                if let Some(bound_provider_id) = self.session_provider(session_id) {
+                    if bound_provider_id != route.provider_id {
+                        route.provider_id = bound_provider_id;
+                    }
+                } else {
+                    self.bind_session_provider(session_id, &route.provider_id);
+                }
+            }
+        }
 
         // 当无 Profile 匹配但有 workspace 时，自动创建
         if route.profile_id.is_none() && !has_match {

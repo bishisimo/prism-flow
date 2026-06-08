@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NButton, NCheckbox, NForm, NFormItem, NInput, NInputNumber, NText } from "naive-ui";
+import { NButton, NCheckbox, NForm, NFormItem, NInput, NInputNumber, NSelect, NText } from "naive-ui";
 import type { AppSettings } from "../../types";
 
 defineProps<{
@@ -67,6 +67,27 @@ const emit = defineEmits<{
             开启后点击窗口关闭按钮会隐藏主窗口并从 Dock 移除，仅在菜单栏托盘保留；关闭此项则关闭窗口即退出应用
           </span>
         </label>
+      </section>
+
+      <section class="gateway-section">
+        <div class="section-header">
+          <svg class="section-icon" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/><path d="M12 8v8"/><path d="m8 12 4 4 4-4"/><path d="m8 12 4-4 4 4"/></svg>
+          <span class="section-title">Provider 切换模式</span>
+        </div>
+        <NForm label-placement="top" class="gateway-form">
+          <NFormItem label="会话与默认 Provider 的关系">
+            <NSelect
+              v-model:value="settings.provider_switch_mode"
+              :options="[
+                { label: '跟随默认（立即生效）', value: 'follow_default' },
+                { label: '会话绑定（推荐）', value: 'session_bind' },
+              ]"
+            />
+          </NFormItem>
+        </NForm>
+        <NText depth="3" class="settings-hint">
+          会话绑定模式下，同一 session_id 将固定使用首次命中的 Provider，不会因为默认 Provider 变更而切换。
+        </NText>
       </section>
 
       <section class="gateway-section">

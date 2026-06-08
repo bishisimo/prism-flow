@@ -42,6 +42,7 @@ const settings = reactive<AppSettings>({
   compress_details: false,
   gateway_debug_log: false,
   close_to_tray: true,
+  provider_switch_mode: "follow_default",
 });
 const gateway = ref<GatewayStatus | null>(null);
 const vaultStatus = ref<VaultStatus>({

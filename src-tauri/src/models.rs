@@ -230,6 +230,14 @@ pub enum AppearanceMode {
     System,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderSwitchMode {
+    #[default]
+    FollowDefault,
+    SessionBind,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub gateway_port: u16,
@@ -249,6 +257,9 @@ pub struct AppSettings {
     /// 关闭主窗口时隐藏到菜单栏托盘，而非退出应用。
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
+    /// 默认 Provider 变更时会话行为。
+    #[serde(default)]
+    pub provider_switch_mode: ProviderSwitchMode,
 }
 
 fn default_close_to_tray() -> bool {
@@ -266,6 +277,7 @@ impl Default for AppSettings {
             compress_details: false,
             gateway_debug_log: false,
             close_to_tray: true,
+            provider_switch_mode: ProviderSwitchMode::default(),
         }
     }
 }

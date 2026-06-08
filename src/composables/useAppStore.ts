@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   compress_details: false,
   gateway_debug_log: false,
   close_to_tray: true,
+  provider_switch_mode: "follow_default",
 };
 
 const DEFAULT_GATEWAY = (settings: AppSettings): GatewayStatus => ({

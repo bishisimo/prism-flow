@@ -1,3 +1,4 @@
+use chrono::{Local, TimeZone};
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, IsMenuItem, Menu, MenuBuilder, MenuItemBuilder,
            SubmenuBuilder},
@@ -6,6 +7,7 @@ use tauri::{
 };
 
 use crate::error::AppResult;
+use crate::models::{UsageSummaryQuery, UsageTotals};
 use crate::state::{AppState, SharedState};
 
 pub const TRAY_ID: &str = "main-tray";
@@ -17,6 +19,8 @@ const ID_QUIT: &str = "quit";
 const ID_MANUAL_CLEAR: &str = "manual_profile_clear";
 const ID_EMPTY_PROVIDERS: &str = "empty_providers";
 const ID_EMPTY_PROFILES: &str = "empty_profiles";
+const ID_USAGE_TODAY: &str = "tray_usage_today";
+const ID_USAGE_TOTAL: &str = "tray_usage_total";
 
 const PREFIX_DEFAULT_PROVIDER: &str = "default_provider:";
 const PREFIX_MANUAL_PROFILE: &str = "manual_profile:";
@@ -105,6 +109,15 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<Men
     };
     let gateway_toggle = MenuItemBuilder::with_id(ID_GATEWAY_TOGGLE, gateway_label).build(app)?;
 
+    let today_totals = state.usage_summary(today_usage_query()).totals;
+    let all_totals = state.usage_summary(UsageSummaryQuery::default()).totals;
+    let usage_today = MenuItemBuilder::with_id(ID_USAGE_TODAY, format_usage_line("今日", &today_totals))
+        .enabled(false)
+        .build(app)?;
+    let usage_total = MenuItemBuilder::with_id(ID_USAGE_TOTAL, format_usage_line("累计", &all_totals))
+        .enabled(false)
+        .build(app)?;
+
     let mut provider_checks: Vec<CheckMenuItem<R>> = Vec::new();
     for provider in &providers {
         let checked = default_provider_id.as_deref() == Some(provider.id.as_str());
@@ -178,6 +191,9 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<Men
         .item(&status_item)
         .item(&gateway_toggle)
         .separator()
+        .item(&usage_today)
+        .item(&usage_total)
+        .separator()
         .item(&provider_submenu)
         .item(&profile_submenu)
         .separator()
@@ -201,10 +217,9 @@ fn handle_menu_event(app: &AppHandle, id: &str, state: &SharedState) -> AppResul
         ID_OPEN_APP => show_main_window(app),
         ID_QUIT => {
             let state = state.clone();
-            let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let _ = state.gateway.stop().await;
-                app.exit(0);
+                std::process::exit(0);
             });
         }
         ID_MANUAL_CLEAR => {
@@ -223,7 +238,7 @@ fn handle_menu_event(app: &AppHandle, id: &str, state: &SharedState) -> AppResul
             };
             state.set_manual_profile(next)?;
         }
-        ID_STATUS | ID_EMPTY_PROVIDERS | ID_EMPTY_PROFILES => {}
+        ID_STATUS | ID_USAGE_TODAY | ID_USAGE_TOTAL | ID_EMPTY_PROVIDERS | ID_EMPTY_PROFILES => {}
         _ => tracing::debug!("unhandled tray menu id: {id}"),
     }
     Ok(())
@@ -278,4 +293,50 @@ fn attach_close_to_tray<R: Runtime>(window: WebviewWindow<R>, state: SharedState
 
 pub fn on_reopen(app: &AppHandle) {
     show_main_window(app);
+}
+
+fn today_usage_query() -> UsageSummaryQuery {
+    let now = Local::now();
+    let start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
+    let end = now.date_naive().and_hms_opt(23, 59, 59).unwrap();
+    let start_dt = Local.from_local_datetime(&start).single().unwrap();
+    let end_dt = Local.from_local_datetime(&end).single().unwrap();
+    UsageSummaryQuery {
+        start: Some(start_dt.to_rfc3339()),
+        end: Some(end_dt.to_rfc3339()),
+        ..Default::default()
+    }
+}
+
+fn format_usage_line(label: &str, totals: &UsageTotals) -> String {
+    format!(
+        "{label}：{} · {} tokens · {} 次",
+        format_usd(totals.estimated_cost_usd),
+        format_tokens(totals.total_tokens),
+        totals.request_count,
+    )
+}
+
+fn format_usd(usd: f64) -> String {
+    if usd >= 100.0 {
+        format!("${usd:.2}")
+    } else if usd >= 1.0 {
+        format!("${usd:.2}")
+    } else if usd >= 0.01 {
+        format!("${usd:.3}")
+    } else if usd > 0.0 {
+        format!("${usd:.4}")
+    } else {
+        "$0.00".to_string()
+    }
+}
+
+fn format_tokens(value: u64) -> String {
+    if value >= 1_000_000 {
+        format!("{:.1}M", value as f64 / 1_000_000.0)
+    } else if value >= 1_000 {
+        format!("{:.1}K", value as f64 / 1_000.0)
+    } else {
+        value.to_string()
+    }
 }

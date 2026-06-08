@@ -161,6 +161,7 @@ export interface GatewayStatus {
 }
 
 export type AppearanceMode = "light" | "dark" | "system";
+export type ProviderSwitchMode = "follow_default" | "session_bind";
 
 export interface AppSettings {
   gateway_port: number;
@@ -171,6 +172,7 @@ export interface AppSettings {
   compress_details: boolean;
   gateway_debug_log: boolean;
   close_to_tray: boolean;
+  provider_switch_mode: ProviderSwitchMode;
 }
 
 export interface RequestLogEntry {
