@@ -156,6 +156,7 @@ pub fn run() {
             commands::test_provider,
             commands::test_provider_draft,
             commands::get_request_logs,
+            commands::get_request_logs_grouped,
             commands::get_latest_test_logs,
             commands::get_request_log_detail,
             commands::get_client_setup,

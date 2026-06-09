@@ -299,8 +299,8 @@ fn today_usage_query() -> UsageSummaryQuery {
     let now = Local::now();
     let start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
     let end = now.date_naive().and_hms_opt(23, 59, 59).unwrap();
-    let start_dt = Local.from_local_datetime(&start).single().unwrap();
-    let end_dt = Local.from_local_datetime(&end).single().unwrap();
+    let start_dt = Local.from_local_datetime(&start).single().unwrap().to_utc();
+    let end_dt = Local.from_local_datetime(&end).single().unwrap().to_utc();
     UsageSummaryQuery {
         start: Some(start_dt.to_rfc3339()),
         end: Some(end_dt.to_rfc3339()),

@@ -602,6 +602,20 @@ impl AppState {
         (logs, count)
     }
 
+    /// 按对话（conversation_key）分页请求日志。
+    /// count 返回的是对话数而非条目数。
+    pub fn request_logs_by_conversation(&self, limit: usize, offset: usize) -> (Vec<RequestLogEntry>, i64) {
+        let count = self.logs.count_conversations().unwrap_or_else(|err| {
+            tracing::error!("Failed to count conversations: {err}");
+            0
+        });
+        let logs = self.logs.list_conversation_entries(limit, offset).unwrap_or_else(|err| {
+            tracing::error!("Failed to read conversation entries: {err}");
+            Vec::new()
+        });
+        (logs, count)
+    }
+
     pub fn recalculate_costs(&self) -> AppResult<u64> {
         let (providers, registry) = self.config.read(|config| {
             (config.providers.clone(), config.model_registry.clone())

@@ -267,6 +267,16 @@ pub fn get_request_logs(
 }
 
 #[tauri::command]
+pub fn get_request_logs_grouped(
+    state: tauri::State<'_, SharedState>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> PagedRequestLogs {
+    let (data, total) = state.request_logs_by_conversation(limit.unwrap_or(50), offset.unwrap_or(0));
+    PagedRequestLogs { data, total }
+}
+
+#[tauri::command]
 pub fn get_latest_test_logs(
     state: tauri::State<'_, SharedState>,
 ) -> AppResult<Vec<RequestLogEntry>> {

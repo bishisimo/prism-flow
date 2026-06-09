@@ -501,6 +501,34 @@ impl LogStore {
             .map_err(AppError::from)
     }
 
+    pub fn count_conversations(&self) -> AppResult<i64> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM request_logs GROUP BY COALESCE(conversation_key, id))",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(AppError::from)
+    }
+
+    /// 按对话（conversation_key）分页，确保同一对话的所有条目在同一页内。
+    /// 没有 conversation_key 的单条请求各自作为独立组。
+    pub fn list_conversation_entries(&self, limit: usize, offset: usize) -> AppResult<Vec<RequestLogEntry>> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let sql = format!(
+            "{LOG_SELECT} WHERE COALESCE(conversation_key, id) IN (\
+                SELECT COALESCE(conversation_key, id) AS gid \
+                FROM request_logs \
+                GROUP BY gid \
+                ORDER BY MAX(timestamp) DESC \
+                LIMIT ?1 OFFSET ?2\
+            ) ORDER BY timestamp DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![limit as i64, offset as i64], row_to_entry)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+    }
+
     #[allow(dead_code)]
     pub fn count_filtered(
         &self,

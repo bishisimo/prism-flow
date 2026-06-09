@@ -49,6 +49,8 @@ export const api = {
     backendInvoke<ProviderTestResult>("test_provider_draft", { payload }),
   getRequestLogs: (limit?: number, offset?: number) =>
     backendInvoke<PagedRequestLogs>("get_request_logs", { limit: limit ?? null, offset: offset ?? null }),
+  getRequestLogsGrouped: (limit?: number, offset?: number) =>
+    backendInvoke<PagedRequestLogs>("get_request_logs_grouped", { limit: limit ?? null, offset: offset ?? null }),
   getRequestLogDetail: (id: string) =>
     backendInvoke<RequestLogDetailView>("get_request_log_detail", { id }),
   getLatestTestLogs: () =>

@@ -27,14 +27,14 @@ const selectedProviderId = ref<string | null>(null);
 const selectedModel = ref<string | null>(null);
 
 const page = ref(1);
-const pageSize = ref(50);
-const totalLogs = ref(0);
+const pageSize = ref(20);
+const totalConversations = ref(0);
 
-const pageSizeOptions = [20, 50, 100, 200].map((v) => ({ label: `${v} 条/页`, value: v }));
+const pageSizeOptions = [10, 20, 50, 100].map((v) => ({ label: `${v} 个对话/页`, value: v }));
 
-const totalPages = computed(() => Math.max(1, Math.ceil(totalLogs.value / pageSize.value)));
+const totalPages = computed(() => Math.max(1, Math.ceil(totalConversations.value / pageSize.value)));
 const pageStart = computed(() => (page.value - 1) * pageSize.value + 1);
-const pageEnd = computed(() => Math.min(page.value * pageSize.value, totalLogs.value));
+const pageEnd = computed(() => Math.min(page.value * pageSize.value, totalConversations.value));
 
 const conversations = computed(() => groupLogsByConversation(logs.value));
 
@@ -192,11 +192,11 @@ watch(modelOptions, (options) => {
 async function refresh() {
   const offset = (page.value - 1) * pageSize.value;
   const [result, providerList] = await Promise.all([
-    api.getRequestLogs(pageSize.value, offset),
+    api.getRequestLogsGrouped(pageSize.value, offset),
     api.listProviders(),
   ]);
   logs.value = result.data;
-  totalLogs.value = result.total;
+  totalConversations.value = result.total;
   providers.value = providerList;
   syncSelectionAfterRefresh();
 }
@@ -372,7 +372,7 @@ defineExpose({ refresh });
 
           <div v-if="totalPages > 1" class="pagination-bar">
             <div class="pagination-info">
-              {{ pageStart }}–{{ pageEnd }} / {{ totalLogs }}
+              对话 {{ pageStart }}–{{ pageEnd }} / {{ totalConversations }}
             </div>
             <div class="pagination-controls">
               <button
