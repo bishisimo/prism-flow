@@ -14,6 +14,7 @@ import {
   presetsForProtocol,
   registryModelsForProtocol,
 } from "../providerPresets";
+import { formatTokenDisplay, parseTokenInput } from "../utils/tokenInput";
 import type {
   ClaudeModelTier,
   ModelDefinition,
@@ -54,6 +55,7 @@ const form = reactive<UpsertProviderPayload>({
   api_key: "",
   models: [{ registry_id: "" }],
   enabled: true,
+  proxy_url: "",
 });
 
 const isEditing = computed(() => Boolean(nav.providerEditId.value));
@@ -62,6 +64,22 @@ const pageTitle = computed(() => (isEditing.value ? "编辑 Provider" : "新建 
 const isAnthropicForm = computed(() => form.protocol === "anthropic_compatible");
 
 const activeTierSlot = computed(() => form.models.find((m) => m.tier === activeTier.value));
+
+const tierContextDisplay = computed({
+  get: () => formatTokenDisplay(activeTierSlot.value?.max_context),
+  set: (v: string) => {
+    const slot = activeTierSlot.value;
+    if (slot) slot.max_context = parseTokenInput(v);
+  },
+});
+
+function modelContextDisplay(index: number): string {
+  return formatTokenDisplay(form.models[index]?.max_context);
+}
+function setModelContext(index: number, raw: string) {
+  const model = form.models[index];
+  if (model) model.max_context = parseTokenInput(raw);
+}
 
 function syncAnthropicModels() {
   form.models = normalizeClaudeModels(form.models);
@@ -84,6 +102,7 @@ function applyProvider(provider: Provider) {
   }
   form.enabled = provider.enabled;
   storedHasKey.value = provider.has_api_key ?? false;
+  form.proxy_url = provider.proxy_url ?? "";
 }
 
 function resetCreateForm() {
@@ -94,6 +113,7 @@ function resetCreateForm() {
   form.api_key = "";
   form.models = [{ registry_id: "", pricing: emptyPricing() }];
   form.enabled = true;
+  form.proxy_url = "";
   storedHasKey.value = false;
 }
 
@@ -156,10 +176,12 @@ async function saveProvider() {
 
   try {
     saving.value = true;
+    const trimmedProxy = form.proxy_url?.trim();
     const saved = await api.upsertProvider({
       ...form,
       models,
       api_key: trimmedKey || undefined,
+      proxy_url: trimmedProxy || undefined,
     });
     if (!saved.has_api_key) {
       formNotice.value = "Provider 已保存，但 API Key 未写入凭证库，请重新填写密钥";
@@ -277,22 +299,22 @@ function onProtocolChange() {
 }
 
 function applyRegistryToModel(modelIndex: number, registryId: string) {
-  const def = registryModels.value.find((m) => m.id === registryId);
+  const def = registryModels.value.find((m) => m.model_ref === registryId);
   if (!def) return;
   const model = form.models[modelIndex];
   if (!model) return;
-  model.registry_id = def.id;
+  model.registry_id = def.model_ref;
   model.is_customized = false;
   model.pricing = def.pricing ? { ...def.pricing } : emptyPricing();
   model.max_context = undefined;
 }
 
 function applyRegistryToTier(tier: ClaudeModelTier, registryId: string) {
-  const def = registryModels.value.find((m) => m.id === registryId);
+  const def = registryModels.value.find((m) => m.model_ref === registryId);
   if (!def) return;
   const slot = form.models.find((m) => m.tier === tier);
   if (!slot) return;
-  slot.registry_id = def.id;
+  slot.registry_id = def.model_ref;
   slot.is_customized = false;
   slot.pricing = def.pricing ? { ...def.pricing } : emptyPricing();
   slot.max_context = undefined;
@@ -391,6 +413,14 @@ onMounted(() => {
               </span>
             </div>
           </label>
+          <label class="span-2">
+            代理地址（可选）
+            <input
+              v-model="form.proxy_url"
+              placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
+            />
+            <span class="proxy-hint">支持 HTTP / SOCKS5 代理，留空则直连上游</span>
+          </label>
         </div>
       </section>
 
@@ -440,20 +470,18 @@ onMounted(() => {
                 <option value="">— 手动配置 —</option>
                 <option
                   v-for="def in registryOptions"
-                  :key="def.id"
-                  :value="def.id"
+                  :key="def.model_ref"
+                  :value="def.model_ref"
                 >
-                  {{ def.id }}
+                  {{ def.name }}
                 </option>
               </select>
             </label>
             <label>
               上下文窗口
               <input
-                v-model.number="activeTierSlot.max_context"
-                type="number"
-                min="0"
-                step="1000"
+                v-model="tierContextDisplay"
+                type="text"
                 placeholder="留空则使用 provider 默认值"
               />
             </label>
@@ -536,8 +564,8 @@ onMounted(() => {
             <div class="model-card-main">
               <div class="model-field-grid">
                 <label>
-                  模型 ID
-                  <input v-model="model.registry_id" placeholder="上游 API 使用的模型标识符" />
+                  模型引用键
+                  <input v-model="model.registry_id" placeholder="注册表中的 model_ref" />
                 </label>
                 <label>
                   从注册表选择
@@ -548,28 +576,20 @@ onMounted(() => {
                     <option value="">— 手动配置 —</option>
                     <option
                       v-for="def in registryOptions"
-                      :key="def.id"
-                      :value="def.id"
+                      :key="def.model_ref"
+                      :value="def.model_ref"
                     >
-                      {{ def.id }}
+                      {{ def.name }}
                     </option>
                   </select>
                 </label>
                 <label>
-                  上游模型名
-                  <input
-                    v-model="model.upstream_id"
-                    placeholder="留空则使用注册表 ID"
-                  />
-                </label>
-                <label>
                   上下文窗口
                   <input
-                    v-model.number="model.max_context"
-                    type="number"
-                    min="0"
-                    step="1000"
-                    placeholder="留空则继承注册表"
+                    :value="modelContextDisplay(index)"
+                    type="text"
+                    placeholder="留空则继承注册表，支持 1M、200K 等格式"
+                    @input="setModelContext(index, ($event.target as HTMLInputElement).value)"
                   />
                 </label>
               </div>
@@ -839,6 +859,12 @@ onMounted(() => {
   border-radius: 999px;
   padding: 4px 12px;
   width: fit-content;
+}
+
+.proxy-hint {
+  font-size: 0.75rem;
+  color: var(--text-dim);
+  margin-top: 4px;
 }
 
 /* Tier tabs */

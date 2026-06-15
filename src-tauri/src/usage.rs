@@ -583,6 +583,8 @@ mod tests {
             status: 200,
             latency_ms: 100,
             error: None,
+            outcome: crate::models::RequestOutcome::Ok,
+            error_detail: None,
             input_tokens: Some(total / 2),
             output_tokens: Some(total / 2),
             total_tokens: Some(total),
@@ -608,7 +610,6 @@ mod tests {
             base_url: "https://example.com".into(),
             models: vec![ModelAlias {
                 registry_id: "gpt-4o".into(),
-                upstream_id: None,
                 tier: None,
                 is_customized: true,
                 pricing: Some(ModelPricing {
@@ -622,6 +623,7 @@ mod tests {
             capabilities: ProviderCapabilities::default(),
             enabled: true,
             has_api_key: true,
+            proxy_url: None,
         }
     }
 

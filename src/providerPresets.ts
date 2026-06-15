@@ -70,7 +70,6 @@ export const DEFAULT_BASE_URLS: Record<ProviderProtocol, string> = {
 export function cloneModel(model: ModelAlias): ModelAlias {
   return {
     registry_id: model.registry_id,
-    upstream_id: model.upstream_id,
     tier: model.tier,
     is_customized: model.is_customized,
     pricing: model.pricing ? { ...model.pricing } : emptyPricing(),
@@ -146,7 +145,6 @@ export function normalizeClaudeModels(models: ModelAlias[]): ModelAlias[] {
     byTier.set(tier, {
       tier,
       registry_id: model.registry_id,
-      upstream_id: model.upstream_id,
       is_customized: model.is_customized,
       pricing: model.pricing ? clonePricing(model.pricing) : emptyPricing(),
       max_context: model.max_context,
@@ -172,7 +170,6 @@ export function claudeModelsToPayload(models: ModelAlias[]): ModelAlias[] {
     .map((model) => ({
       tier: model.tier,
       registry_id: model.registry_id.trim(),
-      upstream_id: model.upstream_id,
       is_customized: model.is_customized,
       pricing: model.pricing ? { ...model.pricing } : emptyPricing(),
       max_context: model.max_context,
@@ -262,7 +259,7 @@ export function modelOptionsForProvider(provider: Provider | undefined): ModelOp
   const options: ModelOption[] = [];
 
   for (const model of provider.models) {
-    const id = model.upstream_id || model.registry_id;
+    const id = model.registry_id;
     if (!seen.has(id)) {
       seen.add(id);
       options.push({
@@ -291,7 +288,7 @@ export function formatModelList(provider: Provider): string {
   }
 
   return provider.models
-    .map((model) => model.upstream_id || model.registry_id)
+    .map((model) => model.registry_id)
     .join(" · ");
 }
 

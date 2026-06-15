@@ -24,6 +24,7 @@ pub async fn test_provider_upstream(
     provider: &Provider,
     api_key: &str,
     is_draft: bool,
+    client: &Client,
 ) -> ProviderProbeOutcome {
     let client_label = if is_draft {
         CLIENT_PROVIDER_TEST_DRAFT
@@ -60,9 +61,8 @@ pub async fn test_provider_upstream(
     }
 
     let started = Instant::now();
-    let client = Client::new();
 
-    probe_chat_request(&client, provider, api_key, started, client_label).await
+    probe_chat_request(client, provider, api_key, started, client_label).await
 }
 
 fn build_probe_record(
@@ -93,6 +93,7 @@ fn build_probe_record(
         detail.response = log_capture::capture_response(&path, response_body.as_bytes());
     }
 
+    let has_error = transport_error.is_some() || status >= 400 || status == 0;
     let mut entry = RequestLogEntry {
         id: Uuid::new_v4().to_string(),
         timestamp: Utc::now().to_rfc3339(),
@@ -113,6 +114,12 @@ fn build_probe_record(
                 None
             }
         }),
+        outcome: if has_error {
+            crate::models::RequestOutcome::Failed
+        } else {
+            crate::models::RequestOutcome::Ok
+        },
+        error_detail: None,
         input_tokens: None,
         output_tokens: None,
         total_tokens: None,
@@ -231,7 +238,7 @@ fn all_probe_models(provider: &Provider) -> Vec<String> {
                 .iter()
                 .find(|entry| entry.tier.as_ref() == Some(&tier))
             {
-                let id = alias.upstream_id.clone().unwrap_or_else(|| alias.registry_id.clone());
+                let id = alias.registry_id.clone();
                 if !id.is_empty() && !models.contains(&id) {
                     models.push(id);
                 }
@@ -239,7 +246,7 @@ fn all_probe_models(provider: &Provider) -> Vec<String> {
         }
     }
     for alias in &provider.models {
-        let id = alias.upstream_id.clone().unwrap_or_else(|| alias.registry_id.clone());
+        let id = alias.registry_id.clone();
         if !id.is_empty() && !models.contains(&id) {
             models.push(id);
         }
@@ -495,7 +502,6 @@ mod tests {
     fn make_test_alias(registry_id: &str, tier: Option<ClaudeModelTier>) -> ModelAlias {
         ModelAlias {
             registry_id: registry_id.into(),
-            upstream_id: None,
             tier,
             is_customized: false,
             pricing: None,
@@ -517,6 +523,7 @@ mod tests {
             capabilities: Default::default(),
             enabled: true,
             has_api_key: true,
+            proxy_url: None,
         };
 
         let models = all_probe_models(&provider);
@@ -534,6 +541,7 @@ mod tests {
             capabilities: Default::default(),
             enabled: true,
             has_api_key: true,
+            proxy_url: None,
         };
 
         let (url, body, _) =
@@ -554,6 +562,7 @@ mod tests {
             capabilities: Default::default(),
             enabled: true,
             has_api_key: true,
+            proxy_url: None,
         };
 
         let (url, body, _) =
@@ -579,6 +588,7 @@ mod tests {
             capabilities: Default::default(),
             enabled: true,
             has_api_key: true,
+            proxy_url: None,
         };
 
         let body = serde_json::json!({

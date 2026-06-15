@@ -133,6 +133,7 @@ pub async fn upsert_provider(
             capabilities: payload.capabilities.unwrap_or_default(),
             enabled: payload.enabled,
             has_api_key: false,
+            proxy_url: payload.proxy_url,
         };
         provider.has_api_key = has_stored_key;
 
@@ -188,7 +189,8 @@ pub async fn test_provider(
         Ok(key) => key,
         Err(err) => return Ok(failed_provider_test(err.to_string())),
     };
-    let outcome = diagnostics::probe_provider_upstream(&provider, &api_key, false).await;
+    let outcome =
+        diagnostics::probe_provider_upstream(&provider, &api_key, false, state.http_client_for_provider(&provider).as_ref()).await;
     if let Some((log, detail)) = outcome.log {
         state.append_log(log, detail);
     }
@@ -221,12 +223,11 @@ pub async fn test_provider_draft(
         capabilities: payload.capabilities.unwrap_or_default(),
         enabled: payload.enabled,
         has_api_key: true,
+        proxy_url: payload.proxy_url,
     };
 
-    let outcome = diagnostics::probe_provider_upstream(&provider, &api_key, true).await;
-    if let Some((log, detail)) = outcome.log {
-        state.append_log(log, detail);
-    }
+    let outcome =
+        diagnostics::probe_provider_upstream(&provider, &api_key, true, state.http_client_for_provider(&provider).as_ref()).await;
     Ok(outcome.result)
 }
 
@@ -539,14 +540,20 @@ pub fn upsert_model_definition(
     state: tauri::State<'_, SharedState>,
     payload: UpsertModelDefinitionPayload,
 ) -> AppResult<ModelDefinition> {
-    let model_id = payload.id.unwrap_or_default();
-    if model_id.is_empty() {
-        return Err(crate::error::AppError::Message("模型 ID 不能为空".into()));
+    let model_ref = payload.model_ref.trim().to_string();
+    if model_ref.is_empty() {
+        return Err(crate::error::AppError::Message("模型引用键不能为空".into()));
     }
+    let name = if payload.name.trim().is_empty() {
+        model_ref.clone()
+    } else {
+        payload.name.trim().to_string()
+    };
 
     state.config.write(|config| {
         let def = ModelDefinition {
-            id: model_id.clone(),
+            model_ref: model_ref.clone(),
+            name,
             group: payload.group,
             tags: payload.tags,
             pricing: payload.pricing,
@@ -557,7 +564,7 @@ pub fn upsert_model_definition(
             supports_vision: payload.supports_vision,
         };
 
-        if let Some(index) = config.model_registry.models.iter().position(|m| m.id == model_id) {
+        if let Some(index) = config.model_registry.models.iter().position(|m| m.model_ref == model_ref) {
             config.model_registry.models[index] = def.clone();
         } else {
             config.model_registry.models.push(def.clone());
@@ -573,18 +580,18 @@ pub fn delete_model_definition(
     id: String,
 ) -> AppResult<()> {
     state.config.write(|config| {
-        config.model_registry.models.retain(|m| m.id != id);
+        config.model_registry.models.retain(|m| m.model_ref != id);
         Ok(())
     })
 }
 
-/// 按模型 ID 的第一段（以 `-` 或 `_` 分割）自动分组
+/// 按模型名称的第一段（以 `-` 或 `_` 分割）自动分组
 #[tauri::command]
 pub fn auto_group_models(state: tauri::State<'_, SharedState>) -> AppResult<Vec<ModelDefinition>> {
     state.config.write(|config| {
         for def in &mut config.model_registry.models {
             let group = def
-                .id
+                .name
                 .split(|c: char| c == '-' || c == '_')
                 .next()
                 .filter(|s| !s.is_empty())

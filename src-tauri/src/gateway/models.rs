@@ -69,7 +69,6 @@ mod tests {
     fn make_alias(registry_id: &str, tier: Option<ClaudeModelTier>) -> ModelAlias {
         ModelAlias {
             registry_id: registry_id.into(),
-            upstream_id: None,
             tier,
             is_customized: false,
             pricing: None,
@@ -81,7 +80,8 @@ mod tests {
         ModelRegistry {
             models: vec![
                 ModelDefinition {
-                    id: "gpt-4o".into(),
+                    model_ref: "gpt-4o".into(),
+                    name: "gpt-4o".into(),
                     group: None,
                     tags: vec![],
                     pricing: None,
@@ -92,7 +92,8 @@ mod tests {
                     supports_vision: None,
                 },
                 ModelDefinition {
-                    id: "gpt-4.1".into(),
+                    model_ref: "gpt-4.1".into(),
+                    name: "gpt-4.1".into(),
                     group: None,
                     tags: vec![],
                     pricing: None,
@@ -119,6 +120,7 @@ mod tests {
             capabilities: ProviderCapabilities::default(),
             enabled: true,
             has_api_key: true,
+            proxy_url: None,
         }
     }
 

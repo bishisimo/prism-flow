@@ -14,7 +14,6 @@ export interface ModelPricing {
 
 export interface ModelAlias {
   registry_id: string;
-  upstream_id?: string;
   tier?: ClaudeModelTier;
   is_customized?: boolean;
   pricing?: ModelPricing;
@@ -22,7 +21,8 @@ export interface ModelAlias {
 }
 
 export interface ModelDefinition {
-  id: string;
+  model_ref: string;
+  name: string;
   group?: string;
   tags: string[];
   pricing?: ModelPricing;
@@ -38,7 +38,8 @@ export interface ModelRegistry {
 }
 
 export interface UpsertModelDefinitionPayload {
-  id?: string;
+  model_ref: string;
+  name: string;
   group?: string;
   tags?: string[];
   pricing?: ModelPricing;
@@ -65,6 +66,7 @@ export interface Provider {
   capabilities: ProviderCapabilities;
   enabled: boolean;
   has_api_key?: boolean;
+  proxy_url?: string;
 }
 
 export interface VaultStatus {
@@ -89,6 +91,7 @@ export interface UpsertProviderPayload {
   models: ModelAlias[];
   capabilities?: ProviderCapabilities;
   enabled: boolean;
+  proxy_url?: string;
 }
 
 export interface MatchRule {
@@ -175,6 +178,8 @@ export interface AppSettings {
   provider_switch_mode: ProviderSwitchMode;
 }
 
+export type RequestOutcome = "ok" | "partial" | "failed";
+
 export interface RequestLogEntry {
   id: string;
   timestamp: string;
@@ -189,6 +194,8 @@ export interface RequestLogEntry {
   status: number;
   latency_ms: number;
   error: string | null;
+  outcome?: "ok" | "partial" | "failed";
+  error_detail?: RequestErrorDetail | null;
   input_tokens: number | null;
   output_tokens: number | null;
   total_tokens: number | null;
@@ -203,6 +210,26 @@ export interface RequestLogEntry {
   is_multi_turn: boolean;
   upstream_connect_ms?: number | null;
   ttft_ms?: number | null;
+}
+
+export type ErrorLayer = "gateway" | "upstream" | "client";
+
+export type ErrorKind =
+  | "upstream_connect_failed"
+  | "upstream_timeout"
+  | "upstream_stream_aborted"
+  | "upstream_http_error"
+  | "gateway_transform_failed"
+  | "gateway_route_not_found"
+  | "client_invalid_request";
+
+export interface RequestErrorDetail {
+  layer: ErrorLayer;
+  kind: ErrorKind;
+  message: string;
+  upstream_status?: number | null;
+  upstream_url?: string | null;
+  bytes_sent_to_client?: number | null;
 }
 
 export interface PagedRequestLogs {

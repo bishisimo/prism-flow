@@ -7,8 +7,9 @@ use futures::StreamExt;
 
 use crate::error::AppError;
 use crate::gateway::log_capture::capture_response;
+use crate::gateway::stream_error::{apply_prism_flow_headers, UpstreamErrorTracker};
 use crate::gateway::usage::{extract_usage_from_json, StreamLogCapture, TokenUsage};
-use crate::models::{RequestLogDetailPayload, RequestLogEntry};
+use crate::models::{RequestLogDetailPayload, RequestLogEntry, RequestOutcome};
 use crate::state::SharedState;
 
 pub async fn wrap_logged_response(
@@ -19,23 +20,43 @@ pub async fn wrap_logged_response(
     stream: bool,
     response: Response,
 ) -> Result<Response, AppError> {
+    let request_id = entry.id.clone();
+
     if !response.status().is_success() {
+        entry.outcome = RequestOutcome::Failed;
         state.append_log(entry, detail.clone());
+        let mut response = response;
+        apply_prism_flow_headers(&mut response, &request_id);
         return Ok(response);
     }
 
     if stream && is_event_stream(&response) {
-        return Ok(wrap_streaming_response(state, entry, detail.clone(), path, response));
+        return Ok(wrap_streaming_response(
+            state,
+            entry,
+            detail.clone(),
+            path,
+            response,
+        ));
     }
 
+    let tracker = response
+        .extensions()
+        .get::<Arc<UpstreamErrorTracker>>()
+        .cloned();
     let (parts, body) = response.into_parts();
     let bytes = body_to_bytes(body).await?;
     if let Some(usage) = extract_usage_from_json(&bytes) {
         apply_usage(&mut entry, usage);
     }
     detail.response = capture_response(path, &bytes);
+    if let Some(tracker) = tracker {
+        apply_tracker_to_entry(&mut entry, &tracker);
+    }
     state.append_log(entry, detail.clone());
-    Ok(Response::from_parts(parts, Body::from(bytes)))
+    let mut response = Response::from_parts(parts, Body::from(bytes));
+    apply_prism_flow_headers(&mut response, &request_id);
+    Ok(response)
 }
 
 fn wrap_streaming_response(
@@ -45,6 +66,11 @@ fn wrap_streaming_response(
     path: &str,
     response: Response,
 ) -> Response {
+    let request_id = entry.id.clone();
+    let tracker = response
+        .extensions()
+        .get::<Arc<UpstreamErrorTracker>>()
+        .cloned();
     let (parts, body) = response.into_parts();
     let capture = Arc::new(Mutex::new(StreamLogCapture::new(path)));
     let capture_chunk = capture.clone();
@@ -70,12 +96,30 @@ fn wrap_streaming_response(
             }
             detail.response = cap.content_node();
         }
+        if let Some(tracker) = tracker {
+            apply_tracker_to_entry(&mut entry, &tracker);
+        }
         state_done.append_log(entry, detail);
         Ok(Bytes::new())
     });
 
     let combined = byte_stream.chain(finish_stream);
-    Response::from_parts(parts, Body::from_stream(combined))
+    let mut response = Response::from_parts(parts, Body::from_stream(combined));
+    apply_prism_flow_headers(&mut response, &request_id);
+    response
+}
+
+fn apply_tracker_to_entry(entry: &mut RequestLogEntry, tracker: &UpstreamErrorTracker) {
+    if let Some(mut detail) = tracker
+        .error
+        .lock()
+        .expect("upstream error tracker lock")
+        .clone()
+    {
+        let bytes = tracker.bytes_forwarded.load(std::sync::atomic::Ordering::Relaxed);
+        detail.bytes_sent_to_client = Some(bytes);
+        entry.apply_error_detail(detail, bytes);
+    }
 }
 
 pub fn apply_usage(entry: &mut RequestLogEntry, usage: TokenUsage) {

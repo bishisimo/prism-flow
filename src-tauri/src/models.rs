@@ -64,7 +64,7 @@ impl ClaudeModelTier {
         None
     }
 
-    pub fn discovery_id(self) -> &'static str {
+    pub fn discovery_id(&self) -> &'static str {
         match self {
             Self::Default => "claude",
             Self::Opus => "claude-opus",
@@ -87,11 +87,15 @@ pub struct ModelPricing {
 
 /// 全局模型定义（模型注册表中的规范描述）。
 ///
-/// `id` 就是上游 API 的模型名称（如 `gpt-4o`、`claude-sonnet-4-20250514`）。
+/// `model_ref` 是稳定引用键，Provider 通过 ModelAlias.registry_id 引用此键。
+/// `name` 是上游 API 的模型名称（如 `gpt-4o`、`claude-sonnet-4-20250514`），随版本迭代可变。
 /// `tags` 用于区分通用模型和渠道专属模型（如 `["channel:azure"]`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelDefinition {
-    pub id: String,
+    /// 稳定引用键，创建后不可变。Provider 的 ModelAlias.registry_id 指向此值。
+    pub model_ref: String,
+    /// 上游 API 认可的模型名称，发给上游的实际标识。随模型版本迭代可变。
+    pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(default)]
@@ -123,12 +127,14 @@ impl Default for ModelRegistry {
 }
 
 impl ModelRegistry {
-    pub fn get(&self, id: &str) -> Option<&ModelDefinition> {
-        self.models.iter().find(|m| m.id == id)
+    /// 按稳定引用键查找模型定义。
+    pub fn get(&self, model_ref: &str) -> Option<&ModelDefinition> {
+        self.models.iter().find(|m| m.model_ref == model_ref)
     }
 
-    pub fn find_by_alias(&self, name: &str) -> Option<&ModelDefinition> {
-        self.models.iter().find(|m| m.id == name)
+    /// 按上游 API 名称查找模型定义（兜底用）。
+    pub fn find_by_name(&self, name: &str) -> Option<&ModelDefinition> {
+        self.models.iter().find(|m| m.name == name)
     }
 
     /// 验证所有 provider 引用的 registry_id 是否有效，返回无效引用列表。
@@ -150,12 +156,9 @@ impl ModelRegistry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelAlias {
-    /// 引用 ModelRegistry 中的模型 ID（必填）。
+    /// 引用 ModelDefinition.model_ref（必填）。
     pub registry_id: String,
-    /// 上游实际请求的模型名；为 None 时使用注册表的 id。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upstream_id: Option<String>,
-    /// Anthropic tier 映射（可选）。
+    /// Anthropic tier 映射（下游约定：opus / sonnet / haiku / default）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<ClaudeModelTier>,
     /// false（默认）= 继承注册表的定价和上下文；true = 使用渠道自定义配置。
@@ -170,24 +173,34 @@ pub struct ModelAlias {
 }
 
 impl ModelAlias {
-    /// 获取该 alias 对应的上游模型 ID（发送给 provider 的实际模型名）。
+    /// 获取该 alias 对应的上游模型名称（发送给 provider 的实际模型名）。
+    /// 解析链：ModelDefinition.name → registry_id 兜底。
     pub fn effective_upstream_id<'a>(&'a self, registry: &'a ModelRegistry) -> &'a str {
-        if let Some(ref uid) = self.upstream_id {
-            return uid.as_str();
-        }
         registry
             .get(&self.registry_id)
-            .map(|d| d.id.as_str())
+            .map(|d| d.name.as_str())
             .unwrap_or(&self.registry_id)
     }
 
-    /// 获取该 alias 的所有可匹配名称。
+    /// 获取该 alias 的所有可匹配名称（用于匹配入站请求）。
+    /// 返回上游名称、model_ref（如果与 name 不同）、tier 发现名。
     pub fn matchable_names(&self, registry: &ModelRegistry) -> Vec<String> {
+        let mut names = Vec::new();
         if let Some(def) = registry.get(&self.registry_id) {
-            vec![def.id.clone()]
+            names.push(def.name.clone());
+            if def.model_ref != def.name {
+                names.push(def.model_ref.clone());
+            }
         } else {
-            vec![self.registry_id.clone()]
+            names.push(self.registry_id.clone());
         }
+        if let Some(ref tier) = self.tier {
+            let tid = tier.discovery_id().to_string();
+            if !names.contains(&tid) {
+                names.push(tid);
+            }
+        }
+        names
     }
 
     /// 解析该 alias 对应的上游上下文窗口（u64），用于会话视图与用量统计。
@@ -219,6 +232,9 @@ pub struct Provider {
     /// 是否已配置 API Key（持久化于 config，不存储密钥本身）。
     #[serde(default)]
     pub has_api_key: bool,
+    /// 上游请求代理地址（HTTP / SOCKS5），如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -282,6 +298,79 @@ impl Default for AppSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorLayer {
+    Gateway,
+    Upstream,
+    Client,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    UpstreamConnectFailed,
+    UpstreamTimeout,
+    UpstreamStreamAborted,
+    UpstreamHttpError,
+    GatewayTransformFailed,
+    GatewayRouteNotFound,
+    ClientInvalidRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestErrorDetail {
+    pub layer: ErrorLayer,
+    pub kind: ErrorKind,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_sent_to_client: Option<u64>,
+}
+
+impl RequestErrorDetail {
+    pub fn log_message(&self) -> String {
+        format!("{}/{}: {}", layer_slug(self.layer), kind_slug(self.kind), self.message)
+    }
+}
+
+fn layer_slug(layer: ErrorLayer) -> &'static str {
+    match layer {
+        ErrorLayer::Gateway => "gateway",
+        ErrorLayer::Upstream => "upstream",
+        ErrorLayer::Client => "client",
+    }
+}
+
+fn kind_slug(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::UpstreamConnectFailed => "upstream_connect_failed",
+        ErrorKind::UpstreamTimeout => "upstream_timeout",
+        ErrorKind::UpstreamStreamAborted => "upstream_stream_aborted",
+        ErrorKind::UpstreamHttpError => "upstream_http_error",
+        ErrorKind::GatewayTransformFailed => "gateway_transform_failed",
+        ErrorKind::GatewayRouteNotFound => "gateway_route_not_found",
+        ErrorKind::ClientInvalidRequest => "client_invalid_request",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestOutcome {
+    Ok,
+    Partial,
+    Failed,
+}
+
+impl Default for RequestOutcome {
+    fn default() -> Self {
+        Self::Ok
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestLogEntry {
     pub id: String,
@@ -299,6 +388,10 @@ pub struct RequestLogEntry {
     pub status: u16,
     pub latency_ms: u64,
     pub error: Option<String>,
+    #[serde(default)]
+    pub outcome: RequestOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<RequestErrorDetail>,
     #[serde(default)]
     pub input_tokens: Option<u64>,
     #[serde(default)]
@@ -331,6 +424,18 @@ pub struct RequestLogEntry {
     /// Time to first token (streaming) or total upstream latency (non-streaming).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttft_ms: Option<u64>,
+}
+
+impl RequestLogEntry {
+    pub fn apply_error_detail(&mut self, detail: RequestErrorDetail, bytes_forwarded: u64) {
+        self.outcome = if bytes_forwarded > 0 {
+            RequestOutcome::Partial
+        } else {
+            RequestOutcome::Failed
+        };
+        self.error = Some(detail.log_message());
+        self.error_detail = Some(detail);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -442,6 +547,9 @@ pub struct UpsertProviderPayload {
     pub models: Vec<ModelAlias>,
     pub capabilities: Option<ProviderCapabilities>,
     pub enabled: bool,
+    /// 上游请求代理地址（HTTP / SOCKS5），如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -544,7 +652,7 @@ impl ClientBinding {
         default_model: &str,
         requested_model: &str,
     ) -> crate::error::AppResult<(String, String)> {
-        use crate::error::{AppError, AppResult};
+        use crate::error::AppError;
 
         let provider_id = if is_global_default_binding_provider(&self.provider_id) {
             default_provider_id.clone().ok_or_else(|| {
@@ -594,6 +702,90 @@ pub fn migrate_auto_created_global_default_bindings(config: &mut AppConfig) {
             binding.model.clear();
         }
     }
+}
+
+/// 一次性启动迁移：v1 → v2
+///
+/// 在 JSON 层面将旧结构转为新结构：
+/// - ModelDefinition: `id` → `model_ref` + `name`
+/// - ModelAlias: 移除 `upstream_id`（如果指向不同于 registry 的名称，自动创建新的 ModelDefinition）
+/// - version: 1 → 2
+///
+/// 迁移完成后可安全删除此函数。
+pub fn migrate_config_v1_to_v2(raw: &str) -> Option<String> {
+    let mut v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let version = v.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
+    if version >= 2 {
+        return None;
+    }
+
+    // 收集需要新建的 ModelDefinition（从 alias.upstream_id 中提取）
+    let mut extra_defs: Vec<serde_json::Value> = Vec::new();
+
+    // 迁移 providers 中的 ModelAlias
+    if let Some(providers) = v.get_mut("providers").and_then(|p| p.as_array_mut()) {
+        for provider in providers {
+            if let Some(models) = provider.get_mut("models").and_then(|m| m.as_array_mut()) {
+                for alias in models {
+                    // 提取 upstream_id
+                    let upstream = alias.get("upstream_id").and_then(|u| u.as_str()).map(String::from);
+                    let registry_id = alias
+                        .get("registry_id")
+                        .and_then(|r| r.as_str())
+                        .unwrap_or("")
+                        .to_string();
+
+                    if let Some(uid) = upstream {
+                        if !uid.is_empty() && uid != registry_id {
+                            // upstream_id 指向另一个模型，需要为其创建 ModelDefinition
+                            extra_defs.push(serde_json::json!({
+                                "model_ref": uid,
+                                "name": uid
+                            }));
+                        }
+                    }
+
+                    // 移除 upstream_id
+                    if let Some(obj) = alias.as_object_mut() {
+                        obj.remove("upstream_id");
+                    }
+                }
+            }
+        }
+    }
+
+    // 迁移 model_registry 中的 ModelDefinition: id → model_ref + name
+    if let Some(registry) = v.get_mut("model_registry") {
+        if let Some(models) = registry.get_mut("models").and_then(|m| m.as_array_mut()) {
+            for def in models.iter_mut() {
+                if let Some(obj) = def.as_object_mut() {
+                    if let Some(id_val) = obj.remove("id") {
+                        let id_str = id_val.as_str().unwrap_or("").to_string();
+                        obj.entry("model_ref".to_string()).or_insert(id_val);
+                        obj.entry("name".to_string())
+                            .or_insert(serde_json::Value::String(id_str));
+                    }
+                }
+            }
+            // 追加从 upstream_id 提取的额外定义（去重）
+            for extra in &extra_defs {
+                let ref_key = extra.get("model_ref").and_then(|r| r.as_str()).unwrap_or("");
+                let already_exists = models.iter().any(|m| {
+                    m.get("model_ref").and_then(|r| r.as_str()) == Some(ref_key)
+                });
+                if !already_exists {
+                    models.push(extra.clone());
+                }
+            }
+        }
+    }
+
+    // 更新版本号
+    if let Some(version) = v.get_mut("version") {
+        *version = serde_json::json!(2);
+    }
+
+    serde_json::to_string_pretty(&v).ok()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -876,7 +1068,10 @@ pub struct CostRecalcPreviewItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpsertModelDefinitionPayload {
-    pub id: Option<String>,
+    /// 稳定引用键（创建时必填，编辑时用于匹配已有定义）。
+    pub model_ref: String,
+    /// 上游 API 认可的模型名称。
+    pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(default)]

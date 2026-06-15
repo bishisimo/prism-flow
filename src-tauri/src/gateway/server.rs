@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use tokio::sync::RwLock as AsyncRwLock;
 use tokio::task::JoinHandle;
 use tower_http::trace::TraceLayer;
@@ -43,6 +44,7 @@ impl GatewayHandle {
 
         let app = Router::new()
             .merge(handlers::routes())
+            .layer(DefaultBodyLimit::max(100 * 1024 * 1024)) // 100 MiB
             .layer(TraceLayer::new_for_http())
             .with_state(state);
 

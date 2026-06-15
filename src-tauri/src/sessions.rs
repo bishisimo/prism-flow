@@ -247,7 +247,7 @@ fn resolve_max_context(
         }
 
         // 兜底：按名称在注册表中查找
-        if let Some(def) = registry.find_by_alias(model_name) {
+        if let Some(def) = registry.find_by_name(model_name) {
             if let Some(ctx) = def.max_context {
                 return ctx as u64;
             }
@@ -257,7 +257,7 @@ fn resolve_max_context(
     }
 
     // No provider — try registry only
-    if let Some(def) = registry.find_by_alias(model_name) {
+    if let Some(def) = registry.find_by_name(model_name) {
         return def.max_context.unwrap_or(128_000) as u64;
     }
 

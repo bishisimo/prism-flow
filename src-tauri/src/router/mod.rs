@@ -1,6 +1,25 @@
 use crate::error::{AppError, AppResult};
 use crate::models::{MatchRuleType, ProjectProfile, ResolvedRoute, RouteContext};
 
+/// 全局正则缓存，避免每次路由匹配时重新编译。
+static REGEX_CACHE: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<String, regex::Regex>>> =
+    std::sync::OnceLock::new();
+
+fn cached_regex(pattern: &str) -> Option<regex::Regex> {
+    let cache = REGEX_CACHE.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+    let mut map = cache.lock();
+    if let Some(re) = map.get(pattern) {
+        return Some(re.clone());
+    }
+    match regex::Regex::new(pattern) {
+        Ok(re) => {
+            map.insert(pattern.to_string(), re.clone());
+            Some(re)
+        }
+        Err(_) => None,
+    }
+}
+
 pub fn resolve_route(
     profiles: &[ProjectProfile],
     manual_profile_id: &Option<String>,
@@ -181,9 +200,9 @@ fn git_remote_url(workspace: &str) -> Result<String, AppError> {
 }
 
 fn regex_match(pattern: &str, text: &str) -> bool {
-    regex::Regex::new(pattern)
+    cached_regex(pattern)
         .map(|re| re.is_match(text))
-        .unwrap_or_else(|_| text.contains(pattern))
+        .unwrap_or_else(|| text.contains(pattern))
 }
 
 #[cfg(test)]

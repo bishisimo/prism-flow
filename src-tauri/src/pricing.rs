@@ -77,7 +77,7 @@ fn resolve_pricing<'a>(
     // 兜底：按名称在注册表中查找
     let needle = model_name.trim();
     if !needle.is_empty() {
-        if let Some(def) = registry.find_by_alias(needle) {
+        if let Some(def) = registry.find_by_name(needle) {
             if let Some(pricing) = configured_pricing(def.pricing.as_ref()) {
                 return Some(pricing);
             }
@@ -190,7 +190,6 @@ mod tests {
     ) -> crate::models::ModelAlias {
         crate::models::ModelAlias {
             registry_id: registry_id.into(),
-            upstream_id: None,
             tier: None,
             is_customized,
             pricing,
@@ -201,7 +200,8 @@ mod tests {
     fn registry_with_gpt4o(pricing: Option<ModelPricing>) -> ModelRegistry {
         ModelRegistry {
             models: vec![ModelDefinition {
-                id: "gpt-4o".into(),
+                model_ref: "gpt-4o".into(),
+                name: "gpt-4o".into(),
                 group: None,
                 tags: vec![],
                 pricing,
@@ -231,6 +231,7 @@ mod tests {
             capabilities: ProviderCapabilities::default(),
             enabled: true,
             has_api_key: true,
+            proxy_url: None,
         };
         // 匹配 registry_id
         assert!(resolve_pricing(&provider, "gpt-4o", &registry).is_some());
@@ -255,6 +256,7 @@ mod tests {
             capabilities: ProviderCapabilities::default(),
             enabled: true,
             has_api_key: true,
+            proxy_url: None,
         };
         let pricing = resolve_pricing(&provider, "gpt-4o", &registry).unwrap();
         assert_eq!(pricing.input_per_million, 5.0);
@@ -286,6 +288,7 @@ mod tests {
             capabilities: ProviderCapabilities::default(),
             enabled: true,
             has_api_key: true,
+            proxy_url: None,
         };
         let pricing = resolve_pricing(&provider, "gpt-4o", &registry).unwrap();
         assert_eq!(pricing.input_per_million, 1.0);

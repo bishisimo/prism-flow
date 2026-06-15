@@ -154,8 +154,11 @@ onMounted(refresh);
             </tr>
           </thead>
           <tbody>
-            <tr v-for="def in group.models" :key="def.id">
-              <td><code class="model-id">{{ def.id }}</code></td>
+            <tr v-for="def in group.models" :key="def.model_ref">
+              <td>
+                <code class="model-id">{{ def.name }}</code>
+                <span v-if="def.model_ref !== def.name" class="model-ref-hint">{{ def.model_ref }}</span>
+              </td>
               <td>
                 <span v-for="tag in (def.tags ?? [])" :key="tag" class="chip chip-tag">{{ tag }}</span>
                 <span v-if="!(def.tags ?? []).length" class="text-dim">—</span>
@@ -170,8 +173,8 @@ onMounted(refresh);
               </td>
               <td>
                 <div class="btn-row">
-                  <button class="btn btn-sm" type="button" @click="nav.openModelRegistryEdit(def.id)">编辑</button>
-                  <button class="btn btn-sm btn-ghost" type="button" @click="removeModel(def.id)">删除</button>
+                  <button class="btn btn-sm" type="button" @click="nav.openModelRegistryEdit(def.model_ref)">编辑</button>
+                  <button class="btn btn-sm btn-ghost" type="button" @click="removeModel(def.model_ref)">删除</button>
                 </div>
               </td>
             </tr>
@@ -305,6 +308,7 @@ onMounted(refresh);
 .registry-table tbody tr { transition: background var(--transition); }
 
 .model-id { font-family: var(--mono); font-size: 0.84rem; color: var(--text); font-weight: 500; }
+.model-ref-hint { display: block; font-family: var(--mono); font-size: 0.7rem; color: var(--text-dim); margin-top: 2px; opacity: 0.7; }
 .mono { font-family: var(--mono); font-size: 0.84rem; }
 .text-dim { color: var(--text-dim); font-size: 0.82rem; }
 

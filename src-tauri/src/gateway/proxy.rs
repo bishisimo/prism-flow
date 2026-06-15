@@ -15,6 +15,10 @@ use crate::gateway::rectifier::{
     openai_to_anthropic_request, openai_to_anthropic_response, responses_to_chat_completions,
     AnthropicToOpenAiStream, ChatToResponsesStream, OpenAiToAnthropicStream,
 };
+use crate::gateway::stream_error::{
+    attach_tracker, build_upstream_error_json_response, classify_upstream_error,
+    graceful_upstream_error_stream, StreamErrorFormat, UpstreamErrorTracker,
+};
 use crate::models::ProviderProtocol;
 
 /// Latency metrics collected during upstream request forwarding.
@@ -43,13 +47,23 @@ pub async fn forward_openai_chat(
     let body_bytes = serde_json::to_vec(body)?;
 
     let connect_start = Instant::now();
-    let upstream = client
+    let upstream = match client
         .post(url)
         .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
         .header(header::CONTENT_TYPE, "application/json")
         .body(body_bytes)
         .send()
-        .await?;
+        .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            let detail = classify_upstream_error(&err.to_string(), Some(base_url));
+            return Ok(build_upstream_error_json_response(
+                StreamErrorFormat::OpenAiChat,
+                &detail,
+            ));
+        }
+    };
     let connect_ms = connect_start.elapsed().as_millis() as u64;
 
     if let Some(m) = metrics {
@@ -57,7 +71,7 @@ pub async fn forward_openai_chat(
         m.ttft_ms = connect_ms;
     }
 
-    build_passthrough_response(upstream, stream).await
+    build_passthrough_response(upstream, stream, StreamErrorFormat::OpenAiChat, base_url).await
 }
 
 pub async fn forward_anthropic_messages(
@@ -72,14 +86,24 @@ pub async fn forward_anthropic_messages(
     let body_bytes = serde_json::to_vec(body)?;
 
     let connect_start = Instant::now();
-    let upstream = client
+    let upstream = match client
         .post(url)
         .header("x-api-key", api_key)
         .header("anthropic-version", "2023-06-01")
         .header(header::CONTENT_TYPE, "application/json")
         .body(body_bytes)
         .send()
-        .await?;
+        .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            let detail = classify_upstream_error(&err.to_string(), Some(base_url));
+            return Ok(build_upstream_error_json_response(
+                StreamErrorFormat::AnthropicMessages,
+                &detail,
+            ));
+        }
+    };
     let connect_ms = connect_start.elapsed().as_millis() as u64;
 
     if let Some(m) = metrics {
@@ -87,7 +111,7 @@ pub async fn forward_anthropic_messages(
         m.ttft_ms = connect_ms;
     }
 
-    build_passthrough_response(upstream, stream).await
+    build_passthrough_response(upstream, stream, StreamErrorFormat::AnthropicMessages, base_url).await
 }
 
 /// Claude Code（Anthropic 入站）→ OpenAI Provider
@@ -104,13 +128,23 @@ pub async fn anthropic_to_openai_proxy(
     let url = format!("{}/chat/completions", normalize_base(base_url));
 
     let connect_start = Instant::now();
-    let upstream = client
+    let upstream = match client
         .post(url)
         .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
         .header(header::CONTENT_TYPE, "application/json")
         .body(openai_body)
         .send()
-        .await?;
+        .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            let detail = classify_upstream_error(&err.to_string(), Some(base_url));
+            return Ok(build_upstream_error_json_response(
+                StreamErrorFormat::AnthropicMessages,
+                &detail,
+            ));
+        }
+    };
     let connect_ms = connect_start.elapsed().as_millis() as u64;
 
     if let Some(m) = metrics {
@@ -119,7 +153,7 @@ pub async fn anthropic_to_openai_proxy(
     }
 
     if stream {
-        return build_openai_to_anthropic_stream_response(upstream, mapped_model).await;
+        return build_openai_to_anthropic_stream_response(upstream, mapped_model, base_url).await;
     }
 
     let status = upstream.status();
@@ -146,14 +180,24 @@ pub async fn openai_to_anthropic_proxy(
     let url = format!("{}/messages", normalize_anthropic_base(base_url));
 
     let connect_start = Instant::now();
-    let upstream = client
+    let upstream = match client
         .post(url)
         .header("x-api-key", api_key)
         .header("anthropic-version", "2023-06-01")
         .header(header::CONTENT_TYPE, "application/json")
         .body(anthropic_body)
         .send()
-        .await?;
+        .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            let detail = classify_upstream_error(&err.to_string(), Some(base_url));
+            return Ok(build_upstream_error_json_response(
+                StreamErrorFormat::OpenAiChat,
+                &detail,
+            ));
+        }
+    };
     let connect_ms = connect_start.elapsed().as_millis() as u64;
 
     if let Some(m) = metrics {
@@ -162,7 +206,7 @@ pub async fn openai_to_anthropic_proxy(
     }
 
     if stream {
-        return build_anthropic_to_openai_stream_response(upstream, mapped_model).await;
+        return build_anthropic_to_openai_stream_response(upstream, mapped_model, base_url).await;
     }
 
     let status = upstream.status();
@@ -191,13 +235,23 @@ pub async fn responses_proxy(
             let chat_body = responses_to_chat_completions(body, mapped_model, stream)?;
             let url = format!("{}/chat/completions", normalize_base(base_url));
             let connect_start = Instant::now();
-            let upstream = client
+            let upstream = match client
                 .post(url)
                 .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(chat_body)
                 .send()
-                .await?;
+                .await
+            {
+                Ok(resp) => resp,
+                Err(err) => {
+                    let detail = classify_upstream_error(&err.to_string(), Some(base_url));
+                    return Ok(build_upstream_error_json_response(
+                        StreamErrorFormat::OpenAiResponses,
+                        &detail,
+                    ));
+                }
+            };
             let connect_ms = connect_start.elapsed().as_millis() as u64;
             if let Some(m) = metrics {
                 m.upstream_connect_ms = connect_ms;
@@ -205,7 +259,8 @@ pub async fn responses_proxy(
             }
 
             if stream {
-                return build_chat_to_responses_stream_response(upstream, mapped_model).await;
+                return build_chat_to_responses_stream_response(upstream, mapped_model, base_url)
+                    .await;
             }
 
             let status = upstream.status();
@@ -222,14 +277,24 @@ pub async fn responses_proxy(
             let anthropic_body = openai_to_anthropic_request(&chat_value, mapped_model, stream)?;
             let url = format!("{}/messages", normalize_anthropic_base(base_url));
             let connect_start2 = Instant::now();
-            let upstream = client
+            let upstream = match client
                 .post(url)
                 .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(anthropic_body)
                 .send()
-                .await?;
+                .await
+            {
+                Ok(resp) => resp,
+                Err(err) => {
+                    let detail = classify_upstream_error(&err.to_string(), Some(base_url));
+                    return Ok(build_upstream_error_json_response(
+                        StreamErrorFormat::OpenAiResponses,
+                        &detail,
+                    ));
+                }
+            };
             let connect_ms = connect_start2.elapsed().as_millis() as u64;
             if let Some(m) = metrics {
                 m.upstream_connect_ms = connect_ms;
@@ -237,7 +302,8 @@ pub async fn responses_proxy(
             }
 
             if stream {
-                return build_anthropic_to_responses_stream_response(upstream, mapped_model).await;
+                return build_anthropic_to_responses_stream_response(upstream, mapped_model, base_url)
+                    .await;
             }
 
             let status = upstream.status();
@@ -255,6 +321,7 @@ pub async fn responses_proxy(
 async fn build_chat_to_responses_stream_response(
     upstream: reqwest::Response,
     model: &str,
+    upstream_url: &str,
 ) -> Result<Response, AppError> {
     let status = StatusCode::from_u16(upstream.status().as_u16())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -265,12 +332,56 @@ async fn build_chat_to_responses_stream_response(
     }
 
     let transformer = Arc::new(Mutex::new(ChatToResponsesStream::new(model.to_string())));
-    stream_with_transformer(upstream, transformer, status, false).await
+    stream_with_transformer(
+        upstream,
+        transformer,
+        status,
+        false,
+        StreamErrorFormat::OpenAiResponses,
+        upstream_url,
+    )
+    .await
+}
+
+struct AnthropicToResponsesPipeline {
+    anthropic: AnthropicToOpenAiStream,
+    responses: ChatToResponsesStream,
+}
+
+impl AnthropicToResponsesPipeline {
+    fn new(model: String) -> Self {
+        Self {
+            anthropic: AnthropicToOpenAiStream::new(model.clone()),
+            responses: ChatToResponsesStream::new(model),
+        }
+    }
+}
+
+impl StreamTransformer for AnthropicToResponsesPipeline {
+    fn push_chunk(&mut self, chunk: &[u8]) -> Vec<String> {
+        let openai_chunks = self.anthropic.push_chunk(chunk);
+        let mut out = Vec::new();
+        for openai_chunk in openai_chunks {
+            out.extend(self.responses.push_chunk(openai_chunk.as_bytes()));
+        }
+        out
+    }
+
+    fn drain_finish(&mut self) -> Vec<String> {
+        let openai_chunks = self.anthropic.drain_finish();
+        let mut out = Vec::new();
+        for chunk in openai_chunks {
+            out.extend(self.responses.push_chunk(chunk.as_bytes()));
+        }
+        out.extend(self.responses.drain_finish());
+        out
+    }
 }
 
 async fn build_anthropic_to_responses_stream_response(
     upstream: reqwest::Response,
     model: &str,
+    upstream_url: &str,
 ) -> Result<Response, AppError> {
     let status = StatusCode::from_u16(upstream.status().as_u16())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -280,72 +391,22 @@ async fn build_anthropic_to_responses_stream_response(
         return build_error_passthrough(status.as_u16(), bytes.to_vec());
     }
 
-    struct Pipeline {
-        anthropic: AnthropicToOpenAiStream,
-        responses: ChatToResponsesStream,
-    }
+    let transformer = Arc::new(Mutex::new(AnthropicToResponsesPipeline::new(
+        model.to_string(),
+    )));
+    stream_with_transformer(
+        upstream,
+        transformer,
+        status,
+        false,
+        StreamErrorFormat::OpenAiResponses,
+        upstream_url,
+    )
+    .await
+}
 
-    impl Pipeline {
-        fn push_chunk(&mut self, chunk: &[u8]) -> Vec<String> {
-            let openai_chunks = self.anthropic.push_chunk(chunk);
-            let mut out = Vec::new();
-            for openai_chunk in openai_chunks {
-                out.extend(self.responses.push_chunk(openai_chunk.as_bytes()));
-            }
-            out
-        }
-
-        fn drain_finish(&mut self) -> Vec<String> {
-            let openai_chunks = self.anthropic.drain_finish();
-            let mut out = Vec::new();
-            for chunk in openai_chunks {
-                out.extend(self.responses.push_chunk(chunk.as_bytes()));
-            }
-            out.extend(self.responses.drain_finish());
-            out
-        }
-    }
-
-    let transformer = Arc::new(Mutex::new(Pipeline {
-        anthropic: AnthropicToOpenAiStream::new(model.to_string()),
-        responses: ChatToResponsesStream::new(model.to_string()),
-    }));
-
-    let tr_chunk = transformer.clone();
-    let tr_done = transformer;
-
-    let byte_stream = upstream.bytes_stream().flat_map(move |chunk_result| {
-        let events = match chunk_result {
-            Ok(chunk) => {
-                let mut tr = tr_chunk.lock().expect("stream transformer lock");
-                tr.push_chunk(&chunk)
-            }
-            Err(err) => {
-                return futures::stream::once(async move {
-                    Err::<Bytes, std::io::Error>(std::io::Error::other(err.to_string()))
-                })
-                .boxed();
-            }
-        };
-        futures::stream::iter(events.into_iter().map(|event| Ok(Bytes::from(event)))).boxed()
-    });
-
-    let finish_stream = futures::stream::iter({
-        let mut tr = tr_done.lock().expect("stream transformer lock");
-        tr.drain_finish()
-    })
-    .map(|event| Ok(Bytes::from(event)));
-
-    let combined = byte_stream.chain(finish_stream);
-
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-
-    let mut response = Response::new(Body::from_stream(combined));
-    *response.status_mut() = status;
-    *response.headers_mut() = headers;
-    Ok(response)
+fn new_upstream_tracker() -> Arc<UpstreamErrorTracker> {
+    Arc::new(UpstreamErrorTracker::default())
 }
 
 async fn stream_with_transformer<T>(
@@ -353,35 +414,51 @@ async fn stream_with_transformer<T>(
     transformer: Arc<Mutex<T>>,
     status: StatusCode,
     anthropic_headers: bool,
+    error_format: StreamErrorFormat,
+    upstream_url: &str,
 ) -> Result<Response, AppError>
 where
     T: Send + 'static,
     T: StreamTransformer,
 {
+    let tracker = new_upstream_tracker();
     let tr_chunk = transformer.clone();
     let tr_done = transformer;
+    let tracker_chunk = tracker.clone();
+    let tracker_err = tracker.clone();
+    let url = upstream_url.to_string();
 
     let byte_stream = upstream.bytes_stream().flat_map(move |chunk_result| {
-        let events = match chunk_result {
+        match chunk_result {
             Ok(chunk) => {
-                let mut tr = tr_chunk.lock().expect("stream transformer lock");
-                tr.push_chunk(&chunk)
+                tracker_chunk.record_bytes(chunk.len());
+                let events = {
+                    let mut tr = tr_chunk.lock().expect("stream transformer lock");
+                    tr.push_chunk(&chunk)
+                };
+                futures::stream::iter(events.into_iter().map(|event| Ok(Bytes::from(event)))).boxed()
             }
-            Err(err) => {
-                return futures::stream::once(async move {
-                    Err::<Bytes, std::io::Error>(std::io::Error::other(err.to_string()))
-                })
-                .boxed();
-            }
-        };
-        futures::stream::iter(events.into_iter().map(|event| Ok(Bytes::from(event)))).boxed()
+            Err(err) => graceful_upstream_error_stream(
+                error_format,
+                &tracker_err,
+                &err.to_string(),
+                Some(&url),
+            )
+            .boxed(),
+        }
     });
 
-    let finish_stream = futures::stream::iter({
-        let mut tr = tr_done.lock().expect("stream transformer lock");
-        tr.drain_finish()
-    })
-    .map(|event| Ok(Bytes::from(event)));
+    let tracker_finish = tracker.clone();
+    let finish_stream = futures::stream::once(async move {
+        if tracker_finish.has_error() {
+            return Ok(Bytes::new());
+        }
+        let events = {
+            let mut tr = tr_done.lock().expect("stream transformer lock");
+            tr.drain_finish()
+        };
+        Ok(Bytes::from(events.join("")))
+    });
 
     let combined = byte_stream.chain(finish_stream);
 
@@ -398,6 +475,7 @@ where
     let mut response = Response::new(Body::from_stream(combined));
     *response.status_mut() = status;
     *response.headers_mut() = headers;
+    attach_tracker(&mut response, tracker);
     Ok(response)
 }
 
@@ -436,6 +514,7 @@ impl StreamTransformer for ChatToResponsesStream {
 async fn build_openai_to_anthropic_stream_response(
     upstream: reqwest::Response,
     model: &str,
+    upstream_url: &str,
 ) -> Result<Response, AppError> {
     let status = StatusCode::from_u16(upstream.status().as_u16())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -446,50 +525,21 @@ async fn build_openai_to_anthropic_stream_response(
     }
 
     let transformer = Arc::new(Mutex::new(OpenAiToAnthropicStream::new(model.to_string())));
-    let tr_chunk = transformer.clone();
-    let tr_done = transformer;
-
-    let byte_stream = upstream.bytes_stream().flat_map(move |chunk_result| {
-        let events = match chunk_result {
-            Ok(chunk) => {
-                let mut tr = tr_chunk.lock().expect("stream transformer lock");
-                tr.push_chunk(&chunk)
-            }
-            Err(err) => {
-                return futures::stream::once(async move {
-                    Err::<Bytes, std::io::Error>(std::io::Error::other(err.to_string()))
-                })
-                .boxed();
-            }
-        };
-        futures::stream::iter(events.into_iter().map(|event| Ok(Bytes::from(event)))).boxed()
-    });
-
-    let finish_stream = futures::stream::iter({
-        let mut tr = tr_done.lock().expect("stream transformer lock");
-        tr.drain_finish()
-    })
-    .map(|event| Ok(Bytes::from(event)));
-
-    let combined = byte_stream.chain(finish_stream);
-
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    headers.insert(
-        "anthropic-version",
-        HeaderValue::from_static("2023-06-01"),
-    );
-
-    let mut response = Response::new(Body::from_stream(combined));
-    *response.status_mut() = status;
-    *response.headers_mut() = headers;
-    Ok(response)
+    stream_with_transformer(
+        upstream,
+        transformer,
+        status,
+        true,
+        StreamErrorFormat::AnthropicMessages,
+        upstream_url,
+    )
+    .await
 }
 
 async fn build_anthropic_to_openai_stream_response(
     upstream: reqwest::Response,
     model: &str,
+    upstream_url: &str,
 ) -> Result<Response, AppError> {
     let status = StatusCode::from_u16(upstream.status().as_u16())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -500,46 +550,22 @@ async fn build_anthropic_to_openai_stream_response(
     }
 
     let transformer = Arc::new(Mutex::new(AnthropicToOpenAiStream::new(model.to_string())));
-    let tr_chunk = transformer.clone();
-    let tr_done = transformer;
-
-    let byte_stream = upstream.bytes_stream().flat_map(move |chunk_result| {
-        let events = match chunk_result {
-            Ok(chunk) => {
-                let mut tr = tr_chunk.lock().expect("stream transformer lock");
-                tr.push_chunk(&chunk)
-            }
-            Err(err) => {
-                return futures::stream::once(async move {
-                    Err::<Bytes, std::io::Error>(std::io::Error::other(err.to_string()))
-                })
-                .boxed();
-            }
-        };
-        futures::stream::iter(events.into_iter().map(|event| Ok(Bytes::from(event)))).boxed()
-    });
-
-    let finish_stream = futures::stream::iter({
-        let mut tr = tr_done.lock().expect("stream transformer lock");
-        tr.drain_finish()
-    })
-    .map(|event| Ok(Bytes::from(event)));
-
-    let combined = byte_stream.chain(finish_stream);
-
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-
-    let mut response = Response::new(Body::from_stream(combined));
-    *response.status_mut() = status;
-    *response.headers_mut() = headers;
-    Ok(response)
+    stream_with_transformer(
+        upstream,
+        transformer,
+        status,
+        false,
+        StreamErrorFormat::OpenAiChat,
+        upstream_url,
+    )
+    .await
 }
 
 async fn build_passthrough_response(
     upstream: reqwest::Response,
     stream: bool,
+    error_format: StreamErrorFormat,
+    upstream_url: &str,
 ) -> Result<Response, AppError> {
     let status = StatusCode::from_u16(upstream.status().as_u16())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -553,9 +579,26 @@ async fn build_passthrough_response(
     }
 
     if stream {
-        let byte_stream = upstream
-            .bytes_stream()
-            .map(|chunk| chunk.map_err(|err| std::io::Error::other(err.to_string())));
+        let tracker = new_upstream_tracker();
+        let tracker_chunk = tracker.clone();
+        let tracker_err = tracker.clone();
+        let url = upstream_url.to_string();
+
+        let byte_stream = upstream.bytes_stream().flat_map(move |chunk_result| {
+            match chunk_result {
+                Ok(chunk) => {
+                    tracker_chunk.record_bytes(chunk.len());
+                    futures::stream::once(async move { Ok(chunk) }).boxed()
+                }
+                Err(err) => graceful_upstream_error_stream(
+                    error_format,
+                    &tracker_err,
+                    &err.to_string(),
+                    Some(&url),
+                )
+                .boxed(),
+            }
+        });
 
         let body = Body::from_stream(byte_stream);
         let mut response = Response::new(body);
@@ -569,6 +612,7 @@ async fn build_passthrough_response(
             );
         }
 
+        attach_tracker(&mut response, tracker);
         return Ok(response);
     }
 

@@ -50,6 +50,8 @@ pub struct AppState {
     pub logs: LogStore,
     pub gateway: GatewayHandle,
     pub http_client: Client,
+    /// 按 proxy_url 缓存的带代理 HTTP 客户端。
+    proxy_clients: RwLock<HashMap<String, Arc<Client>>>,
     log_writer: Sender<(RequestLogEntry, crate::models::RequestLogDetailPayload)>,
     pub app_handle: RwLock<Option<AppHandle>>,
     /// Claude Code session_id → 当前项目目录（由 CC Hook 上报，启动时从 DB 恢复）
@@ -81,7 +83,7 @@ impl AppState {
         });
         let http_client = Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(300))
+            .read_timeout(Duration::from_secs(600))
             .build()
             .expect("failed to build HTTP client");
         let (tx, rx) = std::sync::mpsc::channel();
@@ -103,6 +105,7 @@ impl AppState {
             logs,
             gateway: GatewayHandle::new(),
             http_client,
+            proxy_clients: RwLock::new(HashMap::new()),
             log_writer: tx,
             app_handle: RwLock::new(None),
             session_dirs: RwLock::new(session_dirs),
@@ -126,6 +129,50 @@ impl AppState {
     pub fn notify_gateway_changed(&self) {
         self.emit_gateway_status();
         self.refresh_tray();
+    }
+
+    /// 根据 Provider 的 proxy_url 返回对应的 HTTP 客户端；无代理时返回全局客户端。
+    pub fn http_client_for_provider(&self, provider: &crate::models::Provider) -> Arc<Client> {
+        let Some(ref proxy_url) = provider.proxy_url else {
+            return Arc::new(self.http_client.clone());
+        };
+        let proxy_url = proxy_url.trim();
+        if proxy_url.is_empty() {
+            return Arc::new(self.http_client.clone());
+        }
+        // 快速读路径：缓存命中
+        {
+            let cache = self.proxy_clients.read();
+            if let Some(client) = cache.get(proxy_url) {
+                return client.clone();
+            }
+        }
+        // 构建带代理的客户端
+        match reqwest::Proxy::all(proxy_url) {
+            Ok(proxy) => {
+                match Client::builder()
+                    .proxy(proxy)
+                    .connect_timeout(Duration::from_secs(15))
+                    .read_timeout(Duration::from_secs(600))
+                    .build()
+                {
+                    Ok(client) => {
+                        let client = Arc::new(client);
+                        let mut cache = self.proxy_clients.write();
+                        cache.insert(proxy_url.to_string(), client.clone());
+                        client
+                    }
+                    Err(err) => {
+                        tracing::warn!("Failed to build proxy client for {proxy_url}: {err}");
+                        Arc::new(self.http_client.clone())
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!("Invalid proxy URL {proxy_url}: {err}");
+                Arc::new(self.http_client.clone())
+            }
+        }
     }
 
     pub fn emit_gateway_status(&self) {
@@ -375,7 +422,7 @@ impl AppState {
 
         let profile = ProjectProfile {
             id: Uuid::new_v4().to_string(),
-            name: format!("{dir_name} (自动)"),
+            name: dir_name.clone(),
             project_dir: Some(workspace.to_string()),
             match_rule: MatchRule {
                 rule_type: MatchRuleType::PathPrefix,

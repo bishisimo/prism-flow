@@ -3,14 +3,16 @@ import { computed, onMounted, reactive, ref, watch } from "vue";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
 import type { UpsertModelDefinitionPayload } from "../types";
+import { formatTokenDisplay, parseTokenInput } from "../utils/tokenInput";
 
 const nav = useNavigation();
 const loading = ref(false);
 const saving = ref(false);
 const formNotice = ref("");
 
-const form = reactive<UpsertModelDefinitionPayload & { id: string }>({
-  id: "",
+const form = reactive<UpsertModelDefinitionPayload>({
+  model_ref: "",
+  name: "",
   group: undefined,
   tags: [],
   pricing: { input_per_million: 0, output_per_million: 0 },
@@ -18,8 +20,18 @@ const form = reactive<UpsertModelDefinitionPayload & { id: string }>({
 
 const isEditing = computed(() => Boolean(nav.modelRegistryEditId.value));
 
+const contextDisplay = computed({
+  get: () => formatTokenDisplay(form.max_context),
+  set: (v: string) => { form.max_context = parseTokenInput(v); },
+});
+const outputDisplay = computed({
+  get: () => formatTokenDisplay(form.max_output),
+  set: (v: string) => { form.max_output = parseTokenInput(v); },
+});
+
 function resetCreateForm() {
-  form.id = "";
+  form.model_ref = "";
+  form.name = "";
   form.group = undefined;
   form.tags = [];
   form.pricing = { input_per_million: 0, output_per_million: 0 };
@@ -30,8 +42,9 @@ function resetCreateForm() {
   form.supports_vision = undefined;
 }
 
-function applyDefinition(def: { id: string; group?: string; tags: string[]; pricing?: { input_per_million: number; output_per_million: number; cache_read_per_million?: number; cache_write_per_million?: number }; max_context?: number; max_output?: number; supports_streaming?: boolean; supports_tools?: boolean; supports_vision?: boolean }) {
-  form.id = def.id;
+function applyDefinition(def: { model_ref: string; name: string; group?: string; tags: string[]; pricing?: { input_per_million: number; output_per_million: number; cache_read_per_million?: number; cache_write_per_million?: number }; max_context?: number; max_output?: number; supports_streaming?: boolean; supports_tools?: boolean; supports_vision?: boolean }) {
+  form.model_ref = def.model_ref;
+  form.name = def.name;
   form.group = def.group;
   form.tags = [...(def.tags ?? [])];
   form.pricing = def.pricing
@@ -56,7 +69,7 @@ async function loadForm() {
     }
 
     const models = await api.listModelDefinitions();
-    const def = models.find((m) => m.id === editId);
+    const def = models.find((m) => m.model_ref === editId);
     if (!def) {
       formNotice.value = "模型定义不存在或已被删除";
       return;
@@ -70,8 +83,12 @@ async function loadForm() {
 }
 
 async function saveForm() {
-  if (!form.id.trim()) {
-    formNotice.value = "模型 ID 不能为空";
+  if (!form.model_ref.trim()) {
+    formNotice.value = "模型引用键不能为空";
+    return;
+  }
+  if (!form.name.trim()) {
+    formNotice.value = "上游模型名称不能为空";
     return;
   }
 
@@ -79,7 +96,11 @@ async function saveForm() {
   formNotice.value = "";
 
   try {
-    await api.upsertModelDefinition({ ...form, id: form.id.trim() });
+    await api.upsertModelDefinition({
+      ...form,
+      model_ref: form.model_ref.trim(),
+      name: form.name.trim(),
+    });
     nav.closeModelRegistryEdit();
   } catch (err) {
     formNotice.value = err instanceof Error ? err.message : String(err);
@@ -109,7 +130,7 @@ onMounted(() => {
     <div class="page-header">
       <button class="btn btn-sm" type="button" @click="nav.closeModelRegistryEdit()">← 返回列表</button>
       <h2 class="page-title">{{ isEditing ? "编辑模型定义" : "添加模型定义" }}</h2>
-      <span v-if="isEditing" class="edit-badge">{{ nav.modelRegistryEditId.value }}</span>
+      <span v-if="isEditing" class="edit-badge">{{ nav.modelRegistryEditId.value }} → {{ form.name }}</span>
     </div>
 
     <div v-if="loading" class="empty">加载中…</div>
@@ -123,15 +144,22 @@ onMounted(() => {
           </span>
           <div>
             <div class="section-title">基本信息</div>
-            <div class="section-sub">模型 ID 对应上游 API 的模型名称（如 gpt-4o、claude-sonnet-4-20250514）</div>
+            <div class="section-sub">模型引用键用于 Provider 绑定，上游名称是发给 API 的实际标识</div>
           </div>
         </div>
         <div class="form-grid">
           <label>
-            模型 ID（上游 API 名称）
+            模型引用键（model_ref）
             <input
-              v-model="form.id"
+              v-model="form.model_ref"
               :disabled="isEditing"
+              placeholder="例如 gpt-4o、claude-sonnet-v4"
+            />
+          </label>
+          <label>
+            上游模型名称（name）
+            <input
+              v-model="form.name"
               placeholder="例如 gpt-4o、claude-sonnet-4-20250514"
             />
           </label>
@@ -157,11 +185,11 @@ onMounted(() => {
           </label>
           <label>
             上下文窗口
-            <input v-model.number="form.max_context" type="number" min="0" step="1000" placeholder="例如 200000" />
+            <input v-model="contextDisplay" type="text" placeholder="例如 200K、1M、128000" />
           </label>
           <label>
             最大输出 tokens
-            <input v-model.number="form.max_output" type="number" min="0" step="1000" placeholder="例如 16000" />
+            <input v-model="outputDisplay" type="text" placeholder="例如 16K、200K、32000" />
           </label>
         </div>
       </section>

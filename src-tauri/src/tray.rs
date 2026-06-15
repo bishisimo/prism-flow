@@ -297,10 +297,18 @@ pub fn on_reopen(app: &AppHandle) {
 
 fn today_usage_query() -> UsageSummaryQuery {
     let now = Local::now();
-    let start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
-    let end = now.date_naive().and_hms_opt(23, 59, 59).unwrap();
-    let start_dt = Local.from_local_datetime(&start).single().unwrap().to_utc();
-    let end_dt = Local.from_local_datetime(&end).single().unwrap().to_utc();
+    let date = now.date_naive();
+    // 用当天第一/最后一秒构造查询范围；用 earliest/latest 处理夏令时歧义
+    let start_dt = date
+        .and_hms_opt(0, 0, 0)
+        .and_then(|dt| Local.from_local_datetime(&dt).earliest())
+        .unwrap_or(now)
+        .to_utc();
+    let end_dt = date
+        .and_hms_opt(23, 59, 59)
+        .and_then(|dt| Local.from_local_datetime(&dt).latest())
+        .unwrap_or(now)
+        .to_utc();
     UsageSummaryQuery {
         start: Some(start_dt.to_rfc3339()),
         end: Some(end_dt.to_rfc3339()),

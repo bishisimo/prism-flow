@@ -6,6 +6,7 @@ mod proxy;
 mod rectifier;
 mod response_log;
 mod server;
+mod stream_error;
 mod usage;
 
 pub use response_log::apply_usage;

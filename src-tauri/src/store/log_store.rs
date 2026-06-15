@@ -15,13 +15,14 @@ pub struct DbSizeBreakdown {
     pub log_count: i64,
 }
 
-const SCHEMA_VERSION: i32 = 11;
+const SCHEMA_VERSION: i32 = 12;
 
 const LOG_SELECT: &str = "
     SELECT
         id, timestamp, method, path, client, workspace,
         profile_id, provider_id, model, requested_model, status, latency_ms,
-        error, input_tokens, output_tokens, total_tokens,
+        error, outcome, error_detail_json,
+        input_tokens, output_tokens, total_tokens,
         cache_read_tokens, cache_write_tokens, estimated_cost_usd,
         conversation_key, client_session_id, thread_id,
         message_count, turn_number, is_multi_turn,
@@ -171,12 +172,13 @@ impl LogStore {
             INSERT INTO request_logs (
                 id, timestamp, method, path, client, workspace,
                 profile_id, provider_id, model, requested_model, status, latency_ms,
-                error, input_tokens, output_tokens, total_tokens,
+                error, outcome, error_detail_json,
+                input_tokens, output_tokens, total_tokens,
                 cache_read_tokens, cache_write_tokens, estimated_cost_usd,
                 conversation_key, client_session_id, thread_id,
                 message_count, turn_number, is_multi_turn,
                 upstream_connect_ms, ttft_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
             ",
             params![
                 entry.id,
@@ -192,6 +194,8 @@ impl LogStore {
                 entry.status,
                 entry.latency_ms,
                 entry.error,
+                outcome_to_str(entry.outcome),
+                error_detail_json(entry.error_detail.as_ref())?,
                 entry.input_tokens,
                 entry.output_tokens,
                 entry.total_tokens,
@@ -898,14 +902,14 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(
         "
         UPDATE client_sessions SET workspace = NULL
-        WHERE workspace IN ('/tmp', '/private/tmp', '/private/var/folders/1c/xq02wsln6nddr6q9s96pyqfc0000gn/T')
+        WHERE workspace IN ('/tmp', '/private/tmp')
            OR workspace LIKE '/tmp/%'
            OR workspace LIKE '/private/tmp/%'
            OR workspace LIKE '/private/var/folders/%/T'
            OR workspace LIKE '/var/tmp/%'
            OR workspace LIKE '%appdata/local/temp%';
         UPDATE request_logs SET workspace = NULL
-        WHERE workspace IN ('/tmp', '/private/tmp', '/private/var/folders/1c/xq02wsln6nddr6q9s96pyqfc0000gn/T')
+        WHERE workspace IN ('/tmp', '/private/tmp')
            OR workspace LIKE '/tmp/%'
            OR workspace LIKE '/private/tmp/%'
            OR workspace LIKE '/private/var/folders/%/T'
@@ -914,6 +918,12 @@ fn migrate(conn: &Connection) -> AppResult<()> {
         ",
     )?;
 
+    // v12: 请求结果归因字段
+    add_column("ALTER TABLE request_logs ADD COLUMN outcome TEXT NOT NULL DEFAULT 'ok'")?;
+    add_column("ALTER TABLE request_logs ADD COLUMN error_detail_json TEXT")?;
+    add_column("ALTER TABLE request_logs ADD COLUMN requested_model TEXT")?;
+
+    ensure_columns(conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
@@ -958,6 +968,12 @@ fn ensure_columns(conn: &Connection) -> AppResult<()> {
     }
     if !has_column("request_logs", "requested_model") {
         add_column("ALTER TABLE request_logs ADD COLUMN requested_model TEXT")?;
+    }
+    if !has_column("request_logs", "outcome") {
+        add_column("ALTER TABLE request_logs ADD COLUMN outcome TEXT NOT NULL DEFAULT 'ok'")?;
+    }
+    if !has_column("request_logs", "error_detail_json") {
+        add_column("ALTER TABLE request_logs ADD COLUMN error_detail_json TEXT")?;
     }
 
     // One-time recompute: fix total_tokens that was missing cache_read + cache_write
@@ -1094,6 +1110,7 @@ fn conversation_row_mapper(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversa
 }
 
 fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestLogEntry> {
+    let error_detail_json: Option<String> = row.get(14)?;
     Ok(RequestLogEntry {
         id: row.get(0)?,
         timestamp: row.get(1)?,
@@ -1108,21 +1125,50 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestLogEntry> {
         status: row.get::<_, i64>(10)? as u16,
         latency_ms: row.get::<_, i64>(11)? as u64,
         error: row.get(12)?,
-        input_tokens: row.get(13)?,
-        output_tokens: row.get(14)?,
-        total_tokens: row.get(15)?,
-        cache_read_tokens: row.get(16)?,
-        cache_write_tokens: row.get(17)?,
-        estimated_cost_usd: row.get(18)?,
-        conversation_key: row.get(19)?,
-        client_session_id: row.get(20)?,
-        thread_id: row.get(21)?,
-        message_count: row.get::<_, i64>(22)? as u32,
-        turn_number: row.get::<_, i64>(23)? as u32,
-        is_multi_turn: row.get::<_, i64>(24)? != 0,
-        upstream_connect_ms: row.get::<_, Option<i64>>(25)?.map(|v| v as u64),
-        ttft_ms: row.get::<_, Option<i64>>(26)?.map(|v| v as u64),
+        outcome: parse_outcome(row.get::<_, Option<String>>(13)?.as_deref()),
+        error_detail: parse_error_detail(error_detail_json.as_deref()),
+        input_tokens: row.get(15)?,
+        output_tokens: row.get(16)?,
+        total_tokens: row.get(17)?,
+        cache_read_tokens: row.get(18)?,
+        cache_write_tokens: row.get(19)?,
+        estimated_cost_usd: row.get(20)?,
+        conversation_key: row.get(21)?,
+        client_session_id: row.get(22)?,
+        thread_id: row.get(23)?,
+        message_count: row.get::<_, i64>(24)? as u32,
+        turn_number: row.get::<_, i64>(25)? as u32,
+        is_multi_turn: row.get::<_, i64>(26)? != 0,
+        upstream_connect_ms: row.get::<_, Option<i64>>(27)?.map(|v| v as u64),
+        ttft_ms: row.get::<_, Option<i64>>(28)?.map(|v| v as u64),
     })
+}
+
+fn outcome_to_str(outcome: crate::models::RequestOutcome) -> &'static str {
+    match outcome {
+        crate::models::RequestOutcome::Ok => "ok",
+        crate::models::RequestOutcome::Partial => "partial",
+        crate::models::RequestOutcome::Failed => "failed",
+    }
+}
+
+fn parse_outcome(raw: Option<&str>) -> crate::models::RequestOutcome {
+    match raw.unwrap_or("ok") {
+        "partial" => crate::models::RequestOutcome::Partial,
+        "failed" => crate::models::RequestOutcome::Failed,
+        _ => crate::models::RequestOutcome::Ok,
+    }
+}
+
+fn error_detail_json(detail: Option<&crate::models::RequestErrorDetail>) -> AppResult<Option<String>> {
+    match detail {
+        Some(d) => Ok(Some(serde_json::to_string(d)?)),
+        None => Ok(None),
+    }
+}
+
+fn parse_error_detail(raw: Option<&str>) -> Option<crate::models::RequestErrorDetail> {
+    raw.and_then(|json| serde_json::from_str(json).ok())
 }
 
 #[cfg(test)]
@@ -1145,6 +1191,8 @@ mod tests {
             status: 200,
             latency_ms: 42,
             error: None,
+            outcome: crate::models::RequestOutcome::Ok,
+            error_detail: None,
             input_tokens: Some(10),
             output_tokens: Some(5),
             total_tokens: Some(15),

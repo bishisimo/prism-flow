@@ -117,10 +117,12 @@ async fn chat_completions(
     }
 
     let mut proxy_metrics = ProxyMetrics::default();
+    let client = state.http_client_for_provider(&provider);
+    let client = client.as_ref();
     let result = match provider.protocol {
         ProviderProtocol::OpenAiCompatible => {
             proxy::forward_openai_chat(
-                &state.http_client,
+                client,
                 &provider.base_url,
                 &api_key,
                 &parsed,
@@ -131,7 +133,7 @@ async fn chat_completions(
         }
         ProviderProtocol::AnthropicCompatible => {
             proxy::openai_to_anthropic_proxy(
-                &state.http_client,
+                client,
                 &provider.base_url,
                 &api_key,
                 &parsed,
@@ -187,8 +189,10 @@ async fn responses_create(
     let parsed: Value = serde_json::from_slice(&body)?;
 
     let mut proxy_metrics = ProxyMetrics::default();
+    let client = state.http_client_for_provider(&provider);
+    let client = client.as_ref();
     let result = proxy::responses_proxy(
-        &state.http_client,
+        client,
         &provider.base_url,
         &api_key,
         provider.protocol.clone(),
@@ -248,14 +252,16 @@ async fn anthropic_messages(
     }
 
     let mut proxy_metrics = ProxyMetrics::default();
+    let client = state.http_client_for_provider(&provider);
+    let client = client.as_ref();
     let result = match provider.protocol {
         ProviderProtocol::AnthropicCompatible => {
-            proxy::forward_anthropic_messages(&state.http_client, &provider.base_url, &api_key, &parsed, stream, Some(&mut proxy_metrics))
+            proxy::forward_anthropic_messages(client, &provider.base_url, &api_key, &parsed, stream, Some(&mut proxy_metrics))
                 .await
         }
         ProviderProtocol::OpenAiCompatible => {
             proxy::anthropic_to_openai_proxy(
-                &state.http_client,
+                client,
                 &provider.base_url,
                 &api_key,
                 &parsed,
@@ -336,6 +342,11 @@ fn build_log_entry(
     detail: &crate::models::RequestLogDetailPayload,
     proxy_metrics: &ProxyMetrics,
 ) -> RequestLogEntry {
+    let outcome = if error.is_some() {
+        crate::models::RequestOutcome::Failed
+    } else {
+        crate::models::RequestOutcome::Ok
+    };
     RequestLogEntry {
         id: Uuid::new_v4().to_string(),
         timestamp: Utc::now().to_rfc3339(),
@@ -350,6 +361,8 @@ fn build_log_entry(
         status,
         latency_ms,
         error,
+        outcome,
+        error_detail: None,
         input_tokens: None,
         output_tokens: None,
         total_tokens: None,

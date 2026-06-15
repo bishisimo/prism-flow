@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use parking_lot::RwLock;
 
 use crate::error::AppResult;
-use crate::models::{migrate_auto_created_global_default_bindings, AppConfig};
+use crate::models::{migrate_auto_created_global_default_bindings, migrate_config_v1_to_v2, AppConfig};
 
 pub struct ConfigStore {
     path: PathBuf,
@@ -13,18 +13,27 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     pub fn load(path: PathBuf) -> AppResult<Self> {
-        let mut config = if path.exists() {
+        let existed = path.exists();
+        let mut config = if existed {
             let raw = fs::read_to_string(&path)?;
-            serde_json::from_str(&raw)?
+            // 一次性迁移：v1 → v2（model_ref + name 重构）
+            if let Some(migrated) = migrate_config_v1_to_v2(&raw) {
+                // 写回迁移后的 JSON，后续加载直接走新格式
+                let tmp_path = path.with_extension("json.tmp");
+                fs::write(&tmp_path, &migrated)?;
+                fs::rename(&tmp_path, &path)?;
+                serde_json::from_str(&migrated)?
+            } else {
+                serde_json::from_str(&raw)?
+            }
         } else {
             AppConfig {
-                version: 1,
+                version: 2,
                 ..Default::default()
             }
         };
         migrate_auto_created_global_default_bindings(&mut config);
 
-        let existed = path.exists();
         let store = Self {
             path,
             inner: RwLock::new(config),
@@ -56,7 +65,9 @@ impl ConfigStore {
             fs::create_dir_all(parent)?;
         }
         let raw = serde_json::to_string_pretty(&*self.inner.read())?;
-        fs::write(&self.path, raw)?;
+        let tmp_path = self.path.with_extension("json.tmp");
+        fs::write(&tmp_path, &raw)?;
+        fs::rename(&tmp_path, &self.path)?;
         Ok(())
     }
 }

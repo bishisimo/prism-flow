@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
@@ -33,7 +34,7 @@ impl DebugLogBuffer {
 
     pub fn push(&self, entry: DebugLogEntry) {
         {
-            let mut entries = self.entries.lock().unwrap();
+            let mut entries = self.entries.lock();
             if entries.len() >= MAX_ENTRIES {
                 entries.pop_front();
             }
@@ -45,11 +46,11 @@ impl DebugLogBuffer {
     }
 
     pub fn list(&self) -> Vec<DebugLogEntry> {
-        self.entries.lock().unwrap().iter().cloned().collect()
+        self.entries.lock().iter().cloned().collect()
     }
 
     pub fn clear(&self) {
-        self.entries.lock().unwrap().clear();
+        self.entries.lock().clear();
     }
 }
 

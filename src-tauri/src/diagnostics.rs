@@ -93,8 +93,9 @@ pub async fn probe_provider_upstream(
     provider: &Provider,
     api_key: &str,
     is_draft: bool,
+    client: &Client,
 ) -> crate::provider_test::ProviderProbeOutcome {
-    crate::provider_test::test_provider_upstream(provider, api_key, is_draft).await
+    crate::provider_test::test_provider_upstream(provider, api_key, is_draft, client).await
 }
 
 fn check_gateway_running(running: bool) -> SelfCheckItem {
@@ -222,7 +223,7 @@ async fn check_providers_upstream(state: &SharedState) -> Vec<SelfCheckItem> {
         let started = Instant::now();
         let item = match state.provider_api_key(&provider.id) {
             Ok(api_key) => {
-                let outcome = probe_provider_upstream(provider, &api_key, false).await;
+                let outcome = probe_provider_upstream(provider, &api_key, false, state.http_client_for_provider(provider).as_ref()).await;
                 SelfCheckItem {
                     id: format!("provider_upstream:{}", provider.id),
                     name: format!("上游连通 · {}", provider.name),
