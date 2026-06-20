@@ -38,6 +38,28 @@ const ccDiffResolving = ref(false);
 const message = ref("");
 const usageSummary = ref<UsageSummary | null>(null);
 
+// ── S 级分析摘要 ──
+const todaySummary = ref<UsageSummary | null>(null);
+
+const cacheHitRate = computed(() => {
+  const ca = todaySummary.value?.cache_analysis;
+  return ca ? `${ca.overall_hit_rate.toFixed(1)}%` : "—";
+});
+
+const successRate = computed(() => {
+  const ea = todaySummary.value?.error_analysis;
+  return ea ? `${ea.success_rate.toFixed(1)}%` : "—";
+});
+
+const costAnomalyBadge = computed(() => {
+  const ca = todaySummary.value?.cost_anomaly;
+  if (!ca) return null;
+  const spikes = ca.anomaly_days.filter(d => d.is_spike);
+  if (spikes.length > 0) return { text: `${spikes.length} 天异常`, cls: "badge err" };
+  if (ca.day_over_day_change != null && ca.day_over_day_change > 20) return { text: `日环比 +${ca.day_over_day_change.toFixed(0)}%`, cls: "badge warn" };
+  return null;
+});
+
 interface ProviderLatency {
   providerId: string;
   name: string;
@@ -96,6 +118,13 @@ async function refresh() {
   usageSummary.value = await api.getUsageSummary({
     start: recentStart(),
     granularity: "minute",
+  });
+  // 加载今日分析摘要
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+  todaySummary.value = await api.getUsageSummary({
+    start: todayStart,
+    granularity: "daily",
   });
 }
 
@@ -258,6 +287,31 @@ defineExpose({ refresh });
         <span class="self-check-meta">{{ item.latency_ms }}ms · {{ item.message }}</span>
       </li>
     </ul>
+  </div>
+
+  <!-- S 级分析摘要 -->
+  <div v-if="todaySummary" class="grid-3 dashboard-analysis">
+    <div class="panel analysis-mini">
+      <div class="analysis-mini-title">今日缓存命中率</div>
+      <div class="analysis-mini-val" :class="(todaySummary.cache_analysis?.overall_hit_rate ?? 0) > 30 ? 'val-green' : 'val-amber'">{{ cacheHitRate }}</div>
+      <div v-if="todaySummary.cache_analysis" class="analysis-mini-sub">
+        节省 ${{ todaySummary.cache_analysis.estimated_savings_usd.toFixed(2) }}
+      </div>
+    </div>
+    <div class="panel analysis-mini">
+      <div class="analysis-mini-title">今日成功率</div>
+      <div class="analysis-mini-val" :class="(todaySummary.error_analysis?.success_rate ?? 0) > 95 ? 'val-green' : 'val-rose'">{{ successRate }}</div>
+      <div v-if="todaySummary.error_analysis && todaySummary.error_analysis.error_rate > 0" class="analysis-mini-sub">
+        错误率 {{ todaySummary.error_analysis.error_rate.toFixed(1) }}%
+      </div>
+    </div>
+    <div class="panel analysis-mini">
+      <div class="analysis-mini-title">今日花费</div>
+      <div class="analysis-mini-val">${{ (todaySummary.totals.estimated_cost_usd ?? 0).toFixed(2) }}</div>
+      <div v-if="costAnomalyBadge" class="analysis-mini-sub">
+        <span :class="costAnomalyBadge.cls">{{ costAnomalyBadge.text }}</span>
+      </div>
+    </div>
   </div>
 
   <div class="grid-2">
@@ -828,5 +882,50 @@ defineExpose({ refresh });
 
 .diff-preserved {
   border-left: 3px solid transparent;
+}
+
+/* ── S 级分析摘要面板样式 ── */
+.dashboard-analysis {
+  margin-top: 16px;
+}
+
+.analysis-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 0;
+}
+
+.analysis-mini-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-dim);
+}
+
+.analysis-mini-val {
+  font-size: 1.4rem;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+
+.analysis-mini-sub {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.val-green {
+  color: var(--green, #2ecc71) !important;
+}
+
+.val-amber {
+  color: var(--amber, #f39c12) !important;
+}
+
+.val-rose {
+  color: var(--rose, #e74c3c) !important;
 }
 </style>

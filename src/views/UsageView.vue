@@ -19,14 +19,15 @@ import {
   USAGE_RANGE_PRESETS,
   type UsageRangePreset,
 } from "../components/usage/usageRange";
-import type { Provider, TimeGranularity, UsageBreakdown, UsageSummary, UsageSummaryQuery } from "../types";
+import type { Provider, TimeGranularity, UsageBreakdown, UsageSummary, UsageSummaryQuery, CacheAnalysis, ErrorAnalysis, CostAnomalyReport } from "../types";
 
-type UsagePanelMode = "overview" | "sessions" | "conversations";
+type UsagePanelMode = "overview" | "sessions" | "conversations" | "analysis";
 
 const USAGE_PANEL_MODES: { id: UsagePanelMode; label: string }[] = [
   { id: "overview", label: "概览" },
   { id: "sessions", label: "Session" },
   { id: "conversations", label: "对话" },
+  { id: "analysis", label: "分析" },
 ];
 
 const overviewSummary = ref<UsageSummary | null>(null);
@@ -302,6 +303,35 @@ const costLabel = computed(() =>
   hasPartialUnknown.value ? "预估花费（部分未知）" : "预估花费",
 );
 
+// ── S 级分析计算属性 ──
+
+const cacheData = computed<CacheAnalysis | null>(() =>
+  summary.value?.cache_analysis ?? null,
+);
+
+const errorData = computed<ErrorAnalysis | null>(() =>
+  summary.value?.error_analysis ?? null,
+);
+
+const costAnomalyData = computed<CostAnomalyReport | null>(() =>
+  summary.value?.cost_anomaly ?? null,
+);
+
+function formatPercent(v: number | null | undefined): string {
+  if (v == null) return "—";
+  return `${v.toFixed(1)}%`;
+}
+
+function formatTokensShort(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return n.toLocaleString();
+}
+
+const anomalyCount = computed(() =>
+  costAnomalyData.value?.anomaly_days.filter((d) => d.is_spike).length ?? 0,
+);
+
 watch(selectedProviderId, (providerId, previous) => {
   if (providerId === previous) {
     return;
@@ -565,6 +595,263 @@ defineExpose({ refresh });
       />
     </div>
 
+    <!-- ════════════════════════════════════════════ -->
+    <!--  S 级：分析面板                               -->
+    <!-- ════════════════════════════════════════════ -->
+    <template v-if="usagePanelMode === 'analysis'">
+
+      <!-- ── 缓存分析 ── -->
+      <div v-if="cacheData" class="panel">
+        <div class="panel-title">缓存分析</div>
+        <div class="grid-4 analysis-metrics">
+          <div class="metric">
+            <div class="metric-val" :class="cacheData.overall_hit_rate > 30 ? 'val-green' : 'val-amber'">
+              {{ formatPercent(cacheData.overall_hit_rate) }}
+            </div>
+            <div class="metric-label">缓存命中率</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val val-green">{{ formatTokensShort(cacheData.net_saved_tokens) }}</div>
+            <div class="metric-label">净节省 Token</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val val-green">${{ cacheData.estimated_savings_usd.toFixed(2) }}</div>
+            <div class="metric-label">节省金额</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val">${{ cacheData.cache_read_cost.toFixed(2) }}</div>
+            <div class="metric-label">缓存读取花费</div>
+          </div>
+        </div>
+
+        <!-- 按模型缓存命中率 -->
+        <div v-if="cacheData.by_model.length" class="analysis-subsection">
+          <div class="analysis-subtitle">按模型缓存命中率排名</div>
+          <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>模型</th><th>命中率</th><th>缓存读</th><th>缓存写</th><th>非缓存输入</th><th>请求数</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in cacheData.by_model" :key="item.key">
+                <td>{{ item.label }}</td>
+                <td><span class="badge" :class="item.hit_rate > 30 ? 'ok' : 'warn'">{{ formatPercent(item.hit_rate) }}</span></td>
+                <td>{{ formatTokensShort(item.cache_read_tokens) }}</td>
+                <td>{{ formatTokensShort(item.cache_write_tokens) }}</td>
+                <td>{{ formatTokensShort(item.non_cache_input) }}</td>
+                <td>{{ item.request_count }}</td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+
+        <!-- 按 Provider 缓存命中率 -->
+        <div v-if="cacheData.by_provider.length" class="analysis-subsection">
+          <div class="analysis-subtitle">按 Provider 缓存命中率排名</div>
+          <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>Provider</th><th>命中率</th><th>缓存读</th><th>缓存写</th><th>非缓存输入</th><th>请求数</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in cacheData.by_provider" :key="item.key">
+                <td>{{ item.label }}</td>
+                <td><span class="badge" :class="item.hit_rate > 30 ? 'ok' : 'warn'">{{ formatPercent(item.hit_rate) }}</span></td>
+                <td>{{ formatTokensShort(item.cache_read_tokens) }}</td>
+                <td>{{ formatTokensShort(item.cache_write_tokens) }}</td>
+                <td>{{ formatTokensShort(item.non_cache_input) }}</td>
+                <td>{{ item.request_count }}</td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+
+        <!-- 每日缓存命中率趋势 -->
+        <div v-if="cacheData.daily_trend.length" class="analysis-subsection">
+          <div class="analysis-subtitle">每日缓存命中率趋势</div>
+          <div class="trend-grid">
+            <div
+              v-for="day in cacheData.daily_trend"
+              :key="day.date"
+              class="trend-cell"
+              :title="`${day.date}: ${formatPercent(day.hit_rate)}`"
+            >
+              <div class="trend-bar-wrap">
+                <div
+                  class="trend-bar"
+                  :style="{ height: Math.min(day.hit_rate, 100) + '%' }"
+                  :class="day.hit_rate > 30 ? 'bar-green' : 'bar-amber'"
+                ></div>
+              </div>
+              <div class="trend-label">{{ day.date.slice(5) }}</div>
+            </div>
+          </div>
+        </div>
+
+        <p v-else class="analysis-empty">当前范围内无缓存相关数据。</p>
+      </div>
+      <div v-else class="panel">
+        <div class="panel-title">缓存分析</div>
+        <p class="analysis-empty">暂无数据</p>
+      </div>
+
+      <!-- ── 错误分析 ── -->
+      <div v-if="errorData" class="panel">
+        <div class="panel-title">错误分析</div>
+        <div class="grid-4 analysis-metrics">
+          <div class="metric">
+            <div class="metric-val" :class="errorData.success_rate > 95 ? 'val-green' : 'val-rose'">
+              {{ formatPercent(errorData.success_rate) }}
+            </div>
+            <div class="metric-label">成功率</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val" :class="errorData.error_rate < 5 ? 'val-green' : 'val-rose'">
+              {{ formatPercent(errorData.error_rate) }}
+            </div>
+            <div class="metric-label">错误率</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val">{{ formatPercent(errorData.partial_rate) }}</div>
+            <div class="metric-label">部分失败率</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val">{{ summary?.totals.request_count ?? 0 }}</div>
+            <div class="metric-label">总请求数</div>
+          </div>
+        </div>
+
+        <!-- 错误类型分布 -->
+        <div v-if="errorData.by_kind.length" class="analysis-subsection">
+          <div class="analysis-subtitle">错误类型分布</div>
+          <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>层级</th><th>错误类型</th><th>次数</th><th>占比</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in errorData.by_kind" :key="item.layer + item.kind">
+                <td>
+                  <span class="badge" :class="item.layer === 'gateway' ? 'warn' : (item.layer === 'upstream' ? 'err' : 'info')">
+                    {{ item.layer === 'gateway' ? 'Gateway' : (item.layer === 'upstream' ? '上游' : '客户端') }}
+                  </span>
+                </td>
+                <td>{{ item.kind }}</td>
+                <td>{{ item.count }}</td>
+                <td>{{ formatPercent(item.percentage) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+        <p v-else class="analysis-empty">当前范围内无错误。</p>
+
+        <!-- 按 Provider 错误率 -->
+        <div v-if="errorData.by_provider.length" class="analysis-subsection">
+          <div class="analysis-subtitle">按 Provider 错误率</div>
+          <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>Provider</th><th>请求数</th><th>错误数</th><th>错误率</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in errorData.by_provider" :key="item.provider_id">
+                <td>{{ item.provider_name }}</td>
+                <td>{{ item.request_count }}</td>
+                <td :class="item.error_count > 0 ? 'val-rose' : ''">{{ item.error_count }}</td>
+                <td>
+                  <span v-if="item.error_rate > 0" class="badge err">{{ formatPercent(item.error_rate) }}</span>
+                  <span v-else class="badge ok">0%</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+
+        <!-- 每日成功率趋势 -->
+        <div v-if="errorData.daily_trend.length" class="analysis-subsection">
+          <div class="analysis-subtitle">每日成功率趋势</div>
+          <div class="trend-grid">
+            <div
+              v-for="day in errorData.daily_trend"
+              :key="day.date"
+              class="trend-cell success-trend"
+              :title="`${day.date}: ${formatPercent(day.success_rate)} (${day.error_count} 错误 / ${day.total_count} 请求)`"
+            >
+              <div class="trend-bar-wrap">
+                <div
+                  class="trend-bar"
+                  :style="{ height: Math.min(day.success_rate, 100) + '%' }"
+                  :class="day.success_rate > 95 ? 'bar-green' : 'bar-rose'"
+                ></div>
+              </div>
+              <div class="trend-label">{{ day.date.slice(5) }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div v-else class="panel">
+        <div class="panel-title">错误分析</div>
+        <p class="analysis-empty">暂无数据</p>
+      </div>
+
+      <!-- ── 成本异常 ── -->
+      <div v-if="costAnomalyData" class="panel">
+        <div class="panel-title">成本异常</div>
+        <div class="grid-4 analysis-metrics">
+          <div class="metric">
+            <div class="metric-val">${{ costAnomalyData.avg_daily_cost.toFixed(2) }}</div>
+            <div class="metric-label">日均花费</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val" :class="(costAnomalyData.day_over_day_change ?? 0) > 20 ? 'val-rose' : ((costAnomalyData.day_over_day_change ?? 0) < -10 ? 'val-green' : '')">
+              {{ costAnomalyData.day_over_day_change != null ? (costAnomalyData.day_over_day_change > 0 ? '+' : '') + costAnomalyData.day_over_day_change.toFixed(1) + '%' : '—' }}
+            </div>
+            <div class="metric-label">日环比</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val" :class="(costAnomalyData.week_over_week_change ?? 0) > 20 ? 'val-rose' : ((costAnomalyData.week_over_week_change ?? 0) < -10 ? 'val-green' : '')">
+              {{ costAnomalyData.week_over_week_change != null ? (costAnomalyData.week_over_week_change > 0 ? '+' : '') + costAnomalyData.week_over_week_change.toFixed(1) + '%' : '—' }}
+            </div>
+            <div class="metric-label">周同比</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val" :class="anomalyCount > 0 ? 'val-rose' : 'val-green'">
+              {{ anomalyCount > 0 ? anomalyCount + ' 天' : '无' }}
+            </div>
+            <div class="metric-label">异常天数</div>
+          </div>
+        </div>
+
+        <!-- 异常日明细 -->
+        <div v-if="anomalyCount > 0" class="analysis-subsection">
+          <div class="analysis-subtitle">花费突增日</div>
+          <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>日期</th><th>花费</th><th>基线均值</th><th>偏差</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="day in costAnomalyData.anomaly_days.filter(d => d.is_spike)" :key="day.date">
+                <td>{{ day.date }}</td>
+                <td class="val-rose">${{ day.cost.toFixed(2) }}</td>
+                <td>${{ (day.baseline_avg ?? 0).toFixed(2) }}</td>
+                <td><span class="badge err">{{ day.deviation_percent != null ? '+' + day.deviation_percent.toFixed(0) + '%' : '—' }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+      </div>
+      <div v-else class="panel">
+        <div class="panel-title">成本异常</div>
+        <p class="analysis-empty">暂无数据</p>
+      </div>
+    </template>
+
     <template v-if="usagePanelMode === 'overview'">
     <div class="panel">
       <div class="panel-title-row">
@@ -809,5 +1096,119 @@ defineExpose({ refresh });
 .help-tooltip-content {
   white-space: normal;
   line-height: 1.6;
+}
+
+/* ── S 级分析面板样式 ── */
+
+.analysis-metrics {
+  margin-bottom: 16px;
+}
+
+.analysis-subsection {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.analysis-subtitle {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.analysis-empty {
+  color: var(--text-dim);
+  font-size: 0.84rem;
+  margin: 8px 0;
+}
+
+.val-green {
+  color: var(--green, #2ecc71) !important;
+}
+
+.val-amber {
+  color: var(--amber, #f39c12) !important;
+}
+
+.val-rose {
+  color: var(--rose, #e74c3c) !important;
+}
+
+/* 趋势图网格 */
+.trend-grid {
+  display: flex;
+  gap: 4px;
+  align-items: flex-end;
+  height: 80px;
+  padding: 8px 0;
+  overflow-x: auto;
+}
+
+.trend-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  width: 28px;
+  cursor: default;
+}
+
+.trend-cell.success-trend {
+  width: 24px;
+}
+
+.trend-bar-wrap {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.trend-bar {
+  width: 100%;
+  min-height: 2px;
+  border-radius: 2px 2px 0 0;
+  transition: height 0.3s ease;
+}
+
+.bar-green {
+  background: var(--green, #2ecc71);
+}
+
+.bar-amber {
+  background: var(--amber, #f39c12);
+}
+
+.bar-rose {
+  background: var(--rose, #e74c3c);
+}
+
+.trend-label {
+  font-size: 0.62rem;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.grid-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.badge.info {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.badge.warn {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 30%, transparent);
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
 }
 </style>

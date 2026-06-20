@@ -876,6 +876,122 @@ pub struct UsageTotals {
     pub priced_request_count: u64,
     #[serde(default)]
     pub unpriced_request_count: u64,
+    // S 级分析扩展字段
+    /// 缓存分析
+    #[serde(default)]
+    pub cache_hit_rate: f64,          // cache_read / (cache_read + non_cache_input)
+    #[serde(default)]
+    pub cache_input_tokens: u64,       // raw_input_tokens (non_cache portion, 去重后)
+    #[serde(default)]
+    pub error_count: u64,              // outcome == Failed
+    #[serde(default)]
+    pub partial_count: u64,            // outcome == Partial
+    #[serde(default)]
+    pub ok_count: u64,                 // outcome == Ok
+}
+
+/// 缓存命中率分析（按维度分组的缓存表现）
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CacheAnalysis {
+    /// 整体缓存命中率
+    pub overall_hit_rate: f64,
+    /// 缓存节省 Token 数（cache_read - cache_write 的净节约）
+    pub net_saved_tokens: i64,
+    /// 缓存节省金额估算（当定价信息可用时）
+    pub estimated_savings_usd: f64,
+    /// 实际缓存读取花费
+    pub cache_read_cost: f64,
+    /// 缓存写入花费
+    pub cache_write_cost: f64,
+    /// 按模型分组的缓存命中排名 top 10
+    pub by_model: Vec<CacheBreakdownItem>,
+    /// 按 Provider 分组的缓存命中排名
+    pub by_provider: Vec<CacheBreakdownItem>,
+    /// 每日缓存命中率趋势
+    pub daily_trend: Vec<DailyCacheTrend>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheBreakdownItem {
+    pub key: String,
+    pub label: String,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub non_cache_input: u64,
+    pub hit_rate: f64,
+    pub request_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyCacheTrend {
+    pub date: String,
+    pub hit_rate: f64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+}
+
+/// 错误分析
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ErrorAnalysis {
+    /// 整体成功率（ok_count / total）
+    pub success_rate: f64,
+    /// 整体错误率（error_count / total）
+    pub error_rate: f64,
+    /// 整体部分失败率（partial_count / total）
+    pub partial_rate: f64,
+    /// 按 (layer, kind) 分组的错误分布
+    pub by_kind: Vec<ErrorKindBreakdown>,
+    /// 按 Provider 分组的错误率
+    pub by_provider: Vec<ProviderErrorStats>,
+    /// 每日成功率趋势
+    pub daily_trend: Vec<DailyErrorTrend>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorKindBreakdown {
+    pub layer: String,
+    pub kind: String,
+    pub count: u64,
+    pub percentage: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderErrorStats {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub request_count: u64,
+    pub error_count: u64,
+    pub error_rate: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyErrorTrend {
+    pub date: String,
+    pub success_rate: f64,
+    pub error_count: u64,
+    pub total_count: u64,
+}
+
+/// 成本异常检测
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CostAnomalyReport {
+    /// 日均花费
+    pub avg_daily_cost: f64,
+    /// 最近一天的环比变化百分比（今日 vs 昨日）
+    pub day_over_day_change: Option<f64>,
+    /// 最近一周的环比变化百分比（本周 vs 上周）
+    pub week_over_week_change: Option<f64>,
+    /// 异常标记的天数
+    pub anomaly_days: Vec<CostAnomalyDay>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CostAnomalyDay {
+    pub date: String,
+    pub cost: f64,
+    pub baseline_avg: Option<f64>,
+    pub deviation_percent: Option<f64>,
+    pub is_spike: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -908,6 +1024,10 @@ pub struct UsageBreakdown {
     /// 统计来自持久化 Session 表（请求明细可能已被日志轮转裁掉）。
     #[serde(default)]
     pub partial_history: bool,
+    // S 级分析扩展
+    /// raw_input_tokens（用于计算缓存命中率，归一化前的原始值）
+    #[serde(default)]
+    pub cache_input_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1013,6 +1133,16 @@ pub struct DailyUsage {
     pub priced_request_count: u64,
     #[serde(default)]
     pub unpriced_request_count: u64,
+    // S 级分析扩展
+    /// 当日 raw_input_tokens（cache 前的原始输入）
+    #[serde(default)]
+    pub cache_input_tokens: u64,
+    /// 当日错误数
+    #[serde(default)]
+    pub error_count: u64,
+    /// 当日部分失败数
+    #[serde(default)]
+    pub partial_count: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -1053,6 +1183,13 @@ pub struct UsageSummary {
     pub range_end: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filtered_provider_id: Option<String>,
+    // S 级分析
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_analysis: Option<CacheAnalysis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_analysis: Option<ErrorAnalysis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_anomaly: Option<CostAnomalyReport>,
 }
 
 /// 费用重算预览：按 (provider, model) 分组的记录数。

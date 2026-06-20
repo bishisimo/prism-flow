@@ -3,8 +3,13 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use crate::models::{
-    ClientSessionRecord, ConversationRecord, DailyUsage, Provider, RequestLogEntry, TimeGranularity,
-    UsageBreakdown, UsageSummary, UsageTotals,
+    ClientSessionRecord, ConversationRecord, DailyUsage, ErrorAnalysis, ErrorKindBreakdown,
+    Provider, ProviderErrorStats, RequestLogEntry, TimeGranularity, UsageBreakdown, UsageSummary,
+    UsageTotals,
+};
+use crate::models::{
+    CacheAnalysis, CacheBreakdownItem, CostAnomalyDay, CostAnomalyReport, DailyCacheTrend,
+    DailyErrorTrend,
 };
 use crate::pricing;
 use crate::util;
@@ -16,7 +21,11 @@ struct BreakdownBucket {
 
 /// Test helper — wraps `summarize_logs_with_granularity` with daily granularity.
 #[cfg(test)]
-pub fn summarize_logs(logs: &[RequestLogEntry], providers: &[Provider], registry: &crate::models::ModelRegistry) -> UsageSummary {
+pub fn summarize_logs(
+    logs: &[RequestLogEntry],
+    providers: &[Provider],
+    registry: &crate::models::ModelRegistry,
+) -> UsageSummary {
     summarize_logs_with_granularity(logs, providers, registry, TimeGranularity::Daily, None, None)
 }
 
@@ -39,11 +48,22 @@ pub fn summarize_logs_with_granularity(
     let mut by_client_session: HashMap<String, BreakdownBucket> = HashMap::new();
     let mut by_conversation: HashMap<String, BreakdownBucket> = HashMap::new();
     let mut by_time: HashMap<TimeBucket, DailyUsage> = HashMap::new();
+    // 错误类型分布（按 layer/kind 分组）
+    let mut error_kind_map: HashMap<(String, String), u64> = HashMap::new();
+    // 按 Provider 错误计数
+    let mut provider_errors: HashMap<String, (u64, u64)> = HashMap::new(); // (total_reqs, errors)
 
     for log in logs {
         let has_usage = log.total_tokens.is_some();
         if has_usage {
             totals.requests_with_usage += 1;
+        }
+
+        // 追踪 outcome
+        match log.outcome {
+            crate::models::RequestOutcome::Ok => totals.ok_count += 1,
+            crate::models::RequestOutcome::Partial => totals.partial_count += 1,
+            crate::models::RequestOutcome::Failed => totals.error_count += 1,
         }
 
         let raw_input = log.input_tokens.unwrap_or(0);
@@ -70,6 +90,8 @@ pub fn summarize_logs_with_granularity(
             totals.total_tokens += total;
             totals.cache_read_tokens += cache_read;
             totals.cache_write_tokens += cache_write;
+            // 追踪归一化前的原始输入（用于缓存命中率计算）
+            totals.cache_input_tokens += raw_input;
         }
 
         if is_priced {
@@ -78,6 +100,27 @@ pub fn summarize_logs_with_granularity(
         } else if is_unpriced {
             totals.unpriced_request_count += 1;
         }
+
+        // 错误类型分布
+        if let Some(ref detail) = log.error_detail {
+            let layer = format!("{:?}", detail.layer).to_lowercase();
+            let kind = format!("{:?}", detail.kind);
+            let kind_display = kind_name(&kind);
+            *error_kind_map.entry((layer, kind_display.to_string())).or_insert(0) += 1;
+        }
+
+        // 按 Provider 错误计数
+        if let Some(provider_id) = &log.provider_id {
+            let entry = provider_errors
+                .entry(provider_id.clone())
+                .or_insert((0, 0));
+            entry.0 += 1;
+            if log.outcome == crate::models::RequestOutcome::Failed {
+                entry.1 += 1;
+            }
+        }
+
+        let cache_input = raw_input; // 归一化前
 
         if let Some(provider_id) = &log.provider_id {
             accumulate_breakdown(
@@ -89,6 +132,7 @@ pub fn summarize_logs_with_granularity(
                 total,
                 cache_read,
                 cache_write,
+                cache_input,
                 has_usage,
                 cost,
             );
@@ -104,6 +148,7 @@ pub fn summarize_logs_with_granularity(
                 total,
                 cache_read,
                 cache_write,
+                cache_input,
                 has_usage,
                 cost,
             );
@@ -119,6 +164,7 @@ pub fn summarize_logs_with_granularity(
             total,
             cache_read,
             cache_write,
+            cache_input,
             has_usage,
             cost,
         );
@@ -135,6 +181,7 @@ pub fn summarize_logs_with_granularity(
                 total,
                 cache_read,
                 cache_write,
+                cache_input,
                 has_usage,
                 cost,
             );
@@ -152,6 +199,7 @@ pub fn summarize_logs_with_granularity(
                 total,
                 cache_read,
                 cache_write,
+                cache_input,
                 has_usage,
                 cost,
             );
@@ -170,12 +218,19 @@ pub fn summarize_logs_with_granularity(
                 day.total_tokens += total;
                 day.cache_read_tokens += cache_read;
                 day.cache_write_tokens += cache_write;
+                day.cache_input_tokens += cache_input;
             }
             if is_priced {
                 day.estimated_cost_usd += cost.unwrap_or(0.0);
                 day.priced_request_count += 1;
             } else if is_unpriced {
                 day.unpriced_request_count += 1;
+            }
+            // 每日错误计数
+            if log.outcome == crate::models::RequestOutcome::Failed {
+                day.error_count += 1;
+            } else if log.outcome == crate::models::RequestOutcome::Partial {
+                day.partial_count += 1;
             }
         }
     }
@@ -198,10 +253,18 @@ pub fn summarize_logs_with_granularity(
         daily.truncate(90);
     }
 
+    let by_provider = sort_breakdowns(by_provider);
+    let by_model = sort_breakdowns(by_model);
+
+    // 构建 S 级分析
+    let cache_analysis = build_cache_analysis(&totals, &by_provider, &by_model, &daily);
+    let error_analysis = build_error_analysis(&totals, &daily, &error_kind_map, &provider_errors, &by_provider, providers);
+    let cost_anomaly = build_cost_anomaly(&daily);
+
     UsageSummary {
         totals,
-        by_provider: sort_breakdowns(by_provider),
-        by_model: sort_breakdowns(by_model),
+        by_provider,
+        by_model,
         by_client: sort_breakdowns(by_client),
         by_client_session: finalize_groups(by_client_session),
         by_conversation: finalize_groups(by_conversation),
@@ -209,6 +272,348 @@ pub fn summarize_logs_with_granularity(
         range_start: None,
         range_end: None,
         filtered_provider_id: None,
+        cache_analysis: Some(cache_analysis),
+        error_analysis: Some(error_analysis),
+        cost_anomaly: Some(cost_anomaly),
+    }
+}
+
+/// 构建缓存分析报告
+fn build_cache_analysis(
+    totals: &UsageTotals,
+    by_provider: &[UsageBreakdown],
+    by_model: &[UsageBreakdown],
+    daily: &[DailyUsage],
+) -> CacheAnalysis {
+    let total_cache_denom = totals.cache_read_tokens + totals.cache_input_tokens;
+    let overall_hit_rate = if total_cache_denom > 0 {
+        (totals.cache_read_tokens as f64 / total_cache_denom as f64 * 10000.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    let net_saved_tokens = (totals.cache_read_tokens as i64) - (totals.cache_write_tokens as i64);
+
+    // 缓存花费估算（使用 input 价格近似）
+    let estimated_savings_usd = estimate_cache_savings(&totals);
+    let cache_read_cost = estimate_cache_read_cost(&totals);
+    let cache_write_cost = estimate_cache_write_cost(&totals);
+
+    // 按模型缓存命中率排名（top 10）
+    let mut by_model_cache: Vec<CacheBreakdownItem> = by_model
+        .iter()
+        .filter(|b| b.cache_read_tokens > 0 || b.cache_write_tokens > 0)
+        .map(|b| {
+            let denom = b.cache_read_tokens + b.cache_input_tokens;
+            let hit_rate = if denom > 0 {
+                (b.cache_read_tokens as f64 / denom as f64 * 10000.0).round() / 100.0
+            } else {
+                0.0
+            };
+            CacheBreakdownItem {
+                key: b.key.clone(),
+                label: b.label.clone(),
+                cache_read_tokens: b.cache_read_tokens,
+                cache_write_tokens: b.cache_write_tokens,
+                non_cache_input: b.cache_input_tokens,
+                hit_rate,
+                request_count: b.request_count,
+            }
+        })
+        .collect();
+    by_model_cache.sort_by(|a, b| b.hit_rate.partial_cmp(&a.hit_rate).unwrap_or(std::cmp::Ordering::Equal));
+    by_model_cache.truncate(10);
+
+    // 按 Provider 缓存命中率排名
+    let mut by_provider_cache: Vec<CacheBreakdownItem> = by_provider
+        .iter()
+        .filter(|b| b.cache_read_tokens > 0 || b.cache_write_tokens > 0)
+        .map(|b| {
+            let denom = b.cache_read_tokens + b.cache_input_tokens;
+            let hit_rate = if denom > 0 {
+                (b.cache_read_tokens as f64 / denom as f64 * 10000.0).round() / 100.0
+            } else {
+                0.0
+            };
+            CacheBreakdownItem {
+                key: b.key.clone(),
+                label: b.label.clone(),
+                cache_read_tokens: b.cache_read_tokens,
+                cache_write_tokens: b.cache_write_tokens,
+                non_cache_input: b.cache_input_tokens,
+                hit_rate,
+                request_count: b.request_count,
+            }
+        })
+        .collect();
+    by_provider_cache.sort_by(|a, b| b.hit_rate.partial_cmp(&a.hit_rate).unwrap_or(std::cmp::Ordering::Equal));
+    by_provider_cache.truncate(10);
+
+    // 每日缓存命中率趋势（按日期升序）
+    let mut daily_trend: Vec<DailyCacheTrend> = daily
+        .iter()
+        .map(|d| {
+            let denom = d.cache_read_tokens + d.cache_input_tokens;
+            let hit_rate = if denom > 0 {
+                (d.cache_read_tokens as f64 / denom as f64 * 10000.0).round() / 100.0
+            } else {
+                0.0
+            };
+            DailyCacheTrend {
+                date: d.date.clone(),
+                hit_rate,
+                cache_read_tokens: d.cache_read_tokens,
+                cache_write_tokens: d.cache_write_tokens,
+            }
+        })
+        .collect();
+    daily_trend.reverse(); // 升序
+
+    CacheAnalysis {
+        overall_hit_rate,
+        net_saved_tokens,
+        estimated_savings_usd,
+        cache_read_cost,
+        cache_write_cost,
+        by_model: by_model_cache,
+        by_provider: by_provider_cache,
+        daily_trend,
+    }
+}
+
+/// 估算缓存节省金额（无缓存 vs 有缓存的差价）
+fn estimate_cache_savings(totals: &UsageTotals) -> f64 {
+    // 没有定价信息时，以 input 价格 3$/M 的近似值估算
+    // 精确值需要定价信息，这里做合理近似
+    let approx_input_price = 3.0; // $/M tokens 典型输入价
+    let approx_cache_read_price = 0.30; // 缓存读约 input 的 10%
+    let approx_cache_write_price = 3.75; // 缓存写通常比 input 贵 25%
+
+    let without_cache = (totals.cache_input_tokens + totals.cache_read_tokens + totals.cache_write_tokens) as f64 / 1_000_000.0 * approx_input_price;
+    let with_cache = totals.cache_input_tokens as f64 / 1_000_000.0 * approx_input_price
+        + totals.cache_read_tokens as f64 / 1_000_000.0 * approx_cache_read_price
+        + totals.cache_write_tokens as f64 / 1_000_000.0 * approx_cache_write_price;
+
+    (without_cache - with_cache).max(0.0)
+}
+
+fn estimate_cache_read_cost(totals: &UsageTotals) -> f64 {
+    totals.cache_read_tokens as f64 / 1_000_000.0 * 0.30
+}
+
+fn estimate_cache_write_cost(totals: &UsageTotals) -> f64 {
+    if totals.cache_write_tokens > 0 {
+        totals.cache_write_tokens as f64 / 1_000_000.0 * 3.75
+    } else {
+        0.0
+    }
+}
+
+/// 构建错误分析报告
+fn build_error_analysis(
+    totals: &UsageTotals,
+    daily: &[DailyUsage],
+    error_kind_map: &HashMap<(String, String), u64>,
+    provider_errors: &HashMap<String, (u64, u64)>,
+    _by_provider_breakdown: &[UsageBreakdown],
+    providers: &[Provider],
+) -> ErrorAnalysis {
+    let total = totals.request_count;
+    let success_rate = if total > 0 {
+        ((totals.ok_count as f64 / total as f64) * 10000.0).round() / 100.0
+    } else {
+        0.0
+    };
+    let error_rate = if total > 0 {
+        ((totals.error_count as f64 / total as f64) * 10000.0).round() / 100.0
+    } else {
+        0.0
+    };
+    let partial_rate = if total > 0 {
+        ((totals.partial_count as f64 / total as f64) * 10000.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    // 按错误类型分组
+    let total_errors: u64 = error_kind_map.values().sum();
+    let mut by_kind: Vec<ErrorKindBreakdown> = error_kind_map
+        .iter()
+        .map(|((layer, kind), count)| ErrorKindBreakdown {
+            layer: layer.clone(),
+            kind: kind.clone(),
+            count: *count,
+            percentage: if total_errors > 0 {
+                (*count as f64 / total_errors as f64 * 10000.0).round() / 100.0
+            } else {
+                0.0
+            },
+        })
+        .collect();
+    by_kind.sort_by(|a, b| b.count.cmp(&a.count));
+
+    // 按 Provider 错误率
+    let provider_name_map: HashMap<&str, &str> =
+        providers.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
+    let mut by_provider: Vec<ProviderErrorStats> = provider_errors
+        .iter()
+        .map(|(id, (reqs, errs))| {
+            let name = provider_name_map
+                .get(id.as_str())
+                .copied()
+                .unwrap_or(id.as_str());
+            let per_provider_rate = if *reqs > 0 {
+                (*errs as f64 / *reqs as f64 * 10000.0).round() / 100.0
+            } else {
+                0.0
+            };
+            ProviderErrorStats {
+                provider_id: id.clone(),
+                provider_name: name.to_string(),
+                request_count: *reqs,
+                error_count: *errs,
+                error_rate: per_provider_rate,
+            }
+        })
+        .collect();
+    by_provider.sort_by(|a, b| b.error_rate.partial_cmp(&a.error_rate).unwrap_or(std::cmp::Ordering::Equal));
+
+    // 每日成功率趋势
+    let mut daily_trend: Vec<DailyErrorTrend> = daily
+        .iter()
+        .map(|d| {
+            let success = d.request_count.saturating_sub(d.error_count + d.partial_count);
+            let sr = if d.request_count > 0 {
+                (success as f64 / d.request_count as f64 * 10000.0).round() / 100.0
+            } else {
+                100.0
+            };
+            DailyErrorTrend {
+                date: d.date.clone(),
+                success_rate: sr,
+                error_count: d.error_count,
+                total_count: d.request_count,
+            }
+        })
+        .collect();
+    daily_trend.reverse(); // 升序
+
+    ErrorAnalysis {
+        success_rate,
+        error_rate,
+        partial_rate,
+        by_kind,
+        by_provider,
+        daily_trend,
+    }
+}
+
+/// 构建成本异常报告
+fn build_cost_anomaly(daily: &[DailyUsage]) -> CostAnomalyReport {
+    // 每日为（按日期升序排列用于计算）
+    let mut asc: Vec<&DailyUsage> = daily.iter().collect();
+    asc.reverse(); // daily 是降序，reverse 后升序
+
+    let days_with_costs: Vec<&DailyUsage> = asc
+        .iter()
+        .filter(|d| d.estimated_cost_usd > 0.0)
+        .copied()
+        .collect();
+
+    let day_count = days_with_costs.len();
+    let total_cost: f64 = days_with_costs.iter().map(|d| d.estimated_cost_usd).sum();
+    let avg_daily_cost = if day_count > 0 {
+        (total_cost / day_count as f64 * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    // 环比：今日 vs 昨日
+    let day_over_day_change = if day_count >= 2 {
+        let latest = days_with_costs[day_count - 1].estimated_cost_usd;
+        let previous = days_with_costs[day_count - 2].estimated_cost_usd;
+        if previous > 0.0 {
+            Some(((latest - previous) / previous * 10000.0).round() / 100.0)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // 周同比：本周 vs 上周
+    let week_over_week_change = if day_count >= 14 {
+        let this_week: f64 = days_with_costs[day_count - 7..].iter().map(|d| d.estimated_cost_usd).sum();
+        let last_week: f64 = days_with_costs[day_count - 14..day_count - 7]
+            .iter()
+            .map(|d| d.estimated_cost_usd)
+            .sum();
+        if last_week > 0.0 {
+            Some(((this_week - last_week) / last_week * 10000.0).round() / 100.0)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // 异常标记：寻找花费突增的天
+    // 使用 3 天滑动窗口均值为基线，超过 2x 或突增 > $1 标记
+    let mut anomaly_days: Vec<CostAnomalyDay> = Vec::new();
+    for i in 0..asc.len() {
+        let day = &asc[i];
+        if day.estimated_cost_usd <= 0.0 {
+            continue;
+        }
+        // 计算前 3 天（排除当天）的均值
+        let window_start = if i >= 3 { i - 3 } else { 0 };
+        let _window_len = if i >= 3 { 3 } else { i };
+        let window_days = &asc[window_start..i];
+        let window_count = window_days.len();
+        let baseline = if window_count > 0 {
+            window_days.iter().map(|d| d.estimated_cost_usd).sum::<f64>() / window_count as f64
+        } else {
+            0.0
+        };
+
+        let deviation = if baseline > 0.0 {
+            ((day.estimated_cost_usd - baseline) / baseline * 10000.0).round() / 100.0
+        } else {
+            0.0
+        };
+
+        let is_spike = baseline > 0.0
+            && day.estimated_cost_usd > baseline * 2.0
+            && (day.estimated_cost_usd - baseline).abs() > 0.50;
+
+        anomaly_days.push(CostAnomalyDay {
+            date: day.date.clone(),
+            cost: (day.estimated_cost_usd * 100.0).round() / 100.0,
+            baseline_avg: Some((baseline * 100.0).round() / 100.0),
+            deviation_percent: Some(deviation),
+            is_spike,
+        });
+    }
+
+    CostAnomalyReport {
+        avg_daily_cost,
+        day_over_day_change,
+        week_over_week_change,
+        anomaly_days,
+    }
+}
+
+/// 将 ErrorKind enum Debug 输出转为可读的中文名称
+fn kind_name(kind: &str) -> &str {
+    match kind {
+        "UpstreamConnectFailed" => "上游连接失败",
+        "UpstreamTimeout" => "上游超时",
+        "UpstreamStreamAborted" => "流中断",
+        "UpstreamHttpError" => "上游 HTTP 错误",
+        "GatewayTransformFailed" => "协议转换失败",
+        "GatewayRouteNotFound" => "路由未匹配",
+        "ClientInvalidRequest" => "客户端请求非法",
+        _ => kind,
     }
 }
 
@@ -255,6 +660,7 @@ pub fn merge_persisted_client_sessions(
             last_seen_at: Some(session.last_seen_at.clone()),
             conversation_count: session.conversation_count,
             partial_history: true,
+            cache_input_tokens: 0, // 持久化 session 不追踪原始输入
         });
     }
 
@@ -314,6 +720,7 @@ pub fn merge_persisted_conversations(
             last_seen_at: Some(conversation.last_seen_at.clone()),
             conversation_count: 1,
             partial_history: true,
+            cache_input_tokens: 0, // 持久化 conversation 不追踪原始输入
         });
     }
 
@@ -344,6 +751,7 @@ fn accumulate_group(
     total: u64,
     cache_read: u64,
     cache_write: u64,
+    cache_input: u64,
     has_usage: bool,
     cost: Option<f64>,
 ) {
@@ -366,6 +774,7 @@ fn accumulate_group(
         total,
         cache_read,
         cache_write,
+        cache_input,
         has_usage,
         cost,
     );
@@ -422,6 +831,7 @@ fn accumulate_breakdown(
     total: u64,
     cache_read: u64,
     cache_write: u64,
+    cache_input: u64,
     has_usage: bool,
     cost: Option<f64>,
 ) {
@@ -430,7 +840,7 @@ fn accumulate_breakdown(
         label,
         ..Default::default()
     });
-    apply_usage_to_breakdown(entry, input, output, total, cache_read, cache_write, has_usage, cost);
+    apply_usage_to_breakdown(entry, input, output, total, cache_read, cache_write, cache_input, has_usage, cost);
 }
 
 fn apply_usage_to_breakdown(
@@ -440,6 +850,7 @@ fn apply_usage_to_breakdown(
     total: u64,
     cache_read: u64,
     cache_write: u64,
+    cache_input: u64,
     has_usage: bool,
     cost: Option<f64>,
 ) {
@@ -450,6 +861,7 @@ fn apply_usage_to_breakdown(
         entry.total_tokens += total;
         entry.cache_read_tokens += cache_read;
         entry.cache_write_tokens += cache_write;
+        entry.cache_input_tokens += cache_input;
     }
     if let Some(amount) = cost {
         entry.estimated_cost_usd += amount;

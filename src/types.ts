@@ -274,6 +274,12 @@ export interface UsageTotals {
   estimated_cost_usd: number;
   priced_request_count: number;
   unpriced_request_count: number;
+  // S 级分析扩展
+  cache_hit_rate?: number;
+  cache_input_tokens?: number;
+  error_count?: number;
+  partial_count?: number;
+  ok_count?: number;
 }
 
 export interface UsageBreakdown {
@@ -294,6 +300,8 @@ export interface UsageBreakdown {
   conversation_count?: number;
   /** 统计来自持久化 Session 表，明细可能已被日志轮转裁掉。 */
   partial_history?: boolean;
+  /** 归一化前的原始输入 Token（用于缓存命中率计算） */
+  cache_input_tokens?: number;
 }
 
 export interface DailyUsage {
@@ -307,6 +315,10 @@ export interface DailyUsage {
   estimated_cost_usd: number;
   priced_request_count: number;
   unpriced_request_count: number;
+  // S 级分析扩展
+  cache_input_tokens?: number;
+  error_count?: number;
+  partial_count?: number;
 }
 
 export interface UsageSummary {
@@ -320,6 +332,98 @@ export interface UsageSummary {
   range_start?: string | null;
   range_end?: string | null;
   filtered_provider_id?: string | null;
+  // S 级分析
+  cache_analysis?: CacheAnalysis | null;
+  error_analysis?: ErrorAnalysis | null;
+  cost_anomaly?: CostAnomalyReport | null;
+}
+
+// ── S 级：缓存分析 ──────────────────────────────
+
+export interface CacheAnalysis {
+  /** 整体缓存命中率（百分比，如 41.5） */
+  overall_hit_rate: number;
+  /** 缓存净节省 Token 数（cache_read - cache_write） */
+  net_saved_tokens: number;
+  /** 缓存节省金额估算（USD） */
+  estimated_savings_usd: number;
+  /** 缓存读取花费（近似） */
+  cache_read_cost: number;
+  /** 缓存写入花费（近似） */
+  cache_write_cost: number;
+  /** 按模型分组的缓存命中率排名 */
+  by_model: CacheBreakdownItem[];
+  /** 按 Provider 分组的缓存命中率排名 */
+  by_provider: CacheBreakdownItem[];
+  /** 每日缓存命中率趋势 */
+  daily_trend: DailyCacheTrend[];
+}
+
+export interface CacheBreakdownItem {
+  key: string;
+  label: string;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  non_cache_input: number;
+  hit_rate: number;
+  request_count: number;
+}
+
+export interface DailyCacheTrend {
+  date: string;
+  hit_rate: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+}
+
+// ── S 级：错误分析 ──────────────────────────────
+
+export interface ErrorAnalysis {
+  success_rate: number;
+  error_rate: number;
+  partial_rate: number;
+  by_kind: ErrorKindBreakdown[];
+  by_provider: ProviderErrorStats[];
+  daily_trend: DailyErrorTrend[];
+}
+
+export interface ErrorKindBreakdown {
+  layer: string;
+  kind: string;
+  count: number;
+  percentage: number;
+}
+
+export interface ProviderErrorStats {
+  provider_id: string;
+  provider_name: string;
+  request_count: number;
+  error_count: number;
+  error_rate: number;
+}
+
+export interface DailyErrorTrend {
+  date: string;
+  success_rate: number;
+  error_count: number;
+  total_count: number;
+}
+
+// ── S 级：成本异常 ──────────────────────────────
+
+export interface CostAnomalyReport {
+  avg_daily_cost: number;
+  day_over_day_change: number | null;
+  week_over_week_change: number | null;
+  anomaly_days: CostAnomalyDay[];
+}
+
+export interface CostAnomalyDay {
+  date: string;
+  cost: number;
+  baseline_avg: number | null;
+  deviation_percent: number | null;
+  is_spike: boolean;
 }
 
 export type TimeGranularity = "daily" | "hourly" | "minute";
