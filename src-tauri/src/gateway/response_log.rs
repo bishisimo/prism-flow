@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes};
@@ -71,10 +72,15 @@ fn wrap_streaming_response(
         .extensions()
         .get::<Arc<UpstreamErrorTracker>>()
         .cloned();
+    let ttft = response
+        .extensions()
+        .get::<Arc<AtomicU64>>()
+        .cloned();
     let (parts, body) = response.into_parts();
     let capture = Arc::new(Mutex::new(StreamLogCapture::new(path)));
     let capture_chunk = capture.clone();
-    let state_done = state;
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
 
     let byte_stream = body.into_data_stream().flat_map(move |chunk_result| {
         match chunk_result {
@@ -82,13 +88,22 @@ fn wrap_streaming_response(
                 if let Ok(mut cap) = capture_chunk.lock() {
                     cap.feed(&chunk);
                 }
-                futures::stream::once(async move { Ok(chunk) }).boxed()
+                futures::stream::once(async move { Result::<Bytes, axum::Error>::Ok(chunk) })
+                    .boxed()
             }
             Err(err) => futures::stream::once(async move { Err(err) }).boxed(),
         }
     });
 
-    let finish_stream = futures::stream::once(async move {
+    let signal = futures::stream::once(async {
+        let _ = tx.send(());
+        Result::<Bytes, axum::Error>::Ok(Bytes::new())
+    });
+    let combined = byte_stream.chain(signal);
+
+    // Save log in a background task: runs regardless of client disconnect.
+    tokio::spawn(async move {
+        let _ = rx.await;
         if let Ok(mut cap) = capture.lock() {
             cap.finish();
             if let Some(usage) = cap.usage() {
@@ -99,11 +114,12 @@ fn wrap_streaming_response(
         if let Some(tracker) = tracker {
             apply_tracker_to_entry(&mut entry, &tracker);
         }
-        state_done.append_log(entry, detail);
-        Ok(Bytes::new())
+        if let Some(ttft) = ttft {
+            entry.ttft_ms = Some(ttft.load(Ordering::Relaxed));
+        }
+        state.append_log(entry, detail);
     });
 
-    let combined = byte_stream.chain(finish_stream);
     let mut response = Response::from_parts(parts, Body::from_stream(combined));
     apply_prism_flow_headers(&mut response, &request_id);
     response

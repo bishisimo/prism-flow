@@ -376,7 +376,7 @@ fn build_log_entry(
         turn_number: detail.analysis.turn_number,
         is_multi_turn: detail.analysis.is_multi_turn,
         upstream_connect_ms: Some(proxy_metrics.upstream_connect_ms),
-        ttft_ms: Some(proxy_metrics.ttft_ms),
+        ttft_ms: None, // set by wrap_streaming_response background task for streaming
     }
 }
 

@@ -90,8 +90,9 @@ pub fn summarize_logs_with_granularity(
             totals.total_tokens += total;
             totals.cache_read_tokens += cache_read;
             totals.cache_write_tokens += cache_write;
-            // 追踪归一化前的原始输入（用于缓存命中率计算）
-            totals.cache_input_tokens += raw_input;
+            // 追踪非缓存读取的输入（用于缓存命中率计算）
+            let non_cache_input = raw_input.saturating_sub(cache_read);
+            totals.cache_input_tokens += non_cache_input;
         }
 
         if is_priced {
@@ -120,7 +121,7 @@ pub fn summarize_logs_with_granularity(
             }
         }
 
-        let cache_input = raw_input; // 归一化前
+        let cache_input = raw_input.saturating_sub(cache_read); // 非缓存读取输入
 
         if let Some(provider_id) = &log.provider_id {
             accumulate_breakdown(

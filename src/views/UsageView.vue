@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { listen } from "@tauri-apps/api/event";
-import { NDatePicker, NSelect, NTooltip } from "naive-ui";
+import { NDatePicker, NSelect } from "naive-ui";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
-import UsageBreakdownTable from "../components/usage/UsageBreakdownTable.vue";
 import UsageCostBarChart from "../components/usage/UsageCostBarChart.vue";
 import UsageDailyChart from "../components/usage/UsageDailyChart.vue";
 import UsageDonutChart from "../components/usage/UsageDonutChart.vue";
 import UsageModelTable from "../components/usage/UsageModelTable.vue";
 import UsageStackedBarChart from "../components/usage/UsageStackedBarChart.vue";
+import UsageCacheTrendChart from "../components/usage/UsageCacheTrendChart.vue";
+import UsageSuccessTrendChart from "../components/usage/UsageSuccessTrendChart.vue";
 import { formatCost, formatTokens, type ChartSeriesItem } from "../components/usage/chartUtils";
 import {
   defaultCustomRange,
@@ -21,12 +22,10 @@ import {
 } from "../components/usage/usageRange";
 import type { Provider, TimeGranularity, UsageBreakdown, UsageSummary, UsageSummaryQuery, CacheAnalysis, ErrorAnalysis, CostAnomalyReport } from "../types";
 
-type UsagePanelMode = "overview" | "sessions" | "conversations" | "analysis";
+type UsagePanelMode = "overview" | "analysis";
 
 const USAGE_PANEL_MODES: { id: UsagePanelMode; label: string }[] = [
   { id: "overview", label: "概览" },
-  { id: "sessions", label: "Session" },
-  { id: "conversations", label: "对话" },
   { id: "analysis", label: "分析" },
 ];
 
@@ -99,18 +98,6 @@ const detailsReady = computed(
 );
 
 const isProviderDetail = computed(() => selectedProviderId.value !== null);
-
-const sessionItems = computed(() => summary.value?.by_client_session ?? []);
-
-const hasPartialHistorySessions = computed(() =>
-  sessionItems.value.some((item) => item.partial_history),
-);
-
-const conversationItems = computed(() => summary.value?.by_conversation ?? []);
-
-const hasPartialHistoryConversations = computed(() =>
-  conversationItems.value.some((item) => item.partial_history),
-);
 
 const providerNameById = computed(
   () => new Map(providers.value.map((provider) => [provider.id, provider.name])),
@@ -332,6 +319,61 @@ const anomalyCount = computed(() =>
   costAnomalyData.value?.anomaly_days.filter((d) => d.is_spike).length ?? 0,
 );
 
+// ── 会话 / 对话分析计算属性 ──
+
+const TOP_N = 5;
+
+function itemHitRate(item: UsageBreakdown): number | null {
+  const cr = item.cache_read_tokens ?? 0;
+  const ci = item.cache_input_tokens ?? 0;
+  const denom = cr + ci;
+  return denom > 0 ? Math.round((cr / denom) * 10000) / 100 : null;
+}
+
+const sessionCacheAnalysis = computed(() => {
+  const items = summary.value?.by_client_session ?? [];
+  const withRates = items
+    .filter((item) => !item.partial_history)
+    .map((item) => ({ item, hitRate: itemHitRate(item) }))
+    .filter((r) => r.hitRate !== null);
+  const sorted = [...withRates].sort((a, b) => (b.hitRate ?? 0) - (a.hitRate ?? 0));
+  return {
+    top: sorted.slice(0, TOP_N),
+    bottom: [...sorted].reverse().slice(0, TOP_N),
+    count: withRates.length,
+  };
+});
+
+const sessionCostLeaders = computed(() => {
+  const items = summary.value?.by_client_session ?? [];
+  return [...items]
+    .filter((item) => (item.estimated_cost_usd ?? 0) > 0)
+    .sort((a, b) => (b.estimated_cost_usd ?? 0) - (a.estimated_cost_usd ?? 0))
+    .slice(0, TOP_N);
+});
+
+const conversationCacheAnalysis = computed(() => {
+  const items = summary.value?.by_conversation ?? [];
+  const withRates = items
+    .filter((item) => !item.partial_history)
+    .map((item) => ({ item, hitRate: itemHitRate(item) }))
+    .filter((r) => r.hitRate !== null);
+  const sorted = [...withRates].sort((a, b) => (b.hitRate ?? 0) - (a.hitRate ?? 0));
+  return {
+    top: sorted.slice(0, TOP_N),
+    bottom: [...sorted].reverse().slice(0, TOP_N),
+    count: withRates.length,
+  };
+});
+
+const conversationCostLeaders = computed(() => {
+  const items = summary.value?.by_conversation ?? [];
+  return [...items]
+    .filter((item) => (item.estimated_cost_usd ?? 0) > 0)
+    .sort((a, b) => (b.estimated_cost_usd ?? 0) - (a.estimated_cost_usd ?? 0))
+    .slice(0, TOP_N);
+});
+
 watch(selectedProviderId, (providerId, previous) => {
   if (providerId === previous) {
     return;
@@ -496,15 +538,10 @@ defineExpose({ refresh });
     </div>
 
     <template v-if="!isProviderDetail && usagePanelMode === 'overview'">
-      <div class="grid-2 usage-charts">
-        <div class="panel">
-          <div class="panel-title">模型 Token 用量</div>
-          <UsageStackedBarChart
-            :key="`${selectedProviderId ?? 'all'}-model-stacked`"
-            :items="modelTokenItems"
-          />
-        </div>
+      <!-- ── Provider 维度 ── -->
+      <div class="usage-section-label">Provider 维度</div>
 
+      <div class="usage-charts">
         <div class="panel">
           <div class="panel-title">Provider 预估花费</div>
           <p class="usage-scope-text provider-cost-note">
@@ -531,69 +568,12 @@ defineExpose({ refresh });
             empty-text="暂无已定价 Provider 花费"
           />
         </div>
-
         <div class="panel">
           <div class="panel-title">Provider Token 分布</div>
           <UsageDonutChart :items="providerCostItems" />
         </div>
       </div>
     </template>
-
-    <div v-if="usagePanelMode === 'sessions'" class="panel">
-      <div class="panel-title">
-        Client Session 用量
-        <NTooltip trigger="hover" placement="top" :style="{ maxWidth: '360px' }">
-          <template #trigger>
-            <span class="panel-title-help">?</span>
-          </template>
-          <div class="help-tooltip-content">
-            按工具级 Session 汇总（Claude Code session / Codex session_id）。点击行可打开 Session 详情页。
-            有请求明细时以当前时间范围内的日志为准；标记「累计」的行来自本地持久化，表示 Session
-            生命周期统计，明细可能已被日志轮转裁掉。
-          </div>
-        </NTooltip>
-      </div>
-      <p v-if="hasPartialHistorySessions" class="usage-scope-text usage-scope-note">
-        当前列表含 {{ sessionItems.filter((item) => item.partial_history).length }}
-        个仅来自持久化的 Session；其 Token / 花费为累计值，不一定等于上方概览中的时间范围合计。
-      </p>
-      <UsageBreakdownTable
-        :key="`${selectedProviderId ?? 'all'}-sessions`"
-        mode="session"
-        clickable
-        :items="sessionItems"
-        empty-text="当前范围内没有可识别的 Client Session。"
-        @select="openSessionLogs"
-      />
-    </div>
-
-    <div v-if="usagePanelMode === 'conversations'" class="panel">
-      <div class="panel-title">
-        Conversation 用量
-        <NTooltip trigger="hover" placement="top" :style="{ maxWidth: '360px' }">
-          <template #trigger>
-            <span class="panel-title-help">?</span>
-          </template>
-          <div class="help-tooltip-content">
-            按对话线汇总（conversation_key / Codex thread_id）。点击行可查看对应对话日志。
-            有请求明细时以当前时间范围内的日志为准；标记「累计」的行来自本地持久化，表示对话
-            生命周期统计，明细可能已被日志轮转裁掉。
-          </div>
-        </NTooltip>
-      </div>
-      <p v-if="hasPartialHistoryConversations" class="usage-scope-text usage-scope-note">
-        当前列表含 {{ conversationItems.filter((item) => item.partial_history).length }}
-        个仅来自持久化的 Conversation；其 Token / 花费为累计值，不一定等于上方概览中的时间范围合计。
-      </p>
-      <UsageBreakdownTable
-        :key="`${selectedProviderId ?? 'all'}-conversations`"
-        mode="conversation"
-        clickable
-        :items="conversationItems"
-        empty-text="当前范围内没有可归组的 Conversation。"
-        @select="openConversationLogs"
-      />
-    </div>
 
     <!-- ════════════════════════════════════════════ -->
     <!--  S 级：分析面板                               -->
@@ -671,23 +651,7 @@ defineExpose({ refresh });
         <!-- 每日缓存命中率趋势 -->
         <div v-if="cacheData.daily_trend.length" class="analysis-subsection">
           <div class="analysis-subtitle">每日缓存命中率趋势</div>
-          <div class="trend-grid">
-            <div
-              v-for="day in cacheData.daily_trend"
-              :key="day.date"
-              class="trend-cell"
-              :title="`${day.date}: ${formatPercent(day.hit_rate)}`"
-            >
-              <div class="trend-bar-wrap">
-                <div
-                  class="trend-bar"
-                  :style="{ height: Math.min(day.hit_rate, 100) + '%' }"
-                  :class="day.hit_rate > 30 ? 'bar-green' : 'bar-amber'"
-                ></div>
-              </div>
-              <div class="trend-label">{{ day.date.slice(5) }}</div>
-            </div>
-          </div>
+          <UsageCacheTrendChart :items="cacheData.daily_trend" />
         </div>
 
         <p v-else class="analysis-empty">当前范围内无缓存相关数据。</p>
@@ -774,23 +738,7 @@ defineExpose({ refresh });
         <!-- 每日成功率趋势 -->
         <div v-if="errorData.daily_trend.length" class="analysis-subsection">
           <div class="analysis-subtitle">每日成功率趋势</div>
-          <div class="trend-grid">
-            <div
-              v-for="day in errorData.daily_trend"
-              :key="day.date"
-              class="trend-cell success-trend"
-              :title="`${day.date}: ${formatPercent(day.success_rate)} (${day.error_count} 错误 / ${day.total_count} 请求)`"
-            >
-              <div class="trend-bar-wrap">
-                <div
-                  class="trend-bar"
-                  :style="{ height: Math.min(day.success_rate, 100) + '%' }"
-                  :class="day.success_rate > 95 ? 'bar-green' : 'bar-rose'"
-                ></div>
-              </div>
-              <div class="trend-label">{{ day.date.slice(5) }}</div>
-            </div>
-          </div>
+          <UsageSuccessTrendChart :items="errorData.daily_trend" />
         </div>
       </div>
       <div v-else class="panel">
@@ -850,44 +798,221 @@ defineExpose({ refresh });
         <div class="panel-title">成本异常</div>
         <p class="analysis-empty">暂无数据</p>
       </div>
+
+      <!-- ── 会话分析 ── -->
+      <div v-if="sessionCacheAnalysis.count > 0 || sessionCostLeaders.length > 0" class="panel">
+        <div class="panel-title">会话分析</div>
+
+        <!-- 缓存命中率 TOP -->
+        <div v-if="sessionCacheAnalysis.top.length" class="analysis-subsection">
+          <div class="analysis-subtitle">缓存命中率最高</div>
+          <div class="table-scroll">
+          <table class="analysis-table">
+            <thead>
+              <tr><th>会话</th><th>请求数</th><th>缓存命中率</th><th>花费</th></tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="r in sessionCacheAnalysis.top"
+                :key="r.item.key"
+                class="analysis-row-clickable"
+                @click="openSessionLogs(r.item)"
+              >
+                <td class="analysis-name">{{ r.item.label }}</td>
+                <td class="num">{{ r.item.request_count }}</td>
+                <td><span class="badge ok">{{ formatPercent(r.hitRate) }}</span></td>
+                <td class="num">{{ formatCost(r.item.estimated_cost_usd) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+
+        <!-- 缓存命中率最低 -->
+        <div v-if="sessionCacheAnalysis.bottom.length" class="analysis-subsection">
+          <div class="analysis-subtitle">缓存命中率最低</div>
+          <div class="table-scroll">
+          <table class="analysis-table">
+            <thead>
+              <tr><th>会话</th><th>请求数</th><th>缓存命中率</th><th>花费</th></tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="r in sessionCacheAnalysis.bottom"
+                :key="r.item.key"
+                class="analysis-row-clickable"
+                @click="openSessionLogs(r.item)"
+              >
+                <td class="analysis-name">{{ r.item.label }}</td>
+                <td class="num">{{ r.item.request_count }}</td>
+                <td><span class="badge" :class="(r.hitRate ?? 0) > 0 ? 'warn' : 'err'">{{ formatPercent(r.hitRate) }}</span></td>
+                <td class="num">{{ formatCost(r.item.estimated_cost_usd) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+
+        <!-- 开销最高 -->
+        <div v-if="sessionCostLeaders.length" class="analysis-subsection">
+          <div class="analysis-subtitle">预估花费最高</div>
+          <div class="table-scroll">
+          <table class="analysis-table">
+            <thead>
+              <tr><th>会话</th><th>请求数</th><th>Token</th><th>花费</th></tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="item in sessionCostLeaders"
+                :key="item.key"
+                class="analysis-row-clickable"
+                @click="openSessionLogs(item)"
+              >
+                <td class="analysis-name">{{ item.label }}</td>
+                <td class="num">{{ item.request_count }}</td>
+                <td class="num">{{ formatTokens(item.total_tokens) }}</td>
+                <td class="num cost">{{ formatCost(item.estimated_cost_usd) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+
+        <p v-if="sessionCacheAnalysis.count === 0 && sessionCostLeaders.length === 0" class="analysis-empty">当前范围内无会话数据。</p>
+      </div>
+
+      <!-- ── 对话分析 ── -->
+      <div v-if="conversationCacheAnalysis.count > 0 || conversationCostLeaders.length > 0" class="panel">
+        <div class="panel-title">对话分析</div>
+
+        <!-- 缓存命中率 TOP -->
+        <div v-if="conversationCacheAnalysis.top.length" class="analysis-subsection">
+          <div class="analysis-subtitle">缓存命中率最高</div>
+          <div class="table-scroll">
+          <table class="analysis-table">
+            <thead>
+              <tr><th>对话</th><th>请求数</th><th>缓存命中率</th><th>花费</th></tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="r in conversationCacheAnalysis.top"
+                :key="r.item.key"
+                class="analysis-row-clickable"
+                @click="openConversationLogs(r.item)"
+              >
+                <td class="analysis-name">{{ r.item.label }}</td>
+                <td class="num">{{ r.item.request_count }}</td>
+                <td><span class="badge ok">{{ formatPercent(r.hitRate) }}</span></td>
+                <td class="num">{{ formatCost(r.item.estimated_cost_usd) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+
+        <!-- 缓存命中率最低 -->
+        <div v-if="conversationCacheAnalysis.bottom.length" class="analysis-subsection">
+          <div class="analysis-subtitle">缓存命中率最低</div>
+          <div class="table-scroll">
+          <table class="analysis-table">
+            <thead>
+              <tr><th>对话</th><th>请求数</th><th>缓存命中率</th><th>花费</th></tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="r in conversationCacheAnalysis.bottom"
+                :key="r.item.key"
+                class="analysis-row-clickable"
+                @click="openConversationLogs(r.item)"
+              >
+                <td class="analysis-name">{{ r.item.label }}</td>
+                <td class="num">{{ r.item.request_count }}</td>
+                <td><span class="badge" :class="(r.hitRate ?? 0) > 0 ? 'warn' : 'err'">{{ formatPercent(r.hitRate) }}</span></td>
+                <td class="num">{{ formatCost(r.item.estimated_cost_usd) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+
+        <!-- 开销最高 -->
+        <div v-if="conversationCostLeaders.length" class="analysis-subsection">
+          <div class="analysis-subtitle">预估花费最高</div>
+          <div class="table-scroll">
+          <table class="analysis-table">
+            <thead>
+              <tr><th>对话</th><th>请求数</th><th>Token</th><th>花费</th></tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="item in conversationCostLeaders"
+                :key="item.key"
+                class="analysis-row-clickable"
+                @click="openConversationLogs(item)"
+              >
+                <td class="analysis-name">{{ item.label }}</td>
+                <td class="num">{{ item.request_count }}</td>
+                <td class="num">{{ formatTokens(item.total_tokens) }}</td>
+                <td class="num cost">{{ formatCost(item.estimated_cost_usd) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+
+        <p v-if="conversationCacheAnalysis.count === 0 && conversationCostLeaders.length === 0" class="analysis-empty">当前范围内无对话数据。</p>
+      </div>
     </template>
 
     <template v-if="usagePanelMode === 'overview'">
-    <div class="panel">
-      <div class="panel-title-row">
-        <div class="panel-title">{{ trendTitle }}</div>
-        <div class="filter-tabs">
-          <button
-            v-for="opt in GRANULARITY_OPTIONS"
-            :key="opt.id"
-            type="button"
-            class="filter-tab"
-            :class="{ active: granularity === opt.id }"
-            @click="granularity = opt.id"
-          >{{ opt.label }}</button>
+      <!-- ── Model 维度 ── -->
+      <div class="usage-section-label">Model 维度</div>
+
+      <div class="grid-2 usage-charts">
+        <div class="panel">
+          <div class="panel-title">模型 Token 用量</div>
+          <UsageStackedBarChart
+            :key="`${selectedProviderId ?? 'all'}-model-stacked`"
+            :items="modelTokenItems"
+          />
+        </div>
+        <div class="panel">
+          <div class="panel-title">模型 Token 明细</div>
+          <UsageModelTable
+            :key="`${selectedProviderId ?? 'all'}-model`"
+            :items="summary.by_model"
+          />
         </div>
       </div>
-      <UsageDailyChart :key="`${selectedProviderId ?? 'all'}-${granularity}-daily`" :items="summary.daily" />
-    </div>
 
-    <div class="grid-2 usage-charts">
+      <!-- ── 趋势与分布 ── -->
       <div class="panel">
-        <div class="panel-title">Client 分布</div>
-        <UsageDonutChart
-          :key="`${selectedProviderId ?? 'all'}-client`"
-          :items="summary.by_client"
-          metric="request_count"
-        />
+        <div class="panel-title-row">
+          <div class="panel-title">{{ trendTitle }}</div>
+          <div class="filter-tabs">
+            <button
+              v-for="opt in GRANULARITY_OPTIONS"
+              :key="opt.id"
+              type="button"
+              class="filter-tab"
+              :class="{ active: granularity === opt.id }"
+              @click="granularity = opt.id"
+            >{{ opt.label }}</button>
+          </div>
+        </div>
+        <UsageDailyChart :key="`${selectedProviderId ?? 'all'}-${granularity}-daily`" :items="summary.daily" />
       </div>
 
-      <div class="panel">
-        <div class="panel-title">模型 Token 用量</div>
-        <UsageModelTable
-          :key="`${selectedProviderId ?? 'all'}-model`"
-          :items="summary.by_model"
-        />
+      <div class="grid-2 usage-charts">
+        <div class="panel">
+          <div class="panel-title">Client 分布</div>
+          <UsageDonutChart
+            :key="`${selectedProviderId ?? 'all'}-client`"
+            :items="summary.by_client"
+            metric="request_count"
+          />
+        </div>
       </div>
-    </div>
     </template>
     </template>
   </template>
@@ -1138,62 +1263,6 @@ defineExpose({ refresh });
 }
 
 /* 趋势图网格 */
-.trend-grid {
-  display: flex;
-  gap: 4px;
-  align-items: flex-end;
-  height: 80px;
-  padding: 8px 0;
-  overflow-x: auto;
-}
-
-.trend-cell {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
-  width: 28px;
-  cursor: default;
-}
-
-.trend-cell.success-trend {
-  width: 24px;
-}
-
-.trend-bar-wrap {
-  flex: 1;
-  width: 100%;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-}
-
-.trend-bar {
-  width: 100%;
-  min-height: 2px;
-  border-radius: 2px 2px 0 0;
-  transition: height 0.3s ease;
-}
-
-.bar-green {
-  background: var(--green, #2ecc71);
-}
-
-.bar-amber {
-  background: var(--amber, #f39c12);
-}
-
-.bar-rose {
-  background: var(--rose, #e74c3c);
-}
-
-.trend-label {
-  font-size: 0.62rem;
-  color: var(--text-dim);
-  white-space: nowrap;
-}
-
 .grid-4 {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
@@ -1210,5 +1279,82 @@ defineExpose({ refresh });
   color: var(--amber);
   border-color: color-mix(in srgb, var(--amber) 30%, transparent);
   background: color-mix(in srgb, var(--amber) 10%, transparent);
+}
+
+/* ── 维度分区标签 ── */
+
+.usage-section-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 24px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.usage-section-label:first-child {
+  margin-top: 0;
+}
+
+/* ── 分析子表格 ── */
+
+.analysis-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+
+.analysis-table th,
+.analysis-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.analysis-table th {
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.analysis-table td {
+  color: var(--text-muted);
+}
+
+.analysis-table .num {
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+}
+
+.analysis-table .cost {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.analysis-name {
+  color: var(--text);
+  font-weight: 500;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.analysis-row-clickable {
+  cursor: pointer;
+}
+
+.analysis-row-clickable:hover td {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 </style>

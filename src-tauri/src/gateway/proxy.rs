@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -25,13 +26,11 @@ use crate::models::ProviderProtocol;
 pub struct ProxyMetrics {
     /// Time to establish TCP + TLS connection to upstream (ms).
     pub upstream_connect_ms: u64,
-    /// Time to first token for streaming, or total upstream latency for non-streaming (ms).
-    pub ttft_ms: u64,
 }
 
 impl Default for ProxyMetrics {
     fn default() -> Self {
-        Self { upstream_connect_ms: 0, ttft_ms: 0 }
+        Self { upstream_connect_ms: 0 }
     }
 }
 
@@ -68,10 +67,9 @@ pub async fn forward_openai_chat(
 
     if let Some(m) = metrics {
         m.upstream_connect_ms = connect_ms;
-        m.ttft_ms = connect_ms;
     }
 
-    build_passthrough_response(upstream, stream, StreamErrorFormat::OpenAiChat, base_url).await
+    build_passthrough_response(upstream, stream, StreamErrorFormat::OpenAiChat, base_url, connect_start).await
 }
 
 pub async fn forward_anthropic_messages(
@@ -108,10 +106,9 @@ pub async fn forward_anthropic_messages(
 
     if let Some(m) = metrics {
         m.upstream_connect_ms = connect_ms;
-        m.ttft_ms = connect_ms;
     }
 
-    build_passthrough_response(upstream, stream, StreamErrorFormat::AnthropicMessages, base_url).await
+    build_passthrough_response(upstream, stream, StreamErrorFormat::AnthropicMessages, base_url, connect_start).await
 }
 
 /// Claude Code（Anthropic 入站）→ OpenAI Provider
@@ -149,11 +146,10 @@ pub async fn anthropic_to_openai_proxy(
 
     if let Some(m) = metrics {
         m.upstream_connect_ms = connect_ms;
-        m.ttft_ms = connect_ms;
     }
 
     if stream {
-        return build_openai_to_anthropic_stream_response(upstream, mapped_model, base_url).await;
+        return build_openai_to_anthropic_stream_response(upstream, mapped_model, base_url, connect_start).await;
     }
 
     let status = upstream.status();
@@ -202,11 +198,10 @@ pub async fn openai_to_anthropic_proxy(
 
     if let Some(m) = metrics {
         m.upstream_connect_ms = connect_ms;
-        m.ttft_ms = connect_ms;
     }
 
     if stream {
-        return build_anthropic_to_openai_stream_response(upstream, mapped_model, base_url).await;
+        return build_anthropic_to_openai_stream_response(upstream, mapped_model, base_url, connect_start).await;
     }
 
     let status = upstream.status();
@@ -255,11 +250,10 @@ pub async fn responses_proxy(
             let connect_ms = connect_start.elapsed().as_millis() as u64;
             if let Some(m) = metrics {
                 m.upstream_connect_ms = connect_ms;
-                m.ttft_ms = connect_ms;
             }
 
             if stream {
-                return build_chat_to_responses_stream_response(upstream, mapped_model, base_url)
+                return build_chat_to_responses_stream_response(upstream, mapped_model, base_url, connect_start)
                     .await;
             }
 
@@ -298,11 +292,10 @@ pub async fn responses_proxy(
             let connect_ms = connect_start2.elapsed().as_millis() as u64;
             if let Some(m) = metrics {
                 m.upstream_connect_ms = connect_ms;
-                m.ttft_ms = connect_ms;
             }
 
             if stream {
-                return build_anthropic_to_responses_stream_response(upstream, mapped_model, base_url)
+                return build_anthropic_to_responses_stream_response(upstream, mapped_model, base_url, connect_start2)
                     .await;
             }
 
@@ -322,6 +315,7 @@ async fn build_chat_to_responses_stream_response(
     upstream: reqwest::Response,
     model: &str,
     upstream_url: &str,
+    connect_start: Instant,
 ) -> Result<Response, AppError> {
     let status = StatusCode::from_u16(upstream.status().as_u16())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -339,6 +333,7 @@ async fn build_chat_to_responses_stream_response(
         false,
         StreamErrorFormat::OpenAiResponses,
         upstream_url,
+        connect_start,
     )
     .await
 }
@@ -382,6 +377,7 @@ async fn build_anthropic_to_responses_stream_response(
     upstream: reqwest::Response,
     model: &str,
     upstream_url: &str,
+    connect_start: Instant,
 ) -> Result<Response, AppError> {
     let status = StatusCode::from_u16(upstream.status().as_u16())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -401,6 +397,7 @@ async fn build_anthropic_to_responses_stream_response(
         false,
         StreamErrorFormat::OpenAiResponses,
         upstream_url,
+        connect_start,
     )
     .await
 }
@@ -416,6 +413,7 @@ async fn stream_with_transformer<T>(
     anthropic_headers: bool,
     error_format: StreamErrorFormat,
     upstream_url: &str,
+    connect_start: Instant,
 ) -> Result<Response, AppError>
 where
     T: Send + 'static,
@@ -427,11 +425,19 @@ where
     let tracker_chunk = tracker.clone();
     let tracker_err = tracker.clone();
     let url = upstream_url.to_string();
+    let ttft = Arc::new(AtomicU64::new(0));
+    let ttft_stream = ttft.clone();
 
     let byte_stream = upstream.bytes_stream().flat_map(move |chunk_result| {
         match chunk_result {
             Ok(chunk) => {
                 tracker_chunk.record_bytes(chunk.len());
+                if ttft_stream.load(Ordering::Relaxed) == 0 {
+                    ttft_stream.store(
+                        connect_start.elapsed().as_millis() as u64,
+                        Ordering::Relaxed,
+                    );
+                }
                 let events = {
                     let mut tr = tr_chunk.lock().expect("stream transformer lock");
                     tr.push_chunk(&chunk)
@@ -476,6 +482,7 @@ where
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     attach_tracker(&mut response, tracker);
+    response.extensions_mut().insert(ttft);
     Ok(response)
 }
 
@@ -515,6 +522,7 @@ async fn build_openai_to_anthropic_stream_response(
     upstream: reqwest::Response,
     model: &str,
     upstream_url: &str,
+    connect_start: Instant,
 ) -> Result<Response, AppError> {
     let status = StatusCode::from_u16(upstream.status().as_u16())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -532,6 +540,7 @@ async fn build_openai_to_anthropic_stream_response(
         true,
         StreamErrorFormat::AnthropicMessages,
         upstream_url,
+        connect_start,
     )
     .await
 }
@@ -540,6 +549,7 @@ async fn build_anthropic_to_openai_stream_response(
     upstream: reqwest::Response,
     model: &str,
     upstream_url: &str,
+    connect_start: Instant,
 ) -> Result<Response, AppError> {
     let status = StatusCode::from_u16(upstream.status().as_u16())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -557,6 +567,7 @@ async fn build_anthropic_to_openai_stream_response(
         false,
         StreamErrorFormat::OpenAiChat,
         upstream_url,
+        connect_start,
     )
     .await
 }
@@ -566,6 +577,7 @@ async fn build_passthrough_response(
     stream: bool,
     error_format: StreamErrorFormat,
     upstream_url: &str,
+    connect_start: Instant,
 ) -> Result<Response, AppError> {
     let status = StatusCode::from_u16(upstream.status().as_u16())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -583,11 +595,19 @@ async fn build_passthrough_response(
         let tracker_chunk = tracker.clone();
         let tracker_err = tracker.clone();
         let url = upstream_url.to_string();
+        let ttft = Arc::new(AtomicU64::new(0));
+        let ttft_stream = ttft.clone();
 
         let byte_stream = upstream.bytes_stream().flat_map(move |chunk_result| {
             match chunk_result {
                 Ok(chunk) => {
                     tracker_chunk.record_bytes(chunk.len());
+                    if ttft_stream.load(Ordering::Relaxed) == 0 {
+                        ttft_stream.store(
+                            connect_start.elapsed().as_millis() as u64,
+                            Ordering::Relaxed,
+                        );
+                    }
                     futures::stream::once(async move { Ok(chunk) }).boxed()
                 }
                 Err(err) => graceful_upstream_error_stream(
@@ -613,6 +633,7 @@ async fn build_passthrough_response(
         }
 
         attach_tracker(&mut response, tracker);
+        response.extensions_mut().insert(ttft);
         return Ok(response);
     }
 

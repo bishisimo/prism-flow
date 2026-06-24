@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::models::{ConversationAnalysis, LogContentNode, RequestLogDetailPayload, ResolvedRoute};
 
-const MAX_TEXT_LEN: usize = 8_000;
+const MAX_TEXT_LEN: usize = 100_000;
 
 pub fn capture_request(path: &str, body: &[u8], route: &ResolvedRoute) -> RequestLogDetailPayload {
     let value = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use crate::gateway::rectifier::sse::{SseBuffer, SseDataLine};
@@ -110,17 +112,29 @@ fn parse_usage_object(usage: &Value) -> Option<TokenUsage> {
     )
 }
 
-const MAX_TEXT_LEN: usize = 8_000;
+const MAX_TEXT_LEN: usize = 100_000;
+
+#[derive(Debug, Clone)]
+enum CapturedBlock {
+    Text { text: String },
+    ToolUse { id: String, name: String, arguments: String },
+    Thinking { text: String },
+}
 
 /// Combined usage tracker + content capture with a single SseBuffer.
-/// Replaces the separate UsageTracker + ResponseContentCapture pair
-/// to avoid parsing each SSE line twice.
+/// Captures text, tool calls, and thinking blocks from streaming SSE responses.
 #[derive(Default)]
 pub struct StreamLogCapture {
     buffer: SseBuffer,
     usage: Option<TokenUsage>,
     text: String,
     path: String,
+    /// Ordered content blocks for structured capture (e.g. Anthropic content blocks).
+    content_blocks: Vec<CapturedBlock>,
+    /// Anthropic SSE block index → position in content_blocks.
+    block_by_index: HashMap<u32, usize>,
+    /// OpenAI tool_call index → position in content_blocks.
+    oai_tool_by_index: HashMap<u32, usize>,
 }
 
 impl StreamLogCapture {
@@ -130,6 +144,9 @@ impl StreamLogCapture {
             usage: None,
             text: String::new(),
             path: path.into(),
+            content_blocks: Vec::new(),
+            block_by_index: HashMap::new(),
+            oai_tool_by_index: HashMap::new(),
         }
     }
 
@@ -150,6 +167,59 @@ impl StreamLogCapture {
     }
 
     pub fn content_node(&self) -> Option<LogContentNode> {
+        if !self.content_blocks.is_empty() {
+            let children: Vec<LogContentNode> = self
+                .content_blocks
+                .iter()
+                .map(|block| match block {
+                    CapturedBlock::Text { text } => LogContentNode {
+                        role: None,
+                        kind: "text".into(),
+                        label: None,
+                        text: truncate_opt(text),
+                        children: Vec::new(),
+                    },
+                    CapturedBlock::ToolUse { id: _, name, arguments } => {
+                        LogContentNode {
+                            role: None,
+                            kind: "tool_use".into(),
+                            label: Some(name.clone()),
+                            text: truncate_opt(arguments),
+                            children: Vec::new(),
+                        }
+                    }
+                    CapturedBlock::Thinking { text } => LogContentNode {
+                        role: None,
+                        kind: "thinking".into(),
+                        label: Some("思考过程".into()),
+                        text: truncate_opt(text),
+                        children: Vec::new(),
+                    },
+                })
+                .collect();
+
+            let has_text = children
+                .iter()
+                .any(|c| c.kind == "text" && c.text.is_some());
+            let label = if children.len() == 1 && has_text {
+                Some("回复".into())
+            } else {
+                Some("流式回复".into())
+            };
+
+            return Some(LogContentNode {
+                role: Some("assistant".into()),
+                kind: if self.path.contains("responses") {
+                    "response".into()
+                } else {
+                    "message".into()
+                },
+                label,
+                text: None,
+                children,
+            });
+        }
+
         if self.text.is_empty() {
             return None;
         }
@@ -183,7 +253,149 @@ impl StreamLogCapture {
             );
         }
 
-        // Extract text content
+        // ── Anthropic-style structured blocks ──
+        if let Some(event_type) = value.get("type").and_then(|v| v.as_str()) {
+            match event_type {
+                "content_block_start" => {
+                    let index = value
+                        .get("index")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as u32;
+                    if let Some(cb) = value.get("content_block") {
+                        let pos = self.content_blocks.len();
+                        match cb.get("type").and_then(|v| v.as_str()) {
+                            Some("tool_use") => {
+                                let id = cb.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                                let name =
+                                    cb.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                                self.content_blocks.push(CapturedBlock::ToolUse {
+                                    id: id.to_string(),
+                                    name: name.to_string(),
+                                    arguments: String::new(),
+                                });
+                                self.block_by_index.insert(index, pos);
+                            }
+                            Some("text") => {
+                                self.content_blocks.push(CapturedBlock::Text {
+                                    text: String::new(),
+                                });
+                                self.block_by_index.insert(index, pos);
+                            }
+                            Some("thinking") | Some("redacted_thinking") => {
+                                self.content_blocks.push(CapturedBlock::Thinking {
+                                    text: String::new(),
+                                });
+                                self.block_by_index.insert(index, pos);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                "content_block_delta" => {
+                    let index = value
+                        .get("index")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as u32;
+                    if let Some(delta) = value.get("delta") {
+                        match delta.get("type").and_then(|v| v.as_str()) {
+                            Some("text_delta") => {
+                                if let Some(text) =
+                                    delta.get("text").and_then(|v| v.as_str())
+                                {
+                                    if let Some(&pos) = self.block_by_index.get(&index) {
+                                        if let Some(CapturedBlock::Text { text: t }) =
+                                            self.content_blocks.get_mut(pos)
+                                        {
+                                            t.push_str(text);
+                                        }
+                                    } else {
+                                        self.text.push_str(text);
+                                    }
+                                }
+                            }
+                            Some("input_json_delta") => {
+                                if let Some(partial) =
+                                    delta.get("partial_json").and_then(|v| v.as_str())
+                                {
+                                    if let Some(&pos) = self.block_by_index.get(&index) {
+                                        if let Some(CapturedBlock::ToolUse {
+                                            arguments, ..
+                                        }) = self.content_blocks.get_mut(pos)
+                                        {
+                                            arguments.push_str(partial);
+                                        }
+                                    }
+                                }
+                            }
+                            Some("thinking_delta") => {
+                                if let Some(text) =
+                                    delta.get("thinking").and_then(|v| v.as_str())
+                                {
+                                    if let Some(&pos) = self.block_by_index.get(&index) {
+                                        if let Some(CapturedBlock::Thinking { text: t }) =
+                                            self.content_blocks.get_mut(pos)
+                                        {
+                                            t.push_str(text);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // ── OpenAI-style tool calls (choices[0].delta.tool_calls) ──
+        if let Some(tool_calls) = value
+            .pointer("/choices/0/delta/tool_calls")
+            .and_then(|v| v.as_array())
+        {
+            for tc in tool_calls {
+                let oai_idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let pos = *self
+                    .oai_tool_by_index
+                    .entry(oai_idx)
+                    .or_insert_with(|| {
+                        let p = self.content_blocks.len();
+                        self.content_blocks.push(CapturedBlock::ToolUse {
+                            id: String::new(),
+                            name: String::new(),
+                            arguments: String::new(),
+                        });
+                        p
+                    });
+
+                if let Some(CapturedBlock::ToolUse { id, name, arguments }) =
+                    self.content_blocks.get_mut(pos)
+                {
+                    if let Some(new_id) = tc.get("id").and_then(|v| v.as_str()) {
+                        if !new_id.is_empty() {
+                            *id = new_id.to_string();
+                        }
+                    }
+                    if let Some(new_name) = tc.get("name").and_then(|v| v.as_str()) {
+                        if !new_name.is_empty() {
+                            *name = new_name.to_string();
+                        }
+                    }
+                    if let Some(func) = tc.get("function") {
+                        if let Some(fn_name) = func.get("name").and_then(|v| v.as_str()) {
+                            if !fn_name.is_empty() {
+                                *name = fn_name.to_string();
+                            }
+                        }
+                        if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
+                            arguments.push_str(args);
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Flat text extraction (fallback for simple formats) ──
         if let Some(delta) = value
             .pointer("/choices/0/delta/content")
             .and_then(|v| v.as_str())
@@ -214,6 +426,10 @@ impl StreamLogCapture {
             self.text.push_str(text);
         }
     }
+}
+
+fn truncate_opt(text: &str) -> Option<String> {
+    if text.is_empty() { None } else { Some(truncate(text)) }
 }
 
 fn truncate(text: &str) -> String {
