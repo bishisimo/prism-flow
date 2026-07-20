@@ -9,8 +9,13 @@ import type {
   RequestLogEntry,
   SelfCheckReport,
   UsageSummary,
-  CcIntegrationResult,
+  SettingsDiff,
 } from "../types";
+
+type IntegrationDiffResult = {
+  differences: SettingsDiff[];
+  settings_path: string;
+};
 
 const store = useAppStore();
 const clientSetup = ref<ClientSetup | null>(null);
@@ -30,10 +35,17 @@ const codexIntegrationInstalled = ref(false);
 const codexInstalling = ref(false);
 const codexMessage = ref("");
 
-// 冲突确认弹窗
-const ccDiffVisible = ref(false);
-const ccDiffResult = ref<CcIntegrationResult | null>(null);
-const ccDiffResolving = ref(false);
+// 冲突确认弹窗（Claude Code / Codex 共用）
+const diffVisible = ref(false);
+const diffResult = ref<IntegrationDiffResult | null>(null);
+const diffClient = ref<"claude-code" | "codex">("claude-code");
+const diffResolving = ref(false);
+
+const diffIntro = computed(() =>
+  diffClient.value === "codex"
+    ? "安装 Codex 集成将修改 ~/.codex/config.toml（自定义 model_providers.prism-flow）。以下变更将被应用。请仔细检查后确认。"
+    : "安装 Claude Code 集成将修改 ~/.claude/settings.json。以下变更将被应用。请仔细检查后确认。",
+);
 
 const message = ref("");
 const usageSummary = ref<UsageSummary | null>(null);
@@ -135,9 +147,9 @@ async function installCcIntegration() {
     const result = await api.installClaudeCodeIntegration();
 
     if (result.has_conflicts) {
-      // 有冲突 → 显示确认弹窗
-      ccDiffResult.value = result;
-      ccDiffVisible.value = true;
+      diffClient.value = "claude-code";
+      diffResult.value = result;
+      diffVisible.value = true;
     } else {
       ccIntegrationInstalled.value = result.ok;
       ccMessage.value = result.message;
@@ -149,24 +161,34 @@ async function installCcIntegration() {
   }
 }
 
-async function confirmCcInstall() {
-  ccDiffResolving.value = true;
+async function confirmDiffInstall() {
+  diffResolving.value = true;
   try {
-    const result = await api.confirmClaudeCodeIntegration();
-    ccIntegrationInstalled.value = result.ok;
-    ccMessage.value = result.message;
-    ccDiffVisible.value = false;
+    if (diffClient.value === "codex") {
+      const result = await api.confirmCodexIntegration();
+      codexIntegrationInstalled.value = result.ok;
+      codexMessage.value = result.message;
+    } else {
+      const result = await api.confirmClaudeCodeIntegration();
+      ccIntegrationInstalled.value = result.ok;
+      ccMessage.value = result.message;
+    }
+    diffVisible.value = false;
   } catch (err) {
-    ccMessage.value = String(err);
+    if (diffClient.value === "codex") {
+      codexMessage.value = String(err);
+    } else {
+      ccMessage.value = String(err);
+    }
   } finally {
-    ccDiffResolving.value = false;
-    ccDiffResult.value = null;
+    diffResolving.value = false;
+    diffResult.value = null;
   }
 }
 
-function closeCcDiff() {
-  ccDiffVisible.value = false;
-  ccDiffResult.value = null;
+function closeDiff() {
+  diffVisible.value = false;
+  diffResult.value = null;
 }
 
 const kindLabel = (k: string): string => ({
@@ -182,8 +204,15 @@ async function installCodexIntegration() {
   codexMessage.value = "";
   try {
     const result = await api.installCodexIntegration();
-    codexIntegrationInstalled.value = result.ok;
-    codexMessage.value = result.message;
+
+    if (result.has_conflicts) {
+      diffClient.value = "codex";
+      diffResult.value = result;
+      diffVisible.value = true;
+    } else {
+      codexIntegrationInstalled.value = result.ok;
+      codexMessage.value = result.message;
+    }
   } catch (err) {
     codexMessage.value = String(err);
   } finally {
@@ -356,8 +385,9 @@ defineExpose({ refresh });
         <span class="info-trigger">
           <span class="info-icon">?</span>
           <span class="info-tooltip">
-            写入 <code>~/.codex/config.toml</code> 的 <code>base_url</code> 指向 Gateway。
-            安装后 Codex 自动通过网关路由请求。
+            写入 <code>~/.codex/config.toml</code> 的自定义
+            <code>[model_providers.prism-flow]</code>（<code>base_url</code> → Gateway <code>/v1</code>），
+            并将 <code>model_provider</code> 指向它。不劫持内置 openai，可与 ChatGPT 登录共存。
           </span>
         </span>
       </div>
@@ -387,21 +417,18 @@ defineExpose({ refresh });
     </div>
   </div>
 
-  <!-- 配置冲突确认弹窗 -->
-  <div v-if="ccDiffVisible && ccDiffResult" class="modal-overlay" @click.self="closeCcDiff">
+  <!-- 配置冲突确认弹窗（Claude Code / Codex） -->
+  <div v-if="diffVisible && diffResult" class="modal-overlay" @click.self="closeDiff">
     <div class="modal">
       <div class="modal-header">
         <h3>检测到现有配置冲突</h3>
-        <button class="modal-close" @click="closeCcDiff">&times;</button>
+        <button class="modal-close" @click="closeDiff">&times;</button>
       </div>
       <div class="modal-body">
-        <p class="modal-intro">
-          安装 Claude Code 集成将修改 <code>~/.claude/settings.json</code>。
-          以下变更将被应用。请仔细检查后确认。
-        </p>
+        <p class="modal-intro">{{ diffIntro }}</p>
 
         <div
-          v-for="d in ccDiffResult.differences"
+          v-for="d in diffResult.differences"
           :key="d.key"
           class="diff-row"
           :class="'diff-' + d.kind"
@@ -424,9 +451,9 @@ defineExpose({ refresh });
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn" @click="closeCcDiff">取消</button>
-        <button class="btn btn-primary" :disabled="ccDiffResolving" @click="confirmCcInstall">
-          {{ ccDiffResolving ? "安装中…" : "确认安装" }}
+        <button class="btn" @click="closeDiff">取消</button>
+        <button class="btn btn-primary" :disabled="diffResolving" @click="confirmDiffInstall">
+          {{ diffResolving ? "安装中…" : "确认安装" }}
         </button>
       </div>
     </div>

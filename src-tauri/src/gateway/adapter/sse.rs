@@ -82,3 +82,10 @@ pub fn format_openai_data(data: &serde_json::Value) -> String {
 pub fn format_openai_done() -> String {
     "data: [DONE]\n\n".to_string()
 }
+
+pub fn format_responses_event(event_type: &str, data: &serde_json::Value) -> String {
+    format!(
+        "event: {event_type}\ndata: {}\n\n",
+        serde_json::to_string(data).unwrap_or_else(|_| "{}".into())
+    )
+}

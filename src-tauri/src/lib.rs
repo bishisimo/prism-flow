@@ -168,6 +168,7 @@ pub fn run() {
             commands::confirm_claude_code_integration,
             commands::get_claude_code_integration_installed,
             commands::install_codex_integration,
+            commands::confirm_codex_integration,
             commands::get_codex_integration_installed,
             commands::delete_project_profile,
             commands::set_manual_profile,

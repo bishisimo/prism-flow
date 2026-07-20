@@ -143,6 +143,8 @@ export interface CodexIntegrationResult {
   ok: boolean;
   settings_path: string;
   message: string;
+  has_conflicts: boolean;
+  differences: SettingsDiff[];
 }
 
 export interface ResolvedRoute {

@@ -8,7 +8,7 @@ use bytes::Bytes;
 use futures::Stream;
 use serde_json::json;
 
-use crate::gateway::rectifier::sse::{format_anthropic_event, format_openai_data, format_openai_done};
+use crate::gateway::adapter::sse::{format_anthropic_event, format_openai_data, format_openai_done};
 use crate::models::{ErrorKind, ErrorLayer, RequestErrorDetail};
 
 /// SSE 错误收尾格式，与下游客户端协议对齐。

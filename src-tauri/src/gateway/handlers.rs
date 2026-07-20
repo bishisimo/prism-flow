@@ -12,13 +12,15 @@ use uuid::Uuid;
 
 use crate::diagnostics;
 use crate::error::AppError;
-use crate::models::{BindSessionPayload, ProviderProtocol, RequestLogEntry, ResolvedRoute};
+use crate::gateway::adapter::ir::ClientShape;
+use crate::gateway::adapter::pipeline;
+use crate::models::{BindSessionPayload, RequestLogEntry, ResolvedRoute};
 use crate::state::SharedState;
 
 use super::context::route_context_from_headers;
 use super::log_capture;
 use super::models::{anthropic_discovery_model_list, openai_model_list};
-use super::proxy::{self, ProxyMetrics};
+use super::proxy::ProxyMetrics;
 use super::response_log;
 
 pub fn routes() -> Router<SharedState> {
@@ -119,31 +121,18 @@ async fn chat_completions(
     let mut proxy_metrics = ProxyMetrics::default();
     let client = state.http_client_for_provider(&provider);
     let client = client.as_ref();
-    let result = match provider.protocol {
-        ProviderProtocol::OpenAiCompatible => {
-            proxy::forward_openai_chat(
-                client,
-                &provider.base_url,
-                &api_key,
-                &parsed,
-                stream,
-                Some(&mut proxy_metrics),
-            )
-            .await
-        }
-        ProviderProtocol::AnthropicCompatible => {
-            proxy::openai_to_anthropic_proxy(
-                client,
-                &provider.base_url,
-                &api_key,
-                &parsed,
-                &mapped_model,
-                stream,
-                Some(&mut proxy_metrics),
-            )
-            .await
-        }
-    };
+    let result = pipeline::forward(
+        client,
+        ClientShape::ChatCompletions,
+        &provider.protocol,
+        &provider.base_url,
+        &api_key,
+        &parsed,
+        &mapped_model,
+        stream,
+        Some(&mut proxy_metrics),
+    )
+    .await;
 
     finish_request(
         state.clone(),
@@ -191,11 +180,12 @@ async fn responses_create(
     let mut proxy_metrics = ProxyMetrics::default();
     let client = state.http_client_for_provider(&provider);
     let client = client.as_ref();
-    let result = proxy::responses_proxy(
+    let result = pipeline::forward(
         client,
+        ClientShape::Responses,
+        &provider.protocol,
         &provider.base_url,
         &api_key,
-        provider.protocol.clone(),
         &parsed,
         &mapped_model,
         stream,
@@ -254,24 +244,18 @@ async fn anthropic_messages(
     let mut proxy_metrics = ProxyMetrics::default();
     let client = state.http_client_for_provider(&provider);
     let client = client.as_ref();
-    let result = match provider.protocol {
-        ProviderProtocol::AnthropicCompatible => {
-            proxy::forward_anthropic_messages(client, &provider.base_url, &api_key, &parsed, stream, Some(&mut proxy_metrics))
-                .await
-        }
-        ProviderProtocol::OpenAiCompatible => {
-            proxy::anthropic_to_openai_proxy(
-                client,
-                &provider.base_url,
-                &api_key,
-                &parsed,
-                &mapped_model,
-                stream,
-                Some(&mut proxy_metrics),
-            )
-            .await
-        }
-    };
+    let result = pipeline::forward(
+        client,
+        ClientShape::AnthropicMessages,
+        &provider.protocol,
+        &provider.base_url,
+        &api_key,
+        &parsed,
+        &mapped_model,
+        stream,
+        Some(&mut proxy_metrics),
+    )
+    .await;
 
     finish_request(
         state.clone(),

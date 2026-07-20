@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::gateway::rectifier::sse::{SseBuffer, SseDataLine};
+use crate::gateway::adapter::sse::{SseBuffer, SseDataLine};
 use crate::models::LogContentNode;
 
 #[derive(Debug, Clone, Copy, Default)]

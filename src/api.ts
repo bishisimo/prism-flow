@@ -68,6 +68,8 @@ export const api = {
     backendInvoke<boolean>("get_claude_code_integration_installed"),
   installCodexIntegration: () =>
     backendInvoke<CodexIntegrationResult>("install_codex_integration"),
+  confirmCodexIntegration: () =>
+    backendInvoke<CodexIntegrationResult>("confirm_codex_integration"),
   getCodexIntegrationInstalled: () =>
     backendInvoke<boolean>("get_codex_integration_installed"),
   deleteProjectProfile: (id: string) =>

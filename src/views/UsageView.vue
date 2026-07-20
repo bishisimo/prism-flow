@@ -7,7 +7,6 @@ import { useNavigation } from "../composables/useNavigation";
 import UsageCostBarChart from "../components/usage/UsageCostBarChart.vue";
 import UsageDailyChart from "../components/usage/UsageDailyChart.vue";
 import UsageDonutChart from "../components/usage/UsageDonutChart.vue";
-import UsageModelTable from "../components/usage/UsageModelTable.vue";
 import UsageStackedBarChart from "../components/usage/UsageStackedBarChart.vue";
 import UsageCacheTrendChart from "../components/usage/UsageCacheTrendChart.vue";
 import UsageSuccessTrendChart from "../components/usage/UsageSuccessTrendChart.vue";
@@ -339,7 +338,10 @@ const sessionCacheAnalysis = computed(() => {
   const sorted = [...withRates].sort((a, b) => (b.hitRate ?? 0) - (a.hitRate ?? 0));
   return {
     top: sorted.slice(0, TOP_N),
-    bottom: [...sorted].reverse().slice(0, TOP_N),
+    bottom: [...withRates]
+      .filter((r) => (r.item.cache_read_tokens ?? 0) > 0)
+      .sort((a, b) => (a.hitRate ?? 0) - (b.hitRate ?? 0))
+      .slice(0, TOP_N),
     count: withRates.length,
   };
 });
@@ -361,7 +363,10 @@ const conversationCacheAnalysis = computed(() => {
   const sorted = [...withRates].sort((a, b) => (b.hitRate ?? 0) - (a.hitRate ?? 0));
   return {
     top: sorted.slice(0, TOP_N),
-    bottom: [...sorted].reverse().slice(0, TOP_N),
+    bottom: [...withRates]
+      .filter((r) => (r.item.cache_read_tokens ?? 0) > 0)
+      .sort((a, b) => (a.hitRate ?? 0) - (b.hitRate ?? 0))
+      .slice(0, TOP_N),
     count: withRates.length,
   };
 });
@@ -561,16 +566,16 @@ defineExpose({ refresh });
 
       <div class="grid-2 usage-charts">
         <div class="panel">
+          <div class="panel-title">Provider Token 分布</div>
+          <UsageDonutChart :items="providerCostItems" />
+        </div>
+        <div class="panel">
           <div class="panel-title">Provider 花费占比</div>
           <UsageDonutChart
             :items="providerCostItems"
             metric="estimated_cost_usd"
             empty-text="暂无已定价 Provider 花费"
           />
-        </div>
-        <div class="panel">
-          <div class="panel-title">Provider Token 分布</div>
-          <UsageDonutChart :items="providerCostItems" />
         </div>
       </div>
     </template>
@@ -977,10 +982,22 @@ defineExpose({ refresh });
           />
         </div>
         <div class="panel">
-          <div class="panel-title">模型 Token 明细</div>
-          <UsageModelTable
-            :key="`${selectedProviderId ?? 'all'}-model`"
-            :items="summary.by_model"
+          <div class="panel-title">模型 Token 分布</div>
+          <UsageDonutChart
+            :key="`${selectedProviderId ?? 'all'}-model-donut`"
+            :items="modelTokenItems"
+          />
+        </div>
+      </div>
+
+      <div class="grid-2 usage-charts">
+        <div class="panel">
+          <div class="panel-title">模型费用占比</div>
+          <UsageDonutChart
+            :key="`${selectedProviderId ?? 'all'}-model-cost`"
+            :items="modelTokenItems"
+            metric="estimated_cost_usd"
+            empty-text="暂无已定价模型花费"
           />
         </div>
       </div>

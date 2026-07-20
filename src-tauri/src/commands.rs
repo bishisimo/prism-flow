@@ -305,7 +305,7 @@ pub fn get_client_setup(state: tauri::State<'_, SharedState>) -> AppResult<serde
             "ANTHROPIC_BASE_URL": format!("{}/anthropic", status.url),
             "ANTHROPIC_AUTH_TOKEN": "prism-flow-local"
         },
-        "codex_hint": "Point OPENAI_BASE_URL to the gateway /v1 endpoint; Codex uses POST /v1/responses",
+        "codex_hint": "在 Prism Flow 中安装 Codex 集成：写入 ~/.codex/config.toml 的 [model_providers.prism-flow]（base_url 指向 Gateway /v1，wire_api=responses），不劫持内置 openai",
         "claude_code_hint": "在 Prism Flow 中安装 Claude Code 集成（仅需一次）；切换项目时由 Session Hook 自动上报目录，无需改各项目 settings",
         "routing_headers": {
             "X-Prism-Flow-Profile": "your-profile-id (optional, manual override)",
@@ -359,6 +359,13 @@ pub fn install_codex_integration(
     state: tauri::State<'_, SharedState>,
 ) -> AppResult<crate::codex_integration::CodexIntegrationResult> {
     state.install_codex_integration()
+}
+
+#[tauri::command]
+pub fn confirm_codex_integration(
+    state: tauri::State<'_, SharedState>,
+) -> AppResult<crate::codex_integration::CodexIntegrationResult> {
+    state.confirm_codex_integration()
 }
 
 #[tauri::command]

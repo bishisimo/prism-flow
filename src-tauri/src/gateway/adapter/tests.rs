@@ -1,0 +1,262 @@
+use serde_json::{json, Value};
+
+use crate::gateway::adapter::ir::{ClientShape, Role};
+use crate::gateway::adapter::sse::SseBuffer;
+use crate::gateway::adapter::stream::{
+    AnthropicStreamDecoder, ChatStreamEncoder, OpenAiStreamDecoder, ResponsesStreamEncoder,
+};
+use crate::gateway::adapter::{
+    inbound_for_shape, outbound_for_protocol, StreamDecoder, StreamEncoder,
+};
+use crate::models::ProviderProtocol;
+
+#[test]
+fn responses_developer_becomes_instruction_then_openai_system() {
+    let inbound = inbound_for_shape(ClientShape::Responses);
+    let body = json!({
+        "model": "gpt-4o",
+        "input": [
+            {
+                "type": "message",
+                "role": "developer",
+                "content": [{"type": "input_text", "text": "be concise"}]
+            },
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "hello"}]
+            }
+        ]
+    });
+    let ir = inbound.decode_request(&body).unwrap();
+    assert_eq!(ir.messages[0].role, Role::Instruction);
+    assert_eq!(ir.messages[0].content.as_text(), "be concise");
+    assert_eq!(ir.messages[1].role, Role::User);
+
+    let outbound = outbound_for_protocol(&ProviderProtocol::OpenAiCompatible);
+    let upstream = outbound
+        .encode_request(&ir, "https://api.example.com/v1", "key")
+        .unwrap();
+    let parsed: Value = serde_json::from_slice(&upstream.body).unwrap();
+    assert_eq!(parsed["messages"][0]["role"], "system");
+    assert_eq!(parsed["messages"][0]["content"], "be concise");
+    assert_eq!(parsed["messages"][1]["role"], "user");
+}
+
+#[test]
+fn responses_developer_becomes_anthropic_top_level_system() {
+    let inbound = inbound_for_shape(ClientShape::Responses);
+    let body = json!({
+        "model": "gpt-4o",
+        "input": [
+            {
+                "type": "message",
+                "role": "developer",
+                "content": [{"type": "input_text", "text": "follow the rules"}]
+            },
+            {
+                "type": "message",
+                "role": "user",
+                "content": "hi"
+            }
+        ]
+    });
+    let mut ir = inbound.decode_request(&body).unwrap();
+    ir.model = "claude-sonnet-4".into();
+
+    let outbound = outbound_for_protocol(&ProviderProtocol::AnthropicCompatible);
+    let upstream = outbound
+        .encode_request(&ir, "https://api.anthropic.com", "key")
+        .unwrap();
+    let parsed: Value = serde_json::from_slice(&upstream.body).unwrap();
+    assert_eq!(parsed["system"], "follow the rules");
+    let messages = parsed["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["role"], "user");
+    assert!(messages
+        .iter()
+        .all(|m| m["role"] != "developer" && m["role"] != "system"));
+}
+
+#[test]
+fn chat_developer_role_decodes_to_instruction() {
+    let inbound = inbound_for_shape(ClientShape::ChatCompletions);
+    let body = json!({
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "developer", "content": "rules"},
+            {"role": "user", "content": "hi"}
+        ]
+    });
+    let ir = inbound.decode_request(&body).unwrap();
+    assert_eq!(ir.messages[0].role, Role::Instruction);
+
+    let outbound = outbound_for_protocol(&ProviderProtocol::OpenAiCompatible);
+    let upstream = outbound
+        .encode_request(&ir, "https://api.example.com/v1", "key")
+        .unwrap();
+    let parsed: Value = serde_json::from_slice(&upstream.body).unwrap();
+    assert_eq!(parsed["messages"][0]["role"], "system");
+}
+
+#[test]
+fn anthropic_system_field_decodes_to_instruction() {
+    let inbound = inbound_for_shape(ClientShape::AnthropicMessages);
+    let body = json!({
+        "model": "claude-sonnet-4",
+        "max_tokens": 1024,
+        "system": "be helpful",
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let ir = inbound.decode_request(&body).unwrap();
+    assert_eq!(ir.messages[0].role, Role::Instruction);
+    assert_eq!(ir.messages[0].content.as_text(), "be helpful");
+}
+
+#[test]
+fn anthropic_tool_result_roundtrip_via_openai_outbound() {
+    let inbound = inbound_for_shape(ClientShape::AnthropicMessages);
+    let body = json!({
+        "model": "claude-sonnet-4",
+        "max_tokens": 1024,
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": "toolu_123",
+                "content": "ok"
+            }]
+        }]
+    });
+    let ir = inbound.decode_request(&body).unwrap();
+    assert_eq!(ir.messages[0].role, Role::Tool);
+    assert_eq!(ir.messages[0].tool_call_id.as_deref(), Some("toolu_123"));
+
+    let outbound = outbound_for_protocol(&ProviderProtocol::OpenAiCompatible);
+    let upstream = outbound
+        .encode_request(&ir, "https://api.example.com/v1", "key")
+        .unwrap();
+    let parsed: Value = serde_json::from_slice(&upstream.body).unwrap();
+    assert_eq!(parsed["messages"][0]["role"], "tool");
+    assert_eq!(parsed["messages"][0]["tool_call_id"], "toolu_123");
+}
+
+#[test]
+fn response_ir_encodes_to_responses_shape() {
+    use crate::gateway::adapter::ir::{ContentIr, FinishReason, ResponseIr, UsageIr};
+
+    let inbound = inbound_for_shape(ClientShape::Responses);
+    let resp = ResponseIr {
+        id: "chatcmpl-abc".into(),
+        model: "gpt-4o".into(),
+        content: ContentIr::Text("hello from chat".into()),
+        tool_calls: Vec::new(),
+        finish_reason: FinishReason::Stop,
+        usage: UsageIr {
+            input_tokens: 3,
+            output_tokens: 5,
+        },
+    };
+    let out = inbound.encode_response(&resp).unwrap();
+    let parsed: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(parsed["object"], "response");
+    assert_eq!(parsed["output"][0]["type"], "message");
+    assert_eq!(parsed["output"][0]["content"][0]["text"], "hello from chat");
+}
+
+#[test]
+fn openai_response_encodes_to_anthropic_shape() {
+    use crate::gateway::adapter::inbound::chat::response_ir_from_openai;
+
+    let openai = json!({
+        "id": "chatcmpl-abc",
+        "choices": [{
+            "message": {"role": "assistant", "content": "hello"},
+            "finish_reason": "stop"
+        }],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+    });
+    let ir = response_ir_from_openai(openai.to_string().as_bytes(), "gpt-4o").unwrap();
+    let inbound = inbound_for_shape(ClientShape::AnthropicMessages);
+    let out = inbound.encode_response(&ir).unwrap();
+    let parsed: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(parsed["type"], "message");
+    assert_eq!(parsed["content"][0]["text"], "hello");
+}
+
+#[test]
+fn sse_buffer_handles_partial_lines() {
+    let mut buf = SseBuffer::default();
+    let a = buf.push(b"data: {\"a\":");
+    assert!(a.is_empty());
+    let b = buf.push(b"1}\n\n");
+    assert_eq!(b.len(), 1);
+}
+
+#[test]
+fn openai_stream_to_anthropic_via_stream_events() {
+    let mut decoder = OpenAiStreamDecoder::new("gpt-4o".into());
+    let mut encoder = ChatStreamEncoder::new("gpt-4o".into());
+    // smoke: OpenAI chunk → events → chat frames still work
+    let chunk = b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n";
+    let events = decoder.push_chunk(chunk);
+    let mut frames = Vec::new();
+    for ev in &events {
+        frames.extend(encoder.encode(ev));
+    }
+    assert!(frames.iter().any(|e| e.contains("Hi")));
+}
+
+#[test]
+fn openai_stream_to_anthropic_client_frames() {
+    use crate::gateway::adapter::stream::AnthropicStreamEncoder;
+
+    let mut decoder = OpenAiStreamDecoder::new("gpt-4o".into());
+    let mut encoder = AnthropicStreamEncoder::new("gpt-4o".into());
+    let chunk = b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n";
+    let events = decoder.push_chunk(chunk);
+    let mut frames = Vec::new();
+    for ev in &events {
+        frames.extend(encoder.encode(ev));
+    }
+    assert!(frames.iter().any(|e| e.contains("message_start")));
+    assert!(frames.iter().any(|e| e.contains("text_delta")));
+}
+
+#[test]
+fn anthropic_stream_to_responses_via_stream_events() {
+    let mut decoder = AnthropicStreamDecoder::new("claude".into());
+    let mut encoder = ResponsesStreamEncoder::new("claude".into());
+    let start = br#"data: {"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[]}}
+
+"#;
+    let delta = br#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}
+
+"#;
+    let mut frames = Vec::new();
+    for ev in decoder.push_chunk(start) {
+        frames.extend(encoder.encode(&ev));
+    }
+    for ev in decoder.push_chunk(delta) {
+        frames.extend(encoder.encode(&ev));
+    }
+    assert!(frames.iter().any(|e| e.contains("response.created")));
+    assert!(frames
+        .iter()
+        .any(|e| e.contains("response.output_text.delta")));
+}
+
+#[test]
+fn responses_string_input_decodes() {
+    let inbound = inbound_for_shape(ClientShape::Responses);
+    let body = json!({
+        "model": "gpt-4o",
+        "input": "hello",
+        "max_output_tokens": 512,
+        "stream": true
+    });
+    let ir = inbound.decode_request(&body).unwrap();
+    assert!(ir.stream);
+    assert_eq!(ir.max_tokens, Some(512));
+    assert_eq!(ir.messages[0].content.as_text(), "hello");
+}
