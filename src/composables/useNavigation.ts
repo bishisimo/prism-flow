@@ -8,6 +8,7 @@ export interface Navigation {
   providerEditId: Ref<string | undefined>;
   providerCreatePreset: Ref<"deepseek" | null>;
   projectEditId: Ref<string | undefined>;
+  modelProxyEditId: Ref<string | undefined>;
   modelRegistryEditId: Ref<string | undefined>;
   logsFilter: Ref<LogsFilter | null>;
   sessionFocusId: Ref<string | null>;
@@ -21,6 +22,9 @@ export interface Navigation {
   openProjectCreate: () => void;
   openProjectEdit: (id: string) => void;
   closeProjectEdit: () => void;
+  openModelProxyCreate: () => void;
+  openModelProxyEdit: (id: string) => void;
+  closeModelProxyEdit: () => void;
   openModelRegistryCreate: () => void;
   openModelRegistryEdit: (id: string) => void;
   closeModelRegistryEdit: () => void;
@@ -31,6 +35,7 @@ export function provideNavigation(): Navigation {
   const providerEditId = ref<string | undefined>(undefined);
   const providerCreatePreset = ref<"deepseek" | null>(null);
   const projectEditId = ref<string | undefined>(undefined);
+  const modelProxyEditId = ref<string | undefined>(undefined);
   const modelRegistryEditId = ref<string | undefined>(undefined);
   const logsFilter = ref<LogsFilter | null>(null);
   const sessionFocusId = ref<string | null>(null);
@@ -42,6 +47,9 @@ export function provideNavigation(): Navigation {
     }
     if (view !== "project-edit") {
       projectEditId.value = undefined;
+    }
+    if (view !== "model-proxy-edit") {
+      modelProxyEditId.value = undefined;
     }
     if (view !== "model-registry-edit") {
       modelRegistryEditId.value = undefined;
@@ -102,6 +110,21 @@ export function provideNavigation(): Navigation {
     currentView.value = "projects";
   }
 
+  function openModelProxyCreate() {
+    modelProxyEditId.value = undefined;
+    currentView.value = "model-proxy-edit";
+  }
+
+  function openModelProxyEdit(id: string) {
+    modelProxyEditId.value = id;
+    currentView.value = "model-proxy-edit";
+  }
+
+  function closeModelProxyEdit() {
+    modelProxyEditId.value = undefined;
+    currentView.value = "model-proxies";
+  }
+
   function openModelRegistryCreate() {
     modelRegistryEditId.value = undefined;
     currentView.value = "model-registry-edit";
@@ -122,6 +145,7 @@ export function provideNavigation(): Navigation {
     providerEditId,
     providerCreatePreset,
     projectEditId,
+    modelProxyEditId,
     modelRegistryEditId,
     logsFilter,
     sessionFocusId,
@@ -135,6 +159,9 @@ export function provideNavigation(): Navigation {
     openProjectCreate,
     openProjectEdit,
     closeProjectEdit,
+    openModelProxyCreate,
+    openModelProxyEdit,
+    closeModelProxyEdit,
     openModelRegistryCreate,
     openModelRegistryEdit,
     closeModelRegistryEdit,

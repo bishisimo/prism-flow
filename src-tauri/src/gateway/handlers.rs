@@ -19,7 +19,7 @@ use crate::state::SharedState;
 
 use super::context::route_context_from_headers;
 use super::log_capture;
-use super::models::{anthropic_discovery_model_list, openai_model_list_from_config};
+use super::models::{anthropic_discovery_model_list_from_config, openai_model_list_from_config};
 use super::proxy::ProxyMetrics;
 use super::response_log;
 
@@ -67,13 +67,11 @@ async fn list_models(State(state): State<SharedState>) -> Result<impl IntoRespon
 async fn list_anthropic_models(
     State(state): State<SharedState>,
 ) -> Result<impl IntoResponse, AppError> {
-    let registry = state.model_registry();
-    let providers = state.list_providers();
-    let count = providers.iter().filter(|p| p.enabled).count();
+    let config_snapshot = state.config.read(|c| c.clone());
+    let count = config_snapshot.providers.iter().filter(|p| p.enabled).count();
     tracing::debug!(path = "/anthropic/v1/models", providers = count, "model list requested");
-    Ok(axum::Json(anthropic_discovery_model_list(
-        &providers,
-        &registry,
+    Ok(axum::Json(anthropic_discovery_model_list_from_config(
+        &config_snapshot,
     )))
 }
 

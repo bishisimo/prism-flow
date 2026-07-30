@@ -17,8 +17,8 @@ const emit = defineEmits<{
 const items: { id: ViewId; label: string; icon: string }[] = [
   { id: "dashboard", label: "控制台", icon: "◫" },
   { id: "providers", label: "Providers", icon: "⬡" },
+  { id: "model-proxies", label: "模型代理", icon: "⇄" },
   { id: "model-registry", label: "模型注册表", icon: "⊞" },
-  { id: "projects", label: "项目路由", icon: "⎇" },
   { id: "usage", label: "用量统计", icon: "◔" },
   { id: "sessions", label: "Sessions", icon: "◎" },
   { id: "logs", label: "请求日志", icon: "≡" },
@@ -35,7 +35,7 @@ function isNavActive(itemId: ViewId) {
   if (itemId === "providers" && props.current === "provider-edit") {
     return true;
   }
-  if (itemId === "projects" && props.current === "project-edit") {
+  if (itemId === "model-proxies" && props.current === "model-proxy-edit") {
     return true;
   }
   return itemId === "model-registry" && props.current === "model-registry-edit";

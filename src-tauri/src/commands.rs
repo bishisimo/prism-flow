@@ -3,11 +3,11 @@ use uuid::Uuid;
 use crate::diagnostics;
 use crate::error::AppResult;
 use crate::models::{
-    AppSettings, BootstrapSnapshot, ChangeVaultMasterPasswordPayload, GatewayStatus,
-    ModelDefinition, ModelRegistry, PagedRequestLogs, ProjectProfile, Provider, ProviderTestResult,
-    RequestLogDetailView, RequestLogEntry, ResolvedRoute, RouteContext,
+    AppSettings, BootstrapSnapshot, ChangeVaultMasterPasswordPayload, ClientModelMap, GatewayStatus,
+    ModelDefinition, ModelProxy, ModelRegistry, PagedRequestLogs, ProjectProfile, Provider,
+    ProviderTestResult, RequestLogDetailView, RequestLogEntry, ResolvedRoute, RouteContext,
     SelfCheckCommand, SelfCheckReport, SetVaultMasterPasswordPayload, UnlockVaultPayload,
-    DisableVaultMasterPasswordPayload, UpsertModelDefinitionPayload,
+    DisableVaultMasterPasswordPayload, UpsertModelDefinitionPayload, UpsertModelProxyPayload,
     UpsertProjectProfilePayload, ResolveRoutePreviewArgs, UpsertProviderPayload, UsageSummary,
     UsageSummaryQuery, VaultStatus, ClientSessionOverview,
 };
@@ -449,12 +449,11 @@ pub fn get_client_setup(state: tauri::State<'_, SharedState>) -> AppResult<serde
             "ANTHROPIC_BASE_URL": format!("{}/anthropic", status.url),
             "ANTHROPIC_AUTH_TOKEN": "prism-flow-local"
         },
-        "codex_hint": "在 Prism Flow 中安装 Codex 集成：写入 ~/.codex/config.toml 的 [model_providers.prism-flow]（base_url 指向 Gateway /v1，wire_api=responses），不劫持内置 openai",
-        "claude_code_hint": "在 Prism Flow 中安装 Claude Code 集成（仅需一次）；切换项目时由 Session Hook 自动上报目录，无需改各项目 settings",
+        "codex_hint": "在 Prism Flow 中安装 Codex 集成：写入 ~/.codex/config.toml 的 [model_providers.prism-flow]（base_url 指向 Gateway /v1，wire_api=responses）。在 Codex 中选择公开模型名（如 gpt-5），由模型代理映射到上游。",
+        "claude_code_hint": "在 Prism Flow 中安装 Claude Code 集成（仅需一次）。在 CC 中选择 claude / claude-sonnet 等门面模型，由模型代理映射到上游；workspace 仅用于日志归属。",
         "routing_headers": {
-            "X-Prism-Flow-Profile": "your-profile-id (optional, manual override)",
             "X-Prism-Flow-Client": "codex | claude-code | default",
-            "X-Prism-Flow-Workspace": "/absolute/path/to/project (optional fallback)"
+            "X-Prism-Flow-Workspace": "/absolute/path/to/project (optional, logging only)"
         }
     }))
 }
@@ -467,6 +466,53 @@ pub fn get_default_provider_id(state: tauri::State<'_, SharedState>) -> Option<S
 #[tauri::command]
 pub fn list_project_profiles(state: tauri::State<'_, SharedState>) -> Vec<ProjectProfile> {
     state.list_project_profiles()
+}
+
+#[tauri::command]
+pub fn list_model_proxies(state: tauri::State<'_, SharedState>) -> Vec<ModelProxy> {
+    state.list_model_proxies()
+}
+
+#[tauri::command]
+pub fn list_client_model_maps(state: tauri::State<'_, SharedState>) -> Vec<ClientModelMap> {
+    state.list_client_model_maps()
+}
+
+#[tauri::command]
+pub fn upsert_client_model_map(
+    state: tauri::State<'_, SharedState>,
+    map: ClientModelMap,
+) -> AppResult<ClientModelMap> {
+    state.upsert_client_model_map(map)
+}
+
+#[tauri::command]
+pub fn delete_client_model_map(
+    state: tauri::State<'_, SharedState>,
+    client: String,
+) -> AppResult<()> {
+    state.delete_client_model_map(&client)
+}
+
+#[tauri::command]
+pub fn upsert_model_proxy(
+    state: tauri::State<'_, SharedState>,
+    payload: UpsertModelProxyPayload,
+) -> AppResult<ModelProxy> {
+    state.upsert_model_proxy(payload)
+}
+
+#[tauri::command]
+pub fn delete_model_proxy(state: tauri::State<'_, SharedState>, id: String) -> AppResult<()> {
+    state.delete_model_proxy(&id)
+}
+
+#[tauri::command]
+pub fn get_proxy_client_aliases(
+    state: tauri::State<'_, SharedState>,
+    proxy_id: String,
+) -> Vec<crate::models::ClientProxyAlias> {
+    state.proxy_client_aliases(&proxy_id)
 }
 
 #[tauri::command]

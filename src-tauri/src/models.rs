@@ -237,7 +237,7 @@ pub struct RouteCandidate {
     pub priority: u32,
 }
 
-/// 公开模型 ID → 有序上游候选。
+/// 公开模型 ID → 有序上游候选（旧结构；加载时迁入 ModelProxy）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelRoute {
     pub public_id: String,
@@ -245,7 +245,64 @@ pub struct ModelRoute {
     pub candidates: Vec<RouteCandidate>,
 }
 
-/// 项目级模型策略（替代按 client 绑定 Provider 的主路径）。
+/// 核心模型代理：客户端可见名最终落到的稳定 ID → 上游候选。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelProxy {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub candidates: Vec<RouteCandidate>,
+}
+
+/// 单个客户端的进线映射条目：客户端可见模型名 → 代理 ID。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientModelEntry {
+    pub client_model: String,
+    pub proxy_id: String,
+    #[serde(default = "default_true")]
+    pub published: bool,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+/// 按客户端的门面映射表。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientModelMap {
+    pub client: String,
+    #[serde(default)]
+    pub entries: Vec<ClientModelEntry>,
+}
+
+/// 新建 / 更新模型代理的载荷。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertModelProxyPayload {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub candidates: Vec<RouteCandidate>,
+    /// 各客户端门面暴露名；写入时会同步到对应 ClientModelMap。
+    #[serde(default)]
+    pub client_aliases: Vec<ClientProxyAlias>,
+}
+
+/// 代理在某客户端上的暴露名。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientProxyAlias {
+    pub client: String,
+    pub client_model: String,
+    #[serde(default = "default_true")]
+    pub published: bool,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+/// 项目级模型策略（遗留；选路已不再使用）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct WorkspacePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -763,9 +820,15 @@ pub struct AppConfig {
     pub project_profiles: Vec<ProjectProfile>,
     #[serde(default)]
     pub manual_profile_id: Option<String>,
-    /// 公开模型 → 上游候选；可由 Provider.models 重建。
+    /// 遗留公开路由表；加载后迁入 model_proxies，写入时与之同步以便兼容。
     #[serde(default)]
     pub model_routes: Vec<ModelRoute>,
+    /// 核心模型代理（选路真相源）。
+    #[serde(default)]
+    pub model_proxies: Vec<ModelProxy>,
+    /// 按客户端的进线门面映射。
+    #[serde(default)]
+    pub client_model_maps: Vec<ClientModelMap>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -855,10 +918,10 @@ pub fn migrate_auto_created_global_default_bindings(config: &mut AppConfig) {
     }
 }
 
-/// 启动时确保 Model-first 数据面可用：重建 model_routes，并从旧 bindings 填充 policy。
+/// 启动时确保模型代理数据面可用：迁移旧 routes、从 published aliases 补全、同步客户端门面。
 pub fn ensure_model_first_config(config: &mut AppConfig) {
     migrate_openai_upstream_api_to_protocol(config);
-    rebuild_model_routes(config);
+    ensure_model_proxy_config(config);
     for profile in &mut config.project_profiles {
         migrate_profile_bindings_to_policy(profile);
     }
@@ -879,16 +942,41 @@ fn migrate_openai_upstream_api_to_protocol(config: &mut AppConfig) {
     }
 }
 
-/// 从各 Provider 的已发布模型重建公开 ModelRoute（同名合并为多候选）。
-pub fn rebuild_model_routes(config: &mut AppConfig) {
-    let mut by_public: HashMap<String, Vec<RouteCandidate>> = HashMap::new();
+/// 确保 model_proxies / client_model_maps 可用，并与遗留 model_routes 同步。
+pub fn ensure_model_proxy_config(config: &mut AppConfig) {
+    migrate_model_routes_to_proxies(config);
+    merge_published_aliases_into_proxies(config);
+    ensure_client_model_maps(config);
+    sync_model_routes_from_proxies(config);
+}
 
+fn migrate_model_routes_to_proxies(config: &mut AppConfig) {
+    if !config.model_proxies.is_empty() {
+        return;
+    }
+    if config.model_routes.is_empty() {
+        return;
+    }
+    config.model_proxies = config
+        .model_routes
+        .iter()
+        .map(|route| ModelProxy {
+            id: route.public_id.clone(),
+            display_name: route.public_id.clone(),
+            enabled: true,
+            candidates: route.candidates.clone(),
+        })
+        .collect();
+}
+
+/// 将 Provider 已发布模型合并进代理表（不删除用户已有代理）。
+fn merge_published_aliases_into_proxies(config: &mut AppConfig) {
     for provider in &config.providers {
         for (idx, alias) in provider.models.iter().enumerate() {
             if !alias.published {
                 continue;
             }
-            let public_id = alias.registry_id.clone();
+            let proxy_id = alias.registry_id.clone();
             let upstream = alias
                 .effective_upstream_id(&config.model_registry)
                 .to_string();
@@ -897,35 +985,205 @@ pub fn rebuild_model_routes(config: &mut AppConfig) {
                 upstream_model: upstream,
                 priority: idx as u32,
             };
-            by_public
-                .entry(public_id)
-                .or_default()
-                .push(candidate.clone());
 
-            // Claude tier 发现 ID 也作为公开别名路由到同一 candidate
-            if let Some(tier) = &alias.tier {
-                let discovery = tier.discovery_id().to_string();
-                if discovery != alias.registry_id {
-                    let mut c = candidate;
-                    c.priority = idx as u32 + 1000;
-                    by_public.entry(discovery).or_default().push(c);
+            if let Some(proxy) = config.model_proxies.iter_mut().find(|p| p.id == proxy_id) {
+                if !proxy.candidates.iter().any(|c| {
+                    c.provider_id == candidate.provider_id
+                        && c.upstream_model == candidate.upstream_model
+                }) {
+                    proxy.candidates.push(candidate);
                 }
+            } else {
+                config.model_proxies.push(ModelProxy {
+                    id: proxy_id.clone(),
+                    display_name: proxy_id,
+                    enabled: true,
+                    candidates: vec![candidate],
+                });
+            }
+        }
+    }
+    config.model_proxies.sort_by(|a, b| a.id.cmp(&b.id));
+}
+
+fn ensure_client_model_maps(config: &mut AppConfig) {
+    // 不再维护名为 default 的伪客户端；历史空槽直接去掉
+    config
+        .client_model_maps
+        .retain(|m| m.client != "default" || !m.entries.is_empty());
+    // 若仍有名为 default 的映射，重命名空间已废弃：清空槽位，避免出现在控制面
+    config.client_model_maps.retain(|m| m.client != "default");
+
+    for client in ["claude-code", "codex"] {
+        if !config.client_model_maps.iter().any(|m| m.client == client) {
+            config.client_model_maps.push(ClientModelMap {
+                client: client.to_string(),
+                entries: Vec::new(),
+            });
+        }
+    }
+
+    let mut cc_entries: Vec<(String, String)> = Vec::new();
+    for provider in &config.providers {
+        for alias in provider.models.iter().filter(|a| a.published) {
+            if let Some(tier) = &alias.tier {
+                cc_entries.push((tier.discovery_id().to_string(), alias.registry_id.clone()));
+            }
+        }
+    }
+    if let Some(cc_map) = config
+        .client_model_maps
+        .iter_mut()
+        .find(|m| m.client == "claude-code")
+    {
+        for (client_model, proxy_id) in cc_entries {
+            if !config.model_proxies.iter().any(|p| p.id == proxy_id) {
+                continue;
+            }
+            if cc_map.entries.iter().any(|e| e.client_model == client_model) {
+                continue;
+            }
+            cc_map.entries.push(ClientModelEntry {
+                client_model,
+                proxy_id,
+                published: true,
+                is_default: false,
+            });
+        }
+        if !cc_map.entries.iter().any(|e| e.is_default) {
+            let prefer_idx = cc_map
+                .entries
+                .iter()
+                .position(|e| e.client_model == "claude" || e.client_model == "claude-sonnet")
+                .or_else(|| {
+                    if cc_map.entries.is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    }
+                });
+            if let Some(idx) = prefer_idx {
+                cc_map.entries[idx].is_default = true;
             }
         }
     }
 
-    let mut routes: Vec<ModelRoute> = by_public
-        .into_iter()
-        .map(|(public_id, mut candidates)| {
-            candidates.sort_by_key(|c| c.priority);
-            ModelRoute {
-                public_id,
-                candidates,
+    // Codex：仅在门面为空时用代理 ID 种子化
+    if let Some(map) = config
+        .client_model_maps
+        .iter_mut()
+        .find(|m| m.client == "codex")
+    {
+        if map.entries.is_empty() {
+            for proxy in &config.model_proxies {
+                if !proxy.enabled {
+                    continue;
+                }
+                map.entries.push(ClientModelEntry {
+                    client_model: proxy.id.clone(),
+                    proxy_id: proxy.id.clone(),
+                    published: true,
+                    is_default: false,
+                });
             }
+            if let Some(first) = map.entries.first_mut() {
+                first.is_default = true;
+            }
+        }
+    }
+}
+
+fn sync_model_routes_from_proxies(config: &mut AppConfig) {
+    config.model_routes = config
+        .model_proxies
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| ModelRoute {
+            public_id: p.id.clone(),
+            candidates: p.candidates.clone(),
         })
         .collect();
-    routes.sort_by(|a, b| a.public_id.cmp(&b.public_id));
-    config.model_routes = routes;
+}
+
+/// 供控制面在仅更新门面时同步遗留 routes 字段。
+pub fn sync_model_routes_from_proxies_pub(config: &mut AppConfig) {
+    sync_model_routes_from_proxies(config);
+}
+
+/// 从各 Provider 的已发布模型合并进 ModelProxy（兼容旧调用点）。
+pub fn rebuild_model_routes(config: &mut AppConfig) {
+    ensure_model_proxy_config(config);
+}
+
+/// 按代理 ID 查找已启用代理。
+pub fn find_model_proxy<'a>(config: &'a AppConfig, proxy_id: &str) -> Option<&'a ModelProxy> {
+    config
+        .model_proxies
+        .iter()
+        .find(|p| p.id == proxy_id && p.enabled)
+}
+
+/// 查找某客户端门面映射表。
+pub fn find_client_model_map<'a>(config: &'a AppConfig, client: &str) -> Option<&'a ClientModelMap> {
+    config.client_model_maps.iter().find(|m| m.client == client)
+}
+
+/// 将代理的 client_aliases 写回各 ClientModelMap。
+pub fn apply_proxy_client_aliases(
+    config: &mut AppConfig,
+    proxy_id: &str,
+    aliases: &[ClientProxyAlias],
+) {
+    for map in &mut config.client_model_maps {
+        map.entries.retain(|e| e.proxy_id != proxy_id);
+    }
+    for alias in aliases {
+        let client = alias.client.trim();
+        if client.is_empty() || alias.client_model.trim().is_empty() {
+            continue;
+        }
+        if !config.client_model_maps.iter().any(|m| m.client == client) {
+            config.client_model_maps.push(ClientModelMap {
+                client: client.to_string(),
+                entries: Vec::new(),
+            });
+        }
+        let map = config
+            .client_model_maps
+            .iter_mut()
+            .find(|m| m.client == client)
+            .expect("map just ensured");
+        map.entries.retain(|e| e.client_model != alias.client_model);
+        if alias.is_default {
+            for e in &mut map.entries {
+                e.is_default = false;
+            }
+        }
+        map.entries.push(ClientModelEntry {
+            client_model: alias.client_model.trim().to_string(),
+            proxy_id: proxy_id.to_string(),
+            published: alias.published,
+            is_default: alias.is_default,
+        });
+    }
+}
+
+/// 收集某代理当前在各客户端上的别名。
+pub fn collect_proxy_client_aliases(config: &AppConfig, proxy_id: &str) -> Vec<ClientProxyAlias> {
+    let mut out = Vec::new();
+    for map in &config.client_model_maps {
+        for entry in &map.entries {
+            if entry.proxy_id == proxy_id {
+                out.push(ClientProxyAlias {
+                    client: map.client.clone(),
+                    client_model: entry.client_model.clone(),
+                    published: entry.published,
+                    is_default: entry.is_default,
+                });
+            }
+        }
+    }
+    out
 }
 
 fn migrate_profile_bindings_to_policy(profile: &mut ProjectProfile) {
@@ -1148,9 +1406,15 @@ pub struct ResolvedRoute {
     pub client_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
-    /// 对外公开模型 ID。
+    /// 对外公开模型 / 代理 ID。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_model: Option<String>,
+    /// 核心模型代理 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_id: Option<String>,
+    /// 命中的客户端门面模型名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_model: Option<String>,
     /// 实际上游模型名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_model: Option<String>,

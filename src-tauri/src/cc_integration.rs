@@ -78,7 +78,7 @@ pub fn install_global_claude_code(gateway_url: &str) -> AppResult<CcIntegrationR
         ok: true,
         settings_path: settings_path.display().to_string(),
         message: format!(
-            "已写入 {}。Claude Code 只需配置一次；切换项目时由 Session 自动上报目录。",
+            "已写入 {}。Claude Code 只需配置一次；Session 上报的目录仅用于日志归属，选路由模型代理门面决定。",
             settings_path.display()
         ),
         has_conflicts: false,
@@ -99,7 +99,7 @@ pub fn confirm_install_global_claude_code(gateway_url: &str) -> AppResult<CcInte
         ok: true,
         settings_path: settings_path.display().to_string(),
         message: format!(
-            "已写入 {}。Claude Code 只需配置一次；切换项目时由 Session 自动上报目录。",
+            "已写入 {}。Claude Code 只需配置一次；Session 上报的目录仅用于日志归属，选路由模型代理门面决定。",
             settings_path.display()
         ),
         has_conflicts: false,

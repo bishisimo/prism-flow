@@ -90,6 +90,8 @@ fn build_probe_record(
         client_session_id: None,
         thread_id: None,
         public_model: None,
+        proxy_id: None,
+        client_model: None,
         upstream_model: Some(model.to_string()),
     };
     let body_bytes = serde_json::to_vec(request_body).unwrap_or_default();

@@ -7,6 +7,7 @@ import type {
   CostRecalcPreviewItem,
   GatewayStatus,
   ModelDefinition,
+  ModelProxy,
   ModelRegistry,
   ProjectProfile,
   Provider,
@@ -20,11 +21,14 @@ import type {
   UsageSummary,
   UsageSummaryQuery,
   UpsertModelDefinitionPayload,
+  UpsertModelProxyPayload,
   UpsertProjectProfilePayload,
   CcIntegrationResult,
   CodexIntegrationResult,
   UpsertProviderPayload,
   VaultStatus,
+  ClientModelMap,
+  ClientProxyAlias,
 } from "./types";
 
 export const api = {
@@ -67,6 +71,17 @@ export const api = {
   getClientSetup: () => backendInvoke<ClientSetup>("get_client_setup"),
   getDefaultProviderId: () => backendInvoke<string | null>("get_default_provider_id"),
   listProjectProfiles: () => backendInvoke<ProjectProfile[]>("list_project_profiles"),
+  listModelProxies: () => backendInvoke<ModelProxy[]>("list_model_proxies"),
+  listClientModelMaps: () => backendInvoke<ClientModelMap[]>("list_client_model_maps"),
+  upsertClientModelMap: (map: ClientModelMap) =>
+    backendInvoke<ClientModelMap>("upsert_client_model_map", { map }),
+  deleteClientModelMap: (client: string) =>
+    backendInvoke<void>("delete_client_model_map", { client }),
+  upsertModelProxy: (payload: UpsertModelProxyPayload) =>
+    backendInvoke<ModelProxy>("upsert_model_proxy", { payload }),
+  deleteModelProxy: (id: string) => backendInvoke<void>("delete_model_proxy", { id }),
+  getProxyClientAliases: (proxyId: string) =>
+    backendInvoke<ClientProxyAlias[]>("get_proxy_client_aliases", { proxy_id: proxyId }),
   upsertProjectProfile: (payload: UpsertProjectProfilePayload) =>
     backendInvoke<ProjectProfile>("upsert_project_profile", { payload }),
   installClaudeCodeIntegration: () =>

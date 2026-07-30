@@ -16,14 +16,11 @@ const ID_STATUS: &str = "tray_status";
 const ID_GATEWAY_TOGGLE: &str = "gateway_toggle";
 const ID_OPEN_APP: &str = "open_app";
 const ID_QUIT: &str = "quit";
-const ID_MANUAL_CLEAR: &str = "manual_profile_clear";
 const ID_EMPTY_PROVIDERS: &str = "empty_providers";
-const ID_EMPTY_PROFILES: &str = "empty_profiles";
 const ID_USAGE_TODAY: &str = "tray_usage_today";
 const ID_USAGE_TOTAL: &str = "tray_usage_total";
 
 const PREFIX_DEFAULT_PROVIDER: &str = "default_provider:";
-const PREFIX_MANUAL_PROFILE: &str = "manual_profile:";
 
 pub fn setup(app: &AppHandle, state: SharedState) -> AppResult<()> {
     let menu = build_menu(app, state.as_ref())?;
@@ -81,14 +78,8 @@ fn tray_tooltip(state: &AppState) -> String {
 fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<Menu<R>> {
     let gateway = state.gateway_status();
     let default_provider_id = state.config.read(|c| c.default_provider_id.clone());
-    let manual_profile_id = state.manual_profile_id();
     let providers: Vec<_> = state
         .list_providers()
-        .into_iter()
-        .filter(|p| p.enabled)
-        .collect();
-    let profiles: Vec<_> = state
-        .list_project_profiles()
         .into_iter()
         .filter(|p| p.enabled)
         .collect();
@@ -147,43 +138,6 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<Men
             .build()?
     };
 
-    let clear_manual = MenuItemBuilder::with_id(ID_MANUAL_CLEAR, "清除强制覆盖")
-        .enabled(manual_profile_id.is_some())
-        .build(app)?;
-
-    let mut profile_checks: Vec<CheckMenuItem<R>> = Vec::new();
-    for profile in &profiles {
-        let checked = manual_profile_id.as_deref() == Some(profile.id.as_str());
-        let item = CheckMenuItemBuilder::with_id(
-            format!("{PREFIX_MANUAL_PROFILE}{}", profile.id),
-            &profile.name,
-        )
-        .checked(checked)
-        .build(app)?;
-        profile_checks.push(item);
-    }
-
-    let profile_submenu = if profile_checks.is_empty() {
-        let empty = MenuItemBuilder::with_id(ID_EMPTY_PROFILES, "（无已启用项目配置）")
-            .enabled(false)
-            .build(app)?;
-        SubmenuBuilder::new(app, "强制 Profile")
-            .item(&clear_manual)
-            .separator()
-            .item(&empty)
-            .build()?
-    } else {
-        let refs: Vec<&dyn IsMenuItem<R>> = profile_checks
-            .iter()
-            .map(|item| item as &dyn IsMenuItem<R>)
-            .collect();
-        SubmenuBuilder::new(app, "强制 Profile")
-            .item(&clear_manual)
-            .separator()
-            .items(&refs)
-            .build()?
-    };
-
     let open_item = MenuItemBuilder::with_id(ID_OPEN_APP, "打开 Prism Flow").build(app)?;
     let quit_item = MenuItemBuilder::with_id(ID_QUIT, "退出").build(app)?;
 
@@ -195,7 +149,6 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<Men
         .item(&usage_total)
         .separator()
         .item(&provider_submenu)
-        .item(&profile_submenu)
         .separator()
         .item(&open_item)
         .item(&quit_item)
@@ -222,23 +175,11 @@ fn handle_menu_event(app: &AppHandle, id: &str, state: &SharedState) -> AppResul
                 std::process::exit(0);
             });
         }
-        ID_MANUAL_CLEAR => {
-            state.set_manual_profile(None)?;
-        }
         id if id.starts_with(PREFIX_DEFAULT_PROVIDER) => {
             let provider_id = id.trim_start_matches(PREFIX_DEFAULT_PROVIDER);
             state.set_default_provider_id(provider_id)?;
         }
-        id if id.starts_with(PREFIX_MANUAL_PROFILE) => {
-            let profile_id = id.trim_start_matches(PREFIX_MANUAL_PROFILE);
-            let next = if state.manual_profile_id().as_deref() == Some(profile_id) {
-                None
-            } else {
-                Some(profile_id.to_string())
-            };
-            state.set_manual_profile(next)?;
-        }
-        ID_STATUS | ID_USAGE_TODAY | ID_USAGE_TOTAL | ID_EMPTY_PROVIDERS | ID_EMPTY_PROFILES => {}
+        ID_STATUS | ID_USAGE_TODAY | ID_USAGE_TOTAL | ID_EMPTY_PROVIDERS => {}
         _ => tracing::debug!("unhandled tray menu id: {id}"),
     }
     Ok(())

@@ -27,11 +27,9 @@ use crate::error::{AppError, AppResult};
 use crate::gateway::GatewayHandle;
 use crate::models::{
     AppSettings, ClaudeModelTier, ClientBinding, GatewayStatus, MatchRule, MatchRuleType,
-    ProviderSwitchMode, WorkspacePolicy,
     ProjectProfile, Provider, ProviderProtocol, RequestLogEntry, ResolvedRoute, RouteContext,
     UpsertProjectProfilePayload,
 };
-use crate::router;
 use crate::sessions;
 use crate::store::{ConfigStore, DbSizeBreakdown, LogStore, SecretStore};
 
@@ -56,7 +54,8 @@ pub struct AppState {
     pub app_handle: RwLock<Option<AppHandle>>,
     /// Claude Code session_id → 当前项目目录（由 CC Hook 上报，启动时从 DB 恢复）
     pub session_dirs: RwLock<HashMap<String, String>>,
-    /// 客户端会话 session_id → 首次命中的 provider_id（用于会话绑定模式）
+    /// 客户端会话 session_id → 首次命中的 provider_id（遗留，选路已不再使用）
+    #[allow(dead_code)]
     pub session_provider_bindings: RwLock<HashMap<String, String>>,
     filter_reloader: Arc<dyn crate::FilterReloader>,
     pub debug_log_buffer: Arc<crate::debug_log::DebugLogBuffer>,
@@ -230,6 +229,149 @@ impl AppState {
         self.config.read(|c| c.project_profiles.clone())
     }
 
+    pub fn list_model_proxies(&self) -> Vec<crate::models::ModelProxy> {
+        self.config.read(|c| c.model_proxies.clone())
+    }
+
+    pub fn list_client_model_maps(&self) -> Vec<crate::models::ClientModelMap> {
+        self.config.read(|c| c.client_model_maps.clone())
+    }
+
+    pub fn upsert_client_model_map(
+        &self,
+        map: crate::models::ClientModelMap,
+    ) -> AppResult<crate::models::ClientModelMap> {
+        let client = map.client.trim().to_string();
+        if client.is_empty() {
+            return Err(AppError::Message("客户端 ID 不能为空".into()));
+        }
+        if !client
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(AppError::Message(
+                "客户端 ID 仅支持字母、数字、下划线和连字符".into(),
+            ));
+        }
+
+        let saved = self.config.write(|config| {
+            let mut cleaned = crate::models::ClientModelMap {
+                client: client.clone(),
+                entries: Vec::new(),
+            };
+            let mut seen = std::collections::HashSet::new();
+            for entry in map.entries {
+                let name = entry.client_model.trim().to_string();
+                if name.is_empty() || !seen.insert(name.clone()) {
+                    continue;
+                }
+                let proxy_id = entry.proxy_id.trim().to_string();
+                if !proxy_id.is_empty()
+                    && !config.model_proxies.iter().any(|p| p.id == proxy_id)
+                {
+                    return Err(AppError::Message(format!(
+                        "绑定的模型代理不存在: {proxy_id}"
+                    )));
+                }
+                cleaned.entries.push(crate::models::ClientModelEntry {
+                    client_model: name,
+                    proxy_id,
+                    published: entry.published,
+                    is_default: entry.is_default,
+                });
+            }
+            // 至多一个默认
+            let default_count = cleaned.entries.iter().filter(|e| e.is_default).count();
+            if default_count > 1 {
+                let mut found = false;
+                for e in &mut cleaned.entries {
+                    if e.is_default {
+                        if found {
+                            e.is_default = false;
+                        } else {
+                            found = true;
+                        }
+                    }
+                }
+            }
+
+            if let Some(existing) = config
+                .client_model_maps
+                .iter_mut()
+                .find(|m| m.client == client)
+            {
+                *existing = cleaned.clone();
+            } else {
+                config.client_model_maps.push(cleaned.clone());
+            }
+            crate::models::sync_model_routes_from_proxies_pub(config);
+            Ok(cleaned)
+        })?;
+        Ok(saved)
+    }
+
+    pub fn delete_client_model_map(&self, client: &str) -> AppResult<()> {
+        let client = client.trim();
+        if client.is_empty() {
+            return Err(AppError::Message("客户端 ID 不能为空".into()));
+        }
+        self.config.write(|config| {
+            config.client_model_maps.retain(|m| m.client != client);
+            Ok(())
+        })
+    }
+
+    pub fn upsert_model_proxy(
+        &self,
+        payload: crate::models::UpsertModelProxyPayload,
+    ) -> AppResult<crate::models::ModelProxy> {
+        let id = payload.id.trim().to_string();
+        if id.is_empty() {
+            return Err(AppError::Message("代理 ID 不能为空".into()));
+        }
+        let aliases = payload.client_aliases.clone();
+        let proxy = self.config.write(|config| {
+            let proxy = crate::models::ModelProxy {
+                id: id.clone(),
+                display_name: if payload.display_name.trim().is_empty() {
+                    id.clone()
+                } else {
+                    payload.display_name.trim().to_string()
+                },
+                enabled: payload.enabled,
+                candidates: payload.candidates,
+            };
+            if let Some(existing) = config.model_proxies.iter_mut().find(|p| p.id == id) {
+                *existing = proxy.clone();
+            } else {
+                config.model_proxies.push(proxy.clone());
+            }
+            // 仅在显式传入别名时同步门面，避免代理编辑清空客户端映射
+            if !aliases.is_empty() {
+                crate::models::apply_proxy_client_aliases(config, &id, &aliases);
+            }
+            crate::models::ensure_model_proxy_config(config);
+            Ok(proxy)
+        })?;
+        Ok(proxy)
+    }
+
+    pub fn delete_model_proxy(&self, id: &str) -> AppResult<()> {
+        self.config.write(|config| {
+            config.model_proxies.retain(|p| p.id != id);
+            for map in &mut config.client_model_maps {
+                map.entries.retain(|e| e.proxy_id != id);
+            }
+            crate::models::ensure_model_proxy_config(config);
+            Ok(())
+        })
+    }
+
+    pub fn proxy_client_aliases(&self, proxy_id: &str) -> Vec<crate::models::ClientProxyAlias> {
+        self.config
+            .read(|c| crate::models::collect_proxy_client_aliases(c, proxy_id))
+    }
+
     pub fn manual_profile_id(&self) -> Option<String> {
         self.config.read(|c| c.manual_profile_id.clone())
     }
@@ -255,26 +397,18 @@ impl AppState {
 
     pub fn default_model(&self) -> String {
         self.config.read(|c| {
-            if let Some(id) = &c.default_provider_id {
-                if let Some(provider) = c.providers.iter().find(|p| p.id == *id) {
-                    if provider.protocol == ProviderProtocol::AnthropicCompatible {
-                        for tier in [
-                            ClaudeModelTier::Default,
-                            ClaudeModelTier::Sonnet,
-                            ClaudeModelTier::Opus,
-                            ClaudeModelTier::Haiku,
-                        ] {
-                            if let Some(alias) = provider.models.iter().find(|m| {
-                                m.tier.as_ref() == Some(&tier)
-                            }) {
-                                return alias.effective_upstream_id(&c.model_registry).to_string();
-                            }
-                        }
+            for client in ["codex", "claude-code"] {
+                if let Some(map) = c.client_model_maps.iter().find(|m| m.client == client) {
+                    if let Some(entry) = map.entries.iter().find(|e| e.is_default) {
+                        return entry.client_model.clone();
                     }
-                    if let Some(alias) = provider.models.first() {
-                        return alias.effective_upstream_id(&c.model_registry).to_string();
+                    if let Some(entry) = map.entries.first() {
+                        return entry.client_model.clone();
                     }
                 }
+            }
+            if let Some(proxy) = c.model_proxies.iter().find(|p| p.enabled) {
+                return proxy.id.clone();
             }
             "gpt-4o".to_string()
         })
@@ -300,166 +434,49 @@ impl AppState {
         self.session_dirs.read().get(session_id).cloned()
     }
 
-    pub fn bind_session_provider(&self, session_id: &str, provider_id: &str) {
-        let session_id = session_id.trim();
-        let provider_id = provider_id.trim();
-        if session_id.is_empty() || provider_id.is_empty() {
-            return;
-        }
-        self.session_provider_bindings
-            .write()
-            .entry(session_id.to_string())
-            .or_insert_with(|| provider_id.to_string());
-    }
-
-    pub fn session_provider(&self, session_id: &str) -> Option<String> {
-        self.session_provider_bindings.read().get(session_id).cloned()
-    }
-
     pub fn resolve_route(
         &self,
         ctx: &RouteContext,
         requested_model: &str,
     ) -> AppResult<(ResolvedRoute, Provider)> {
-        let default_model = self.default_model();
         let mut ctx = ctx.clone();
+        // workspace 仅作观测标签：可从 session 反查，不参与选路
         if ctx.workspace.is_none() {
             if let Some(session_id) = ctx.session_id.as_deref() {
                 ctx.workspace = self.session_project_dir(session_id);
             }
         }
 
-        let has_match = self.config.read(|c| {
-            ctx.workspace.as_deref().map_or(false, |w| {
-                router::workspace_has_match(&c.project_profiles, w)
-            })
-        });
+        let resolution = self.config.read(|c| {
+            crate::model_resolver::resolve_model_route(c, ctx.client.as_deref(), requested_model)
+        })?;
 
-        // 无 Profile 匹配但有 workspace 时，自动创建
-        if !has_match {
-            if let Some(workspace) = ctx.workspace.as_deref() {
-                if ctx.profile.is_none()
-                    && self
-                        .config
-                        .read(|c| c.manual_profile_id.is_none())
-                {
-                    let _ = self.auto_create_profile_for_workspace(workspace);
-                }
-            }
-        }
-
-        let (profile_meta, policy, resolution) = self.config.read(|c| {
-            let profile = match router::match_profile(&c.project_profiles, &c.manual_profile_id, &ctx)
-            {
-                Ok(p) => p,
-                Err(e) => return (None, WorkspacePolicy::default(), Err(e)),
-            };
-            let policy = profile
-                .map(|p| p.policy.clone())
-                .unwrap_or_default();
-            let profile_meta = profile.map(|p| (p.id.clone(), p.name.clone()));
-            let resolution = crate::model_resolver::resolve_model_route(
-                c,
-                &policy,
-                requested_model,
-                &default_model,
-            );
-            (profile_meta, policy, resolution)
-        });
-
-        let resolution = resolution?;
         tracing::debug!(
-            public_model = %resolution.public_id,
+            proxy_id = %resolution.proxy_id,
+            client_model = %resolution.client_model.as_deref().unwrap_or("-"),
             provider = %resolution.provider_id,
             upstream = %resolution.upstream_model,
-            pin = ?policy.pin_provider,
             candidates = resolution.candidates_considered.len(),
-            "model-first route resolved"
+            "model-proxy route resolved"
         );
 
-        let mut route = ResolvedRoute {
+        let route = ResolvedRoute {
             provider_id: resolution.provider_id.clone(),
             model: resolution.upstream_model.clone(),
-            profile_id: profile_meta.as_ref().map(|(id, _)| id.clone()),
-            profile_name: profile_meta.as_ref().map(|(_, name)| name.clone()),
+            profile_id: None,
+            profile_name: None,
             workspace: ctx.workspace.clone(),
             client: ctx.client.clone(),
             client_session_id: ctx.session_id.clone(),
             thread_id: ctx.thread_id.clone(),
             public_model: Some(resolution.public_id.clone()),
+            proxy_id: Some(resolution.proxy_id.clone()),
+            client_model: resolution.client_model.clone(),
             upstream_model: Some(resolution.upstream_model.clone()),
         };
 
-        if matches!(self.settings().provider_switch_mode, ProviderSwitchMode::SessionBind) {
-            if let Some(session_id) = ctx.session_id.as_deref() {
-                if let Some(bound_provider_id) = self.session_provider(session_id) {
-                    if bound_provider_id != route.provider_id {
-                        // SessionBind：仅在钉死策略未设置时覆盖
-                        if policy.pin_provider.is_none() {
-                            route.provider_id = bound_provider_id;
-                        }
-                    }
-                } else {
-                    self.bind_session_provider(session_id, &route.provider_id);
-                }
-            }
-        }
-
         let provider = self.get_provider(&route.provider_id)?;
         Ok((route, provider))
-    }
-
-    fn auto_create_profile_for_workspace(&self, workspace: &str) -> Option<ProjectProfile> {
-        if self
-            .config
-            .read(|c| c.default_provider_id.is_none())
-        {
-            return None;
-        }
-        let dir_name = std::path::Path::new(workspace)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| workspace.to_string());
-
-        let mut bindings = HashMap::new();
-        for key in ["claude-code", "codex", "default"] {
-            bindings.insert(
-                key.to_string(),
-                ClientBinding {
-                    provider_id: crate::models::GLOBAL_DEFAULT_BINDING_PROVIDER_ID.to_string(),
-                    model: String::new(),
-                },
-            );
-        }
-
-        let profile = ProjectProfile {
-            id: Uuid::new_v4().to_string(),
-            name: dir_name.clone(),
-            project_dir: Some(workspace.to_string()),
-            match_rule: MatchRule {
-                rule_type: MatchRuleType::PathPrefix,
-                pattern: workspace.to_string(),
-            },
-            bindings,
-            policy: crate::models::WorkspacePolicy {
-                default_model: Some(self.default_model()),
-                ..Default::default()
-            },
-            enabled: true,
-            auto_created: true,
-        };
-
-        let _ = self.config.write(|config| {
-            config.project_profiles.push(profile.clone());
-            Ok(())
-        });
-
-        tracing::info!(
-            "Auto-created project profile '{}' for workspace {}",
-            profile.name,
-            workspace
-        );
-        Some(profile)
     }
 
     pub fn provider_api_key(&self, provider_id: &str) -> AppResult<String> {

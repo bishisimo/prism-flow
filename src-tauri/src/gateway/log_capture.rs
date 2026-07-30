@@ -428,6 +428,8 @@ mod tests {
             client_session_id: None,
             thread_id: None,
             public_model: None,
+            proxy_id: None,
+            client_model: None,
             upstream_model: None,
         }
     }

@@ -56,6 +56,8 @@ pub fn resolve_route(
         client_session_id: ctx.session_id.clone(),
         thread_id: ctx.thread_id.clone(),
         public_model: None,
+        proxy_id: None,
+        client_model: None,
         upstream_model: None,
     })
 }
@@ -185,6 +187,8 @@ fn binding_from_profile(
         client_session_id: ctx.session_id.clone(),
         thread_id: ctx.thread_id.clone(),
         public_model: None,
+        proxy_id: None,
+        client_model: None,
         upstream_model: None,
     })
 }

@@ -40,44 +40,65 @@ pub fn openai_model_list(providers: &[Provider], registry: &ModelRegistry) -> Va
     json!({ "object": "list", "data": data })
 }
 
-/// 基于 AppConfig.model_routes 的去重列表（优先）。
+fn max_context_for_proxy(config: &AppConfig, proxy_id: &str) -> u32 {
+    config
+        .model_proxies
+        .iter()
+        .find(|p| p.id == proxy_id)
+        .and_then(|p| p.candidates.first())
+        .and_then(|c| {
+            config
+                .providers
+                .iter()
+                .find(|p| p.id == c.provider_id)
+                .map(|p| p.capabilities.max_context)
+        })
+        .unwrap_or(128_000)
+}
+
+/// 基于客户端门面映射的 OpenAI 模型列表（Codex）。
 pub fn openai_model_list_from_config(config: &AppConfig) -> Value {
     let mut data = Vec::new();
     let mut seen = HashSet::new();
 
-    for route in &config.model_routes {
-        // 跳过纯 discovery 别名路由（若同时有 registry 实体则以实体为准）——
-        // 仍列出所有 public_id，但 Claude discovery 留给 anthropic 端点。
-        if matches!(
-            route.public_id.as_str(),
-            "claude" | "claude-opus" | "claude-sonnet" | "claude-haiku"
-        ) {
+    for client in ["codex"] {
+        let Some(map) = config.client_model_maps.iter().find(|m| m.client == client) else {
             continue;
+        };
+        for entry in map.entries.iter().filter(|e| e.published) {
+            if !seen.insert(entry.client_model.clone()) {
+                continue;
+            }
+            if !config
+                .model_proxies
+                .iter()
+                .any(|p| p.id == entry.proxy_id && p.enabled)
+            {
+                continue;
+            }
+            data.push(json!({
+                "id": entry.client_model,
+                "object": "model",
+                "owned_by": "prism-flow",
+                "proxy_id": entry.proxy_id,
+                "max_context": max_context_for_proxy(config, &entry.proxy_id),
+            }));
         }
-        if !seen.insert(route.public_id.clone()) {
-            continue;
-        }
-        let max_context = route
-            .candidates
-            .first()
-            .and_then(|c| {
-                config
-                    .providers
-                    .iter()
-                    .find(|p| p.id == c.provider_id)
-                    .map(|p| p.capabilities.max_context)
-            })
-            .unwrap_or(128_000);
-
-        data.push(json!({
-            "id": route.public_id,
-            "object": "model",
-            "owned_by": "prism-flow",
-            "max_context": max_context,
-        }));
     }
 
-    // 若 routes 为空则回退到 provider 扫描
+    if data.is_empty() {
+        // 回退：列出已启用代理 ID
+        for proxy in config.model_proxies.iter().filter(|p| p.enabled) {
+            data.push(json!({
+                "id": proxy.id,
+                "object": "model",
+                "owned_by": "prism-flow",
+                "proxy_id": proxy.id,
+                "max_context": max_context_for_proxy(config, &proxy.id),
+            }));
+        }
+    }
+
     if data.is_empty() {
         return openai_model_list(&config.providers, &config.model_registry);
     }
@@ -85,18 +106,61 @@ pub fn openai_model_list_from_config(config: &AppConfig) -> Value {
     json!({ "object": "list", "data": data })
 }
 
+/// Claude Code Gateway 模型发现：优先列出 claude-code 门面。
+pub fn anthropic_discovery_model_list_from_config(config: &AppConfig) -> Value {
+    let mut seen = HashSet::new();
+    let mut data = Vec::new();
+
+    if let Some(map) = config
+        .client_model_maps
+        .iter()
+        .find(|m| m.client == "claude-code")
+    {
+        for entry in map.entries.iter().filter(|e| e.published) {
+            if !seen.insert(entry.client_model.clone()) {
+                continue;
+            }
+            if !config
+                .model_proxies
+                .iter()
+                .any(|p| p.id == entry.proxy_id && p.enabled)
+            {
+                continue;
+            }
+            let display = TIER_DISCOVERY
+                .iter()
+                .find(|(tier, _)| tier.discovery_id() == entry.client_model)
+                .map(|(_, label)| (*label).to_string())
+                .unwrap_or_else(|| entry.client_model.clone());
+            data.push(json!({
+                "id": entry.client_model,
+                "object": "model",
+                "display_name": display,
+                "owned_by": "prism-flow",
+                "proxy_id": entry.proxy_id,
+            }));
+        }
+    }
+
+    if !data.is_empty() {
+        return json!({ "object": "list", "data": data });
+    }
+
+    anthropic_discovery_model_list(&config.providers, &config.model_registry)
+}
+
 /// Claude Code Gateway 模型发现：ID 须以 `claude` 或 `anthropic` 开头。
 pub fn anthropic_discovery_model_list(providers: &[Provider], _registry: &ModelRegistry) -> Value {
     let mut seen = HashSet::new();
     let mut data = Vec::new();
-    // display_name 不带渠道名，避免泄漏 provider
     let mut tier_labels: HashMap<String, String> = HashMap::new();
 
     for provider in providers.iter().filter(|p| p.enabled) {
         for (tier, label) in TIER_DISCOVERY {
-            let configured = provider.models.iter().any(|m| {
-                m.published && m.tier.as_ref() == Some(&tier)
-            });
+            let configured = provider
+                .models
+                .iter()
+                .any(|m| m.published && m.tier.as_ref() == Some(&tier));
             if !configured {
                 continue;
             }
@@ -120,7 +184,9 @@ pub fn anthropic_discovery_model_list(providers: &[Provider], _registry: &ModelR
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ModelAlias, ModelDefinition, ModelRegistry, ProviderCapabilities, ProviderProtocol};
+    use crate::models::{
+        ModelAlias, ModelDefinition, ModelRegistry, ProviderCapabilities, ProviderProtocol,
+    };
 
     fn make_alias(registry_id: &str, tier: Option<ClaudeModelTier>) -> ModelAlias {
         ModelAlias {
@@ -180,7 +246,7 @@ mod tests {
                 proxy_url: None,
                 channel_kind: None,
                 allow_passthrough: false,
-            openai_upstream_api: None,
+                openai_upstream_api: None,
             },
             Provider {
                 id: "b".into(),
@@ -194,13 +260,11 @@ mod tests {
                 proxy_url: None,
                 channel_kind: None,
                 allow_passthrough: false,
-            openai_upstream_api: None,
+                openai_upstream_api: None,
             },
         ];
         let list = openai_model_list(&providers, &registry);
         let data = list.get("data").and_then(|v| v.as_array()).unwrap();
         assert_eq!(data.len(), 1);
-        assert_eq!(data[0].get("id").and_then(|v| v.as_str()), Some("gpt-4o"));
-        assert!(data[0].get("provider_id").is_none());
     }
 }

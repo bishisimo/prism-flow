@@ -6,12 +6,12 @@ import { NConfigProvider, NMessageProvider } from "naive-ui";
 import AppShell from "./components/AppShell.vue";
 import SystemStatusBar from "./components/SystemStatusBar.vue";
 import DashboardView from "./views/DashboardView.vue";
+import ModelProxiesView from "./views/ModelProxiesView.vue";
+import ModelProxyEditView from "./views/ModelProxyEditView.vue";
 import ModelRegistryView from "./views/ModelRegistryView.vue";
 import ModelRegistryEditView from "./views/ModelRegistryEditView.vue";
 import ProviderEditView from "./views/ProviderEditView.vue";
 import ProvidersView from "./views/ProvidersView.vue";
-import ProjectEditView from "./views/ProjectEditView.vue";
-import ProjectsView from "./views/ProjectsView.vue";
 import UsageView from "./views/UsageView.vue";
 import SessionsView from "./views/SessionsView.vue";
 import LogsView from "./views/LogsView.vue";
@@ -31,8 +31,8 @@ const pageTitle = computed(() => {
   if (nav.currentView.value === "provider-edit") {
     return nav.providerEditId.value ? "编辑 Provider" : "新建 Provider";
   }
-  if (nav.currentView.value === "project-edit") {
-    return nav.projectEditId.value ? "编辑项目配置" : "新建项目配置";
+  if (nav.currentView.value === "model-proxy-edit") {
+    return nav.modelProxyEditId.value ? "编辑模型代理" : "新建模型代理";
   }
   if (nav.currentView.value === "model-registry-edit") {
     return nav.modelRegistryEditId.value ? "编辑模型定义" : "添加模型定义";
@@ -85,15 +85,15 @@ onUnmounted(() => {
           @navigate="nav.navigate"
         >
           <SystemStatusBar
-            v-if="nav.currentView.value !== 'provider-edit' && nav.currentView.value !== 'project-edit' && nav.currentView.value !== 'model-registry-edit'"
+            v-if="nav.currentView.value !== 'provider-edit' && nav.currentView.value !== 'model-proxy-edit' && nav.currentView.value !== 'model-registry-edit'"
           />
           <DashboardView v-if="nav.currentView.value === 'dashboard'" />
           <ProvidersView v-else-if="nav.currentView.value === 'providers'" />
           <ProviderEditView v-else-if="nav.currentView.value === 'provider-edit'" />
+          <ModelProxiesView v-else-if="nav.currentView.value === 'model-proxies'" />
+          <ModelProxyEditView v-else-if="nav.currentView.value === 'model-proxy-edit'" />
           <ModelRegistryView v-else-if="nav.currentView.value === 'model-registry'" />
           <ModelRegistryEditView v-else-if="nav.currentView.value === 'model-registry-edit'" />
-          <ProjectsView v-else-if="nav.currentView.value === 'projects'" />
-          <ProjectEditView v-else-if="nav.currentView.value === 'project-edit'" />
           <UsageView v-else-if="nav.currentView.value === 'usage'" />
           <SessionsView v-else-if="nav.currentView.value === 'sessions'" />
           <LogsView v-else-if="nav.currentView.value === 'logs'" />

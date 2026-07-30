@@ -27,6 +27,46 @@ export interface ModelAlias {
 
 export type ChannelKind = "deep_seek";
 
+export interface RouteCandidate {
+  provider_id: string;
+  upstream_model: string;
+  priority?: number;
+}
+
+export interface ModelProxy {
+  id: string;
+  display_name: string;
+  enabled: boolean;
+  candidates: RouteCandidate[];
+}
+
+export interface ClientModelEntry {
+  client_model: string;
+  proxy_id: string;
+  published: boolean;
+  is_default: boolean;
+}
+
+export interface ClientModelMap {
+  client: string;
+  entries: ClientModelEntry[];
+}
+
+export interface ClientProxyAlias {
+  client: string;
+  client_model: string;
+  published: boolean;
+  is_default: boolean;
+}
+
+export interface UpsertModelProxyPayload {
+  id: string;
+  display_name: string;
+  enabled: boolean;
+  candidates: RouteCandidate[];
+  client_aliases: ClientProxyAlias[];
+}
+
 export interface WorkspacePolicy {
   default_model?: string | null;
   allowlist?: string[];
@@ -198,6 +238,8 @@ export interface ResolvedRoute {
   client_session_id?: string | null;
   thread_id?: string | null;
   public_model?: string | null;
+  proxy_id?: string | null;
+  client_model?: string | null;
   upstream_model?: string | null;
 }
 
@@ -590,6 +632,8 @@ export type ViewId =
   | "provider-edit"
   | "projects"
   | "project-edit"
+  | "model-proxies"
+  | "model-proxy-edit"
   | "model-registry"
   | "model-registry-edit"
   | "usage"
