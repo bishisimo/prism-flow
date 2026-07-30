@@ -20,7 +20,7 @@ const items: { id: ViewId; label: string; icon: string }[] = [
   { id: "model-proxies", label: "模型代理", icon: "⇄" },
   { id: "model-registry", label: "模型注册表", icon: "⊞" },
   { id: "usage", label: "用量统计", icon: "◔" },
-  { id: "sessions", label: "Sessions", icon: "◎" },
+  { id: "sessions", label: "会话", icon: "◎" },
   { id: "logs", label: "请求日志", icon: "≡" },
 ];
 

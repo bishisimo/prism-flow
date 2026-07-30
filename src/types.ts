@@ -95,6 +95,11 @@ export interface SyncModelsResult {
   models: string[];
 }
 
+export interface RemoteModel {
+  id: string;
+  owned_by?: string | null;
+}
+
 export interface ModelDefinition {
   model_ref: string;
   name: string;
@@ -586,6 +591,8 @@ export interface LogsFilter {
   client_session_id?: string | null;
   conversation_key?: string | null;
   label?: string | null;
+  /** 筛选来源，用于范围条文案 */
+  source?: "sessions" | "usage" | null;
 }
 
 export type SessionActivityStatus = "active" | "idle" | "archived";

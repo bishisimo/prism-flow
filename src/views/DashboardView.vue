@@ -316,6 +316,83 @@ defineExpose({ refresh });
         <span class="self-check-meta">{{ item.latency_ms }}ms · {{ item.message }}</span>
       </li>
     </ul>
+
+    <div class="gateway-integrations">
+      <div class="gateway-integrations-title">客户端集成</div>
+      <div class="grid-2 gateway-integrations-grid">
+        <div class="integration-card">
+          <div class="panel-title">
+            <span>Claude Code 集成</span>
+            <span class="info-trigger">
+              <span class="info-icon">?</span>
+              <span class="info-tooltip">
+                写入 <code>~/.claude/settings.json</code>（仅需一次）：Gateway 地址与 Bearer 认证。
+                安装后在「项目路由」为各目录配置 Provider。
+              </span>
+            </span>
+          </div>
+          <div class="cc-status-row">
+            <span v-if="ccIntegrationInstalled" class="cc-installed-badge">已安装 ✓</span>
+            <button
+              v-if="!ccIntegrationInstalled"
+              class="btn btn-primary"
+              :disabled="ccInstalling"
+              @click="installCcIntegration"
+            >
+              {{ ccInstalling ? "安装中…" : "安装 Claude Code 集成" }}
+            </button>
+            <button
+              v-else
+              class="btn"
+              :disabled="ccInstalling"
+              @click="installCcIntegration"
+            >
+              {{ ccInstalling ? "更新中…" : "重新安装" }}
+            </button>
+          </div>
+          <div class="integration-card-footer">
+            <p v-if="ccIntegrationInstalled" class="cc-status-hint">若 Gateway 地址变更，可重新安装以更新配置。</p>
+            <p v-if="ccMessage" class="panel-hint cc-message">{{ ccMessage }}</p>
+          </div>
+        </div>
+        <div class="integration-card">
+          <div class="panel-title">
+            <span>Codex / OpenAI 接入</span>
+            <span class="info-trigger">
+              <span class="info-icon">?</span>
+              <span class="info-tooltip">
+                写入 <code>~/.codex/config.toml</code> 的自定义
+                <code>[model_providers.prism-flow]</code>（<code>base_url</code> → Gateway <code>/v1</code>），
+                并将 <code>model_provider</code> 指向它。不劫持内置 openai，可与 ChatGPT 登录共存。
+              </span>
+            </span>
+          </div>
+          <div class="cc-status-row">
+            <span v-if="codexIntegrationInstalled" class="cc-installed-badge">已安装 ✓</span>
+            <button
+              v-if="!codexIntegrationInstalled"
+              class="btn btn-primary"
+              :disabled="codexInstalling"
+              @click="installCodexIntegration"
+            >
+              {{ codexInstalling ? "安装中…" : "安装 Codex 集成" }}
+            </button>
+            <button
+              v-else
+              class="btn"
+              :disabled="codexInstalling"
+              @click="installCodexIntegration"
+            >
+              {{ codexInstalling ? "更新中…" : "重新安装" }}
+            </button>
+          </div>
+          <div class="integration-card-footer">
+            <p v-if="codexIntegrationInstalled" class="cc-status-hint">若 Gateway 地址变更，可重新安装以更新配置。</p>
+            <p v-if="codexMessage" class="panel-hint cc-message">{{ codexMessage }}</p>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- S 级分析摘要 -->
@@ -339,80 +416,6 @@ defineExpose({ refresh });
       <div class="analysis-mini-val">${{ (todaySummary.totals.estimated_cost_usd ?? 0).toFixed(2) }}</div>
       <div v-if="costAnomalyBadge" class="analysis-mini-sub">
         <span :class="costAnomalyBadge.cls">{{ costAnomalyBadge.text }}</span>
-      </div>
-    </div>
-  </div>
-
-  <div class="grid-2">
-    <div class="panel integration-card">
-      <div class="panel-title">
-        <span>Claude Code 集成</span>
-        <span class="info-trigger">
-          <span class="info-icon">?</span>
-          <span class="info-tooltip">
-            写入 <code>~/.claude/settings.json</code>（仅需一次）：Gateway 地址、Session Hook 与 Bearer 认证。
-            安装后在「项目路由」为各目录配置 Provider；切换项目时 CC 自动上报目录并匹配路由。
-          </span>
-        </span>
-      </div>
-      <div class="cc-status-row">
-        <span v-if="ccIntegrationInstalled" class="cc-installed-badge">已安装 ✓</span>
-        <button
-          v-if="!ccIntegrationInstalled"
-          class="btn btn-primary"
-          :disabled="ccInstalling"
-          @click="installCcIntegration"
-        >
-          {{ ccInstalling ? "安装中…" : "安装 Claude Code 集成" }}
-        </button>
-        <button
-          v-else
-          class="btn"
-          :disabled="ccInstalling"
-          @click="installCcIntegration"
-        >
-          {{ ccInstalling ? "更新中…" : "重新安装" }}
-        </button>
-      </div>
-      <div class="integration-card-footer">
-        <p v-if="ccIntegrationInstalled" class="cc-status-hint">若 Gateway 地址变更，可重新安装以更新配置。</p>
-        <p v-if="ccMessage" class="panel-hint cc-message">{{ ccMessage }}</p>
-      </div>
-    </div>
-    <div class="panel integration-card">
-      <div class="panel-title">
-        <span>Codex / OpenAI 接入</span>
-        <span class="info-trigger">
-          <span class="info-icon">?</span>
-          <span class="info-tooltip">
-            写入 <code>~/.codex/config.toml</code> 的自定义
-            <code>[model_providers.prism-flow]</code>（<code>base_url</code> → Gateway <code>/v1</code>），
-            并将 <code>model_provider</code> 指向它。不劫持内置 openai，可与 ChatGPT 登录共存。
-          </span>
-        </span>
-      </div>
-      <div class="cc-status-row">
-        <span v-if="codexIntegrationInstalled" class="cc-installed-badge">已安装 ✓</span>
-        <button
-          v-if="!codexIntegrationInstalled"
-          class="btn btn-primary"
-          :disabled="codexInstalling"
-          @click="installCodexIntegration"
-        >
-          {{ codexInstalling ? "安装中…" : "安装 Codex 集成" }}
-        </button>
-        <button
-          v-else
-          class="btn"
-          :disabled="codexInstalling"
-          @click="installCodexIntegration"
-        >
-          {{ codexInstalling ? "更新中…" : "重新安装" }}
-        </button>
-      </div>
-      <div class="integration-card-footer">
-        <p v-if="codexIntegrationInstalled" class="cc-status-hint">若 Gateway 地址变更，可重新安装以更新配置。</p>
-        <p v-if="codexMessage" class="panel-hint cc-message">{{ codexMessage }}</p>
       </div>
     </div>
   </div>
@@ -500,7 +503,6 @@ defineExpose({ refresh });
           <th>渠道</th>
           <th>模型</th>
           <th>路径</th>
-          <th>Workspace</th>
           <th>Tokens</th>
           <th>费用</th>
           <th>状态</th>
@@ -513,7 +515,6 @@ defineExpose({ refresh });
           <td>{{ log.provider_id ? (providerMap[log.provider_id] ?? log.provider_id) : "—" }}</td>
           <td>{{ log.model ?? "—" }}</td>
           <td>{{ log.path }}</td>
-          <td>{{ log.workspace ?? "—" }}</td>
           <td :title="tokenTooltip(log)">{{ log.total_tokens?.toLocaleString() ?? "—" }}</td>
           <td>{{ log.estimated_cost_usd != null ? `$${log.estimated_cost_usd.toFixed(4)}` : "—" }}</td>
           <td>
@@ -579,6 +580,38 @@ defineExpose({ refresh });
   color: var(--text-muted);
   min-width: 0;
   word-break: break-word;
+}
+
+.gateway-integrations {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.gateway-integrations-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+  margin-bottom: 10px;
+}
+
+.gateway-integrations-grid {
+  gap: 12px;
+}
+
+.integration-card {
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg);
+}
+
+.integration-card-footer {
+  margin-top: auto;
+  min-height: 20px;
 }
 
 .panel-title {
@@ -686,16 +719,6 @@ defineExpose({ refresh });
   margin-top: 12px;
   margin-bottom: 0;
   color: var(--text-muted);
-}
-
-.integration-card {
-  display: flex;
-  flex-direction: column;
-}
-
-.integration-card-footer {
-  margin-top: auto;
-  min-height: 20px;
 }
 
 .table-scroll {

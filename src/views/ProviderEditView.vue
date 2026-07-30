@@ -7,12 +7,13 @@ import {
   cloneModel,
   CLAUDE_TIER_DEFS,
   CLAUDE_TIER_ORDER,
-  DEFAULT_BASE_URLS,
-  deepSeekProviderDefaults,
+  BUILTIN_PROVIDER_PRESETS,
   emptyPricing,
   ensureModelPricing,
+  getProviderPreset,
   presetsForProtocol,
   registryModelsForProtocol,
+  type ProviderPresetId,
 } from "../providerPresets";
 import { formatTokenDisplay, parseTokenInput } from "../utils/tokenInput";
 import type {
@@ -51,7 +52,7 @@ const registryOptions = computed(() =>
 const form = reactive<UpsertProviderPayload>({
   name: "",
   protocol: "open_ai_compatible",
-  base_url: DEFAULT_BASE_URLS.open_ai_compatible,
+  base_url: "",
   api_key: "",
   models: [{ registry_id: "", published: true, pricing: emptyPricing() }],
   enabled: true,
@@ -63,12 +64,15 @@ const form = reactive<UpsertProviderPayload>({
 const syncing = ref(false);
 const balanceLoading = ref(false);
 const balanceInfo = ref<BalanceInfo | null>(null);
-const supportsBalance = ref(false);
 
 const isEditing = computed(() => Boolean(nav.providerEditId.value));
 const pageTitle = computed(() => (isEditing.value ? "编辑 Provider" : "新建 Provider"));
 
 const isAnthropicForm = computed(() => form.protocol === "anthropic_compatible");
+const supportsBalance = computed(() => form.channel_kind === "deep_seek");
+const hasUsableApiKey = computed(
+  () => Boolean(form.api_key?.trim()) || (Boolean(form.id) && storedHasKey.value),
+);
 
 function modelContextDisplay(index: number): string {
   return formatTokenDisplay(form.models[index]?.max_context);
@@ -106,7 +110,7 @@ function resetCreateForm() {
   form.id = undefined;
   form.name = "";
   form.protocol = "open_ai_compatible";
-  form.base_url = DEFAULT_BASE_URLS.open_ai_compatible;
+  form.base_url = "";
   form.api_key = "";
   form.models = [{ registry_id: "", pricing: emptyPricing(), published: true }];
   form.enabled = true;
@@ -115,17 +119,40 @@ function resetCreateForm() {
   form.allow_passthrough = false;
   storedHasKey.value = false;
   balanceInfo.value = null;
-  supportsBalance.value = false;
 }
 
-function applyDeepSeekPreset() {
-  const defaults = deepSeekProviderDefaults();
+function applyBuiltinPreset(presetId: ProviderPresetId) {
+  const preset = getProviderPreset(presetId);
+  if (!preset) return;
+  const defaults = preset.defaults();
   form.name = defaults.name;
   form.protocol = defaults.protocol;
   form.base_url = defaults.base_url;
   form.channel_kind = defaults.channel_kind;
   form.allow_passthrough = defaults.allow_passthrough;
-  form.models = [{ registry_id: "deepseek-chat", published: true, pricing: emptyPricing() }];
+  form.models = defaults.models.map((m) => {
+    const cloned = cloneModel(m);
+    ensureModelPricing(cloned);
+    return cloned;
+  });
+}
+
+function applyRegistryToModel(modelIndex: number, registryId: string) {
+  const def = registryModels.value.find((m) => m.model_ref === registryId);
+  if (!def) return;
+  const model = form.models[modelIndex];
+  if (!model) return;
+  model.registry_id = def.model_ref;
+  model.is_customized = false;
+  model.pricing = def.pricing ? { ...def.pricing } : emptyPricing();
+  model.max_context = undefined;
+  ensureModelPricing(model);
+}
+
+function setModelTier(index: number, raw: string) {
+  const model = form.models[index];
+  if (!model) return;
+  model.tier = (raw || undefined) as ClaudeModelTier | undefined;
 }
 
 async function loadForm() {
@@ -138,8 +165,8 @@ async function loadForm() {
     const editId = nav.providerEditId.value;
     if (!editId) {
       resetCreateForm();
-      if (nav.providerCreatePreset.value === "deepseek") {
-        applyDeepSeekPreset();
+      if (nav.providerCreatePreset.value) {
+        applyBuiltinPreset(nav.providerCreatePreset.value);
       }
       return;
     }
@@ -151,8 +178,6 @@ async function loadForm() {
       return;
     }
     applyProvider(provider);
-
-    supportsBalance.value = await api.providerSupportsBalance(editId).catch(() => false);
 
     // Fetch last test log for this provider
     try {
@@ -288,19 +313,51 @@ function addModelRow() {
   form.models.push({ registry_id: "", published: true, pricing: emptyPricing() });
 }
 
-async function syncModelsFromUpstream(publishAll = false) {
-  if (!form.id) {
-    formNotice.value = "请先保存 Provider，再同步上游模型";
+async function syncModelsFromUpstream() {
+  if (!hasUsableApiKey.value) {
+    formNotice.value = "请先填写 API Key，再同步上游模型";
     return;
   }
   syncing.value = true;
   formNotice.value = "";
   try {
-    const result = await api.syncProviderModels(form.id, publishAll);
-    formNotice.value = result.message;
-    const providers = await api.listProviders();
-    const provider = providers.find((entry) => entry.id === form.id);
-    if (provider) applyProvider(provider);
+    // 已保存且未改 Key：落盘同步；新建或正在改 Key：按表单草稿拉取并合并到表单
+    // 新导入默认不发布，需在模型库存中勾选或一键发布
+    if (form.id && !form.api_key?.trim()) {
+      const result = await api.syncProviderModels(form.id, false);
+      formNotice.value = `${result.message}。新导入默认未发布，请在下方勾选或「全部发布」`;
+      const providers = await api.listProviders();
+      const provider = providers.find((entry) => entry.id === form.id);
+      if (provider) applyProvider(provider);
+      return;
+    }
+
+    const remote = await api.listProviderRemoteModelsDraft(buildFormTestPayload());
+    const existing = new Set(
+      form.models.map((m) => m.registry_id.trim()).filter(Boolean),
+    );
+    let imported = 0;
+    for (const item of remote) {
+      const id = item.id.trim();
+      if (!id || existing.has(id)) continue;
+      existing.add(id);
+      form.models.push({
+        registry_id: id,
+        published: false,
+        pricing: emptyPricing(),
+      });
+      imported += 1;
+    }
+    // 去掉仅作占位的空行
+    form.models = form.models.filter((m) => m.registry_id.trim());
+    if (!form.models.length) {
+      form.models = [{ registry_id: "", published: true, pricing: emptyPricing() }];
+    }
+    const saveHint = form.id ? "保存后写入配置" : "保存后生效";
+    formNotice.value =
+      imported > 0
+        ? `已拉取上游 ${remote.length} 个模型，新导入 ${imported} 个（未发布，${saveHint}）。可在下方勾选或「全部发布」`
+        : `上游 ${remote.length} 个模型均已在库存中，无新导入`;
   } catch (err) {
     formNotice.value = err instanceof Error ? err.message : String(err);
   } finally {
@@ -308,11 +365,41 @@ async function syncModelsFromUpstream(publishAll = false) {
   }
 }
 
+function publishAllModels() {
+  let count = 0;
+  for (const model of form.models) {
+    if (!model.registry_id.trim()) continue;
+    if (model.published === false) {
+      model.published = true;
+      count += 1;
+    }
+  }
+  formNotice.value =
+    count > 0
+      ? `已将 ${count} 个模型设为对外发布（保存后生效）`
+      : "没有未发布的模型";
+}
+
+const unpublishedCount = computed(
+  () =>
+    form.models.filter((m) => m.registry_id.trim() && m.published === false).length,
+);
+
 async function refreshBalance() {
-  if (!form.id) return;
+  if (!supportsBalance.value) {
+    formNotice.value = "当前渠道不支持余额查询";
+    return;
+  }
+  if (!hasUsableApiKey.value) {
+    formNotice.value = "请先填写 API Key，再查询余额";
+    return;
+  }
   balanceLoading.value = true;
   try {
-    balanceInfo.value = await api.getProviderBalance(form.id);
+    balanceInfo.value =
+      form.id && !form.api_key?.trim()
+        ? await api.getProviderBalance(form.id)
+        : await api.getProviderBalanceDraft(buildFormTestPayload());
     if (!balanceInfo.value) {
       formNotice.value = "当前渠道不支持余额查询";
     }
@@ -329,44 +416,6 @@ function removeModelRow(index: number) {
   }
   form.models.splice(index, 1);
 }
-
-function onProtocolChange() {
-  if (!form.id) {
-    form.base_url = DEFAULT_BASE_URLS[form.protocol];
-    form.models = presetsForProtocol(form.protocol).map((m) => {
-      const cloned = cloneModel(m);
-      ensureModelPricing(cloned);
-      return cloned;
-    });
-  }
-}
-
-function applyRegistryToModel(modelIndex: number, registryId: string) {
-  const def = registryModels.value.find((m) => m.model_ref === registryId);
-  if (!def) return;
-  const model = form.models[modelIndex];
-  if (!model) return;
-  model.registry_id = def.model_ref;
-  model.is_customized = false;
-  model.pricing = def.pricing ? { ...def.pricing } : emptyPricing();
-  model.max_context = undefined;
-  ensureModelPricing(model);
-}
-
-function setModelTier(index: number, raw: string) {
-  const model = form.models[index];
-  if (!model) return;
-  model.tier = (raw || undefined) as ClaudeModelTier | undefined;
-}
-
-watch(
-  () => form.protocol,
-  (_next, prev) => {
-    if (prev !== undefined) {
-      onProtocolChange();
-    }
-  },
-);
 
 watch(
   () => nav.providerEditId.value,
@@ -432,7 +481,9 @@ onMounted(() => {
             <input
               v-model="form.base_url"
               :placeholder="
-                isAnthropicForm ? 'https://api.anthropic.com' : 'https://api.example.com/v1'
+                isAnthropicForm
+                  ? '例如 https://api.example.com/anthropic'
+                  : '例如 https://api.example.com/v1'
               "
             />
           </label>
@@ -469,33 +520,76 @@ onMounted(() => {
             允许未登记模型原样透传（默认关闭）
           </label>
           <div v-if="!isEditing" class="span-2 preset-row">
-            <button class="btn btn-sm" type="button" @click="applyDeepSeekPreset">
-              快捷：DeepSeek 预设
-            </button>
-            <span class="proxy-hint">预填官方地址与渠道能力（余额查询）；仍可自由修改</span>
-          </div>
-          <div v-if="isEditing" class="span-2 sync-row">
-            <button class="btn btn-sm" type="button" :disabled="syncing" @click="syncModelsFromUpstream(false)">
-              {{ syncing ? "同步中…" : "同步上游模型" }}
-            </button>
-            <button class="btn btn-sm" type="button" :disabled="syncing" @click="syncModelsFromUpstream(true)">
-              同步并发布全部
-            </button>
             <button
-              v-if="supportsBalance"
+              v-for="preset in BUILTIN_PROVIDER_PRESETS"
+              :key="preset.id"
               class="btn btn-sm"
               type="button"
-              :disabled="balanceLoading"
-              @click="refreshBalance"
+              @click="applyBuiltinPreset(preset.id)"
             >
-              {{ balanceLoading ? "查询中…" : "刷新余额" }}
+              快捷：{{ preset.label }}
             </button>
+            <span class="proxy-hint">预填官方地址与渠道能力；仍可自由修改</span>
           </div>
-          <div v-if="balanceInfo" class="span-2 balance-box">
-            <div>可用：{{ balanceInfo.is_available ? "是" : "否" }}</div>
-            <div v-for="b in balanceInfo.balances" :key="b.currency">
-              {{ b.currency }}：{{ b.total_balance }}
-              <span v-if="b.granted_balance">（赠送 {{ b.granted_balance }}）</span>
+          <div class="span-2 sync-row">
+            <button
+              class="btn btn-sm"
+              type="button"
+              :disabled="syncing || !hasUsableApiKey"
+              @click="syncModelsFromUpstream"
+            >
+              {{ syncing ? "同步中…" : "同步上游模型" }}
+            </button>
+            <span v-if="!hasUsableApiKey" class="proxy-hint">填写 API Key 后可拉取模型 / 查询余额</span>
+          </div>
+          <div
+            v-if="supportsBalance"
+            class="span-2 balance-panel"
+            :class="{
+              'has-result': Boolean(balanceInfo),
+              available: balanceInfo?.is_available === true,
+              unavailable: balanceInfo?.is_available === false,
+            }"
+          >
+            <div class="balance-panel-head">
+              <div>
+                <div class="balance-panel-title">账户余额</div>
+                <div class="balance-panel-sub">聚合展示渠道可用额度与分币种明细</div>
+              </div>
+              <button
+                class="btn btn-sm"
+                type="button"
+                :disabled="balanceLoading || !hasUsableApiKey"
+                @click="refreshBalance"
+              >
+                {{ balanceLoading ? "查询中…" : "查询余额" }}
+              </button>
+            </div>
+            <div v-if="balanceInfo" class="balance-panel-body">
+              <div
+                class="balance-status"
+                :class="balanceInfo.is_available ? 'ok' : 'warn'"
+              >
+                {{ balanceInfo.is_available ? "余额充足，可调用 API" : "余额不足或不可用" }}
+              </div>
+              <div v-if="balanceInfo.balances.length" class="balance-currencies">
+                <div
+                  v-for="b in balanceInfo.balances"
+                  :key="b.currency"
+                  class="balance-currency"
+                >
+                  <div class="balance-currency-code">{{ b.currency }}</div>
+                  <div class="balance-currency-total">{{ b.total_balance }}</div>
+                  <div class="balance-currency-meta">
+                    <span v-if="b.granted_balance">赠送 {{ b.granted_balance }}</span>
+                    <span v-if="b.topped_up_balance">充值 {{ b.topped_up_balance }}</span>
+                  </div>
+                </div>
+              </div>
+              <div v-else class="balance-empty-detail">上游未返回分币种明细</div>
+            </div>
+            <div v-else class="balance-panel-placeholder">
+              {{ hasUsableApiKey ? "点击「查询余额」拉取账户信息" : "填写 API Key 后可查询" }}
             </div>
           </div>
         </div>
@@ -523,6 +617,14 @@ onMounted(() => {
           <button class="btn btn-sm btn-accent-ghost" type="button" @click="addModelRow">
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M7 3v8M3 7h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
             添加模型
+          </button>
+          <button
+            class="btn btn-sm"
+            type="button"
+            :disabled="unpublishedCount === 0"
+            @click="publishAllModels"
+          >
+            全部发布{{ unpublishedCount > 0 ? `（${unpublishedCount}）` : "" }}
           </button>
         </div>
         <div class="model-card-stack">
@@ -861,6 +963,130 @@ onMounted(() => {
   font-size: 0.75rem;
   color: var(--text-dim);
   margin-top: 4px;
+}
+
+.sync-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.balance-panel {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-subtle);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--cyan) 6%, var(--bg)) 0%, var(--bg) 100%);
+}
+
+.balance-panel.has-result.available {
+  border-color: color-mix(in srgb, var(--green) 28%, var(--border));
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--green) 8%, var(--bg)) 0%, var(--bg) 100%);
+}
+
+.balance-panel.has-result.unavailable {
+  border-color: color-mix(in srgb, var(--amber) 30%, var(--border));
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--amber) 8%, var(--bg)) 0%, var(--bg) 100%);
+}
+
+.balance-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.balance-panel-title {
+  font-size: 0.9rem;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.balance-panel-sub {
+  margin-top: 2px;
+  font-size: 0.75rem;
+  color: var(--text-dim);
+  line-height: 1.4;
+}
+
+.balance-panel-body {
+  display: grid;
+  gap: 12px;
+}
+
+.balance-status {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.balance-status.ok {
+  color: var(--green);
+  background: var(--green-soft);
+  border: 1px solid color-mix(in srgb, var(--green) 28%, var(--border));
+}
+
+.balance-status.warn {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border: 1px solid color-mix(in srgb, var(--amber) 28%, var(--border));
+}
+
+.balance-currencies {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.balance-currency {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-elevated) 72%, transparent);
+}
+
+.balance-currency-code {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.balance-currency-total {
+  font-family: var(--mono);
+  font-size: 1.15rem;
+  font-weight: 650;
+  color: var(--text);
+  letter-spacing: -0.02em;
+}
+
+.balance-currency-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+
+.balance-panel-placeholder,
+.balance-empty-detail {
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-elevated) 50%, transparent);
 }
 
 /* Pricing */

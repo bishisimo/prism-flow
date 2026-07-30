@@ -21,7 +21,7 @@ pub struct CcIntegrationResult {
 pub struct SettingsDiff {
     /// added / modified / overwritten / removed / preserved
     pub kind: String,
-    /// JSON Pointer 风格的键路径，如 "hooks.BeforeCommand"
+    /// JSON Pointer 风格的键路径，如 "env.ANTHROPIC_BASE_URL"
     pub key: String,
     /// 当前值摘要（None 表示新增）
     pub current: Option<String>,
@@ -40,21 +40,20 @@ const PRESERVED_USER_KEYS: &[&str] = &[
     "apiKeyResponses",
 ];
 
-/// Prism Flow 完全管理的字段（写入时会全量替换）。
-const MANAGED_OBJECT_KEYS: &[&str] = &["env", "hooks"];
+/// Prism Flow 完全管理的字段（写入时会全量替换该对象）。
+const MANAGED_OBJECT_KEYS: &[&str] = &["env"];
+
+const LEGACY_HOOK_SCRIPT_NAME: &str = "prism-flow-bind-session.sh";
 
 /// 安装（或预览安装）Claude Code 集成。
 ///
-/// 如果检测到冲突（现有 hooks / env 中的自定义内容将被覆盖），
-/// 则返回 `ok=false, has_conflicts=true` 但不写入文件；
-/// 前端展示差异弹窗后调用 `confirm_install_global_claude_code` 完成写入。
+/// 仅写入 `~/.claude/settings.json` 的 `env`（指向 Gateway），不落盘脚本、不改 hooks。
+/// 若检测到冲突，返回 `ok=false, has_conflicts=true` 且不写入；
+/// 前端确认后调用 `confirm_install_global_claude_code` 完成写入。
 pub fn install_global_claude_code(gateway_url: &str) -> AppResult<CcIntegrationResult> {
     let settings_path = claude_settings_path()?;
     let existing = read_settings_root(&settings_path)?;
     let proposed = build_proposed_settings(gateway_url, &existing)?;
-
-    // hook 脚本始终写入
-    write_hook_script(&hook_script_path()?, gateway_url)?;
 
     let differences = compute_diff(&existing, &proposed);
     let has_conflicts = differences
@@ -71,14 +70,14 @@ pub fn install_global_claude_code(gateway_url: &str) -> AppResult<CcIntegrationR
         });
     }
 
-    // 无冲突，直接写入
     write_settings(&settings_path, &proposed)?;
+    remove_legacy_hook_script();
 
     Ok(CcIntegrationResult {
         ok: true,
         settings_path: settings_path.display().to_string(),
         message: format!(
-            "已写入 {}。Claude Code 只需配置一次；Session 上报的目录仅用于日志归属，选路由模型代理门面决定。",
+            "已写入 {}（仅 env：Gateway 地址与认证）。Claude Code 只需配置一次。",
             settings_path.display()
         ),
         has_conflicts: false,
@@ -92,14 +91,14 @@ pub fn confirm_install_global_claude_code(gateway_url: &str) -> AppResult<CcInte
     let existing = read_settings_root(&settings_path)?;
     let proposed = build_proposed_settings(gateway_url, &existing)?;
 
-    write_hook_script(&hook_script_path()?, gateway_url)?;
     write_settings(&settings_path, &proposed)?;
+    remove_legacy_hook_script();
 
     Ok(CcIntegrationResult {
         ok: true,
         settings_path: settings_path.display().to_string(),
         message: format!(
-            "已写入 {}。Claude Code 只需配置一次；Session 上报的目录仅用于日志归属，选路由模型代理门面决定。",
+            "已写入 {}（仅 env：Gateway 地址与认证）。Claude Code 只需配置一次。",
             settings_path.display()
         ),
         has_conflicts: false,
@@ -109,28 +108,21 @@ pub fn confirm_install_global_claude_code(gateway_url: &str) -> AppResult<CcInte
 
 // ── 构建 ──────────────────────────────────────────────
 
-fn build_proposed_settings(gateway_url: &str, existing: &Map<String, Value>) -> AppResult<Map<String, Value>> {
+fn build_proposed_settings(
+    gateway_url: &str,
+    existing: &Map<String, Value>,
+) -> AppResult<Map<String, Value>> {
     let base = gateway_url.trim_end_matches('/');
-    let hook_script = hook_script_path()?;
-
-    let bind_hook = json!([{
-        "matcher": "",
-        "hooks": [{
-            "type": "command",
-            "command": hook_script.display().to_string()
-        }]
-    }]);
 
     let mut root = Map::new();
-    root.insert("env".into(), json!({
-        "ANTHROPIC_BASE_URL": format!("{base}/anthropic"),
-        "ANTHROPIC_AUTH_TOKEN": "prism-flow-local",
-        "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
-    }));
-    root.insert("hooks".into(), json!({
-        "SessionStart": bind_hook,
-        "CwdChanged": bind_hook,
-    }));
+    root.insert(
+        "env".into(),
+        json!({
+            "ANTHROPIC_BASE_URL": format!("{base}/anthropic"),
+            "ANTHROPIC_AUTH_TOKEN": "prism-flow-local",
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
+        }),
+    );
 
     // 保留用户自己的设置
     for key in PRESERVED_USER_KEYS {
@@ -139,10 +131,72 @@ fn build_proposed_settings(gateway_url: &str, existing: &Map<String, Value>) -> 
         }
     }
 
+    // 保留用户 hooks，但剔除旧版 bind 脚本引用（本集成不再写入 hooks）
+    if let Some(cleaned) = sanitize_preserved_hooks(existing.get("hooks")) {
+        root.insert("hooks".into(), cleaned);
+    }
+
     Ok(root)
 }
 
+/// 从用户 hooks 中去掉指向旧 prism-flow bind 脚本的条目；无剩余内容时返回 None。
+fn sanitize_preserved_hooks(hooks: Option<&Value>) -> Option<Value> {
+    let obj = hooks?.as_object()?;
+    let mut cleaned = Map::new();
+
+    for (event, value) in obj {
+        let Some(matchers) = value.as_array() else {
+            cleaned.insert(event.clone(), value.clone());
+            continue;
+        };
+
+        let mut kept_matchers = Vec::new();
+        for matcher in matchers {
+            let Some(matcher_obj) = matcher.as_object() else {
+                kept_matchers.push(matcher.clone());
+                continue;
+            };
+            let Some(hook_list) = matcher_obj.get("hooks").and_then(|v| v.as_array()) else {
+                kept_matchers.push(matcher.clone());
+                continue;
+            };
+
+            let remaining: Vec<Value> = hook_list
+                .iter()
+                .filter(|hook| {
+                    !hook
+                        .get("command")
+                        .and_then(|c| c.as_str())
+                        .is_some_and(|cmd| cmd.contains(LEGACY_HOOK_SCRIPT_NAME))
+                })
+                .cloned()
+                .collect();
+
+            if remaining.is_empty() {
+                continue;
+            }
+
+            let mut next = matcher_obj.clone();
+            next.insert("hooks".into(), Value::Array(remaining));
+            kept_matchers.push(Value::Object(next));
+        }
+
+        if !kept_matchers.is_empty() {
+            cleaned.insert(event.clone(), Value::Array(kept_matchers));
+        }
+    }
+
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(Value::Object(cleaned))
+    }
+}
+
 fn write_settings(path: &PathBuf, root: &Map<String, Value>) -> AppResult<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let serialized = serde_json::to_string_pretty(root)?;
     fs::write(path, format!("{serialized}\n"))?;
     Ok(())
@@ -170,9 +224,7 @@ fn compute_diff(existing: &Map<String, Value>, proposed: &Map<String, Value>) ->
                             key: format!("{key}.{ek}"),
                             current: Some(truncate_json(&existing_obj[ek])),
                             incoming: None,
-                            note: format!(
-                                "Prism Flow 会覆盖 {key} 字段，该子键将被移除"
-                            ),
+                            note: format!("Prism Flow 会覆盖 {key} 字段，该子键将被移除"),
                         });
                     }
                 }
@@ -189,7 +241,6 @@ fn compute_diff(existing: &Map<String, Value>, proposed: &Map<String, Value>) ->
                             });
                         }
                     } else {
-                        // 新增子键
                         diffs.push(SettingsDiff {
                             kind: "added".into(),
                             key: format!("{key}.{pk}"),
@@ -200,8 +251,11 @@ fn compute_diff(existing: &Map<String, Value>, proposed: &Map<String, Value>) ->
                     }
                 }
             } else {
-                // existing 中没有这个 managed key，或者类型不匹配 → 整体新增
-                let kind = if existing_val.is_some() { "modified" } else { "added" };
+                let kind = if existing_val.is_some() {
+                    "modified"
+                } else {
+                    "added"
+                };
                 diffs.push(SettingsDiff {
                     kind: kind.into(),
                     key: key.clone(),
@@ -212,7 +266,7 @@ fn compute_diff(existing: &Map<String, Value>, proposed: &Map<String, Value>) ->
             }
         } else if let Some(ev) = existing_val {
             if ev == proposed_val {
-                continue; // same value, no diff
+                continue;
             }
             diffs.push(SettingsDiff {
                 kind: "modified".into(),
@@ -235,14 +289,13 @@ fn compute_diff(existing: &Map<String, Value>, proposed: &Map<String, Value>) ->
     // existing 中存在但 proposed 中没有且不在保留列表 → 将被移除
     for key in existing.keys() {
         if proposed.contains_key(key) {
-            continue; // 已处理
+            continue;
         }
         if PRESERVED_USER_KEYS.contains(&key.as_str()) {
             diffs.push(SettingsDiff {
                 kind: "preserved".into(),
                 key: key.clone(),
                 current: existing[key].as_str().map(|s| s.to_string()).or_else(|| {
-                    // 简短总结
                     Some(truncate_json(&existing[key]))
                 }),
                 incoming: None,
@@ -270,7 +323,6 @@ fn truncate_json(value: &Value) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Null => "null".into(),
         _ => {
-            // 对象/数组：先序列化再截断
             let raw = serde_json::to_string(value).unwrap_or_default();
             if raw.len() > 120 {
                 format!("{}…", &raw[..117])
@@ -286,53 +338,37 @@ fn truncate_json(value: &Value) -> String {
     }
 }
 
-// ── 路径/脚本 ─────────────────────────────────────────
+// ── 路径 ──────────────────────────────────────────────
 
 fn claude_settings_path() -> AppResult<PathBuf> {
     let home = dirs::home_dir().ok_or_else(|| AppError::Message("无法定位用户主目录".into()))?;
     Ok(home.join(".claude").join("settings.json"))
 }
 
-fn hook_script_path() -> AppResult<PathBuf> {
-    let home = dirs::home_dir().ok_or_else(|| AppError::Message("无法定位用户主目录".into()))?;
-    Ok(home.join(".claude").join("prism-flow-bind-session.sh"))
+fn legacy_hook_script_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".claude").join(LEGACY_HOOK_SCRIPT_NAME))
 }
 
-fn write_hook_script(path: &PathBuf, gateway_url: &str) -> AppResult<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+/// 清理旧版 Session 绑定脚本（若存在）。
+fn remove_legacy_hook_script() {
+    if let Some(path) = legacy_hook_script_path() {
+        let _ = fs::remove_file(path);
     }
-    let base = gateway_url.trim_end_matches('/');
-    let script = format!(
-        r#"#!/usr/bin/env bash
-set -euo pipefail
-INPUT=$(cat)
-SESSION_ID=$(printf '%s' "$INPUT" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
-PROJECT_DIR="${{CLAUDE_PROJECT_DIR:-}}"
-NEW_CWD=$(printf '%s' "$INPUT" | sed -n 's/.*"new_cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
-if [[ -n "$NEW_CWD" ]]; then
-  PROJECT_DIR="$NEW_CWD"
-fi
-if [[ -z "$SESSION_ID" || -z "$PROJECT_DIR" ]]; then
-  exit 0
-fi
-# 解析到 git 仓库根目录
-GIT_ROOT=$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || true)
-if [[ -n "$GIT_ROOT" ]]; then
-  PROJECT_DIR="$GIT_ROOT"
-fi
-curl -sf -X POST "{base}/v1/routing/sessions" \
-  -H 'Content-Type: application/json' \
-  -d "{{\"session_id\":\"$SESSION_ID\",\"project_dir\":\"$PROJECT_DIR\"}}" >/dev/null || true
-"#
-    );
-    fs::write(path, script)?;
-    #[cfg(unix)]
-    {{
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
-    }}
-    Ok(())
+}
+
+/// 是否已安装全局 Claude Code 集成（以 settings.env 中的 Gateway 指向为准）。
+pub fn is_global_integration_installed() -> bool {
+    let Ok(path) = claude_settings_path() else {
+        return false;
+    };
+    let Ok(root) = read_settings_root(&path) else {
+        return false;
+    };
+    root.get("env")
+        .and_then(|v| v.as_object())
+        .and_then(|env| env.get("ANTHROPIC_BASE_URL"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|url| url.contains("/anthropic"))
 }
 
 fn read_settings_root(settings_path: &PathBuf) -> AppResult<Map<String, Value>> {
@@ -346,17 +382,8 @@ fn read_settings_root(settings_path: &PathBuf) -> AppResult<Map<String, Value>> 
     }
     let value: Value = serde_json::from_str(trimmed)?;
     value.as_object().cloned().ok_or_else(|| {
-        AppError::Message(format!(
-            "{} 必须是 JSON 对象",
-            settings_path.display()
-        ))
+        AppError::Message(format!("{} 必须是 JSON 对象", settings_path.display()))
     })
-}
-
-pub fn is_global_integration_installed() -> bool {
-    hook_script_path()
-        .ok()
-        .is_some_and(|path| path.is_file())
 }
 
 #[cfg(test)]
@@ -383,33 +410,65 @@ mod tests {
     }
 
     #[test]
-    fn diff_detects_overwritten_hooks_subkey() {
+    fn proposed_settings_only_manage_env_and_preserve_hooks() {
         let mut existing = Map::new();
-        let mut hooks = Map::new();
-        hooks.insert("SessionStart".into(), json!([{"matcher":"","hooks":[{"type":"command","command":"existing.sh"}]}]));
-        hooks.insert("BeforeCommand".into(), json!([{"matcher":"","hooks":[{"type":"command","command":"rtk proxy"}]}]));
-        existing.insert("hooks".into(), Value::Object(hooks));
+        existing.insert(
+            "hooks".into(),
+            json!({
+                "BeforeCommand": [{"matcher":"","hooks":[{"type":"command","command":"rtk proxy"}]}]
+            }),
+        );
+        existing.insert("permissions".into(), json!({"allow": ["Bash(ls *)"]}));
 
-        let mut proposed = Map::new();
-        let mut new_hooks = Map::new();
-        new_hooks.insert("SessionStart".into(), json!([{"matcher":"","hooks":[{"type":"command","command":"new.sh"}]}]));
-        new_hooks.insert("CwdChanged".into(), json!([{"matcher":"","hooks":[{"type":"command","command":"new.sh"}]}]));
-        proposed.insert("hooks".into(), Value::Object(new_hooks));
+        let proposed = build_proposed_settings("http://localhost:8787", &existing).unwrap();
 
+        assert!(proposed.get("env").is_some());
+        assert!(proposed.get("hooks").is_some());
+        assert_eq!(
+            proposed["hooks"]["BeforeCommand"][0]["hooks"][0]["command"],
+            "rtk proxy"
+        );
+        assert!(proposed.get("hooks").unwrap().get("SessionStart").is_none());
+    }
+
+    #[test]
+    fn sanitize_strips_legacy_bind_script_hooks() {
+        let hooks = json!({
+            "SessionStart": [{
+                "matcher": "",
+                "hooks": [
+                    {"type":"command","command":"/Users/x/.claude/prism-flow-bind-session.sh"},
+                    {"type":"command","command":"echo keep"}
+                ]
+            }],
+            "CwdChanged": [{
+                "matcher": "",
+                "hooks": [{"type":"command","command":"/tmp/prism-flow-bind-session.sh"}]
+            }]
+        });
+
+        let cleaned = sanitize_preserved_hooks(Some(&hooks)).unwrap();
+        let obj = cleaned.as_object().unwrap();
+        assert!(obj.contains_key("SessionStart"));
+        assert!(!obj.contains_key("CwdChanged"));
+        assert_eq!(obj["SessionStart"][0]["hooks"][0]["command"], "echo keep");
+    }
+
+    #[test]
+    fn diff_detects_overwritten_env_subkey() {
+        let mut existing = Map::new();
+        let mut env = Map::new();
+        env.insert("ANTHROPIC_BASE_URL".into(), json!("https://old.example/anthropic"));
+        env.insert("CUSTOM_FLAG".into(), json!("1"));
+        existing.insert("env".into(), Value::Object(env));
+
+        let proposed = build_proposed_settings("http://localhost:8787", &existing).unwrap();
         let diffs = compute_diff(&existing, &proposed);
 
-        // hooks.BeforeCommand 应被标记为 overwritten
         let overwritten: Vec<_> = diffs.iter().filter(|d| d.kind == "overwritten").collect();
         assert!(
-            overwritten.iter().any(|d| d.key == "hooks.BeforeCommand"),
-            "应检测到 hooks.BeforeCommand 被覆盖：{diffs:?}"
-        );
-
-        // hooks.SessionStart 应被标记为 modified
-        let modified: Vec<_> = diffs.iter().filter(|d| d.kind == "modified").collect();
-        assert!(
-            modified.iter().any(|d| d.key == "hooks.SessionStart"),
-            "应检测到 hooks.SessionStart 被修改：{diffs:?}"
+            overwritten.iter().any(|d| d.key == "env.CUSTOM_FLAG"),
+            "应检测到 env.CUSTOM_FLAG 被覆盖：{diffs:?}"
         );
     }
 
@@ -439,7 +498,6 @@ mod tests {
         let proposed = build_proposed_settings("http://localhost:8787", &existing).unwrap();
         let diffs = compute_diff(&existing, &proposed);
 
-        // 空 settings 时所有 diff 应为 added 或 preserved
         for d in &diffs {
             assert!(
                 d.kind == "added" || d.kind == "preserved",

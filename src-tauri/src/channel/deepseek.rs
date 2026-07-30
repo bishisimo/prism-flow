@@ -1,8 +1,12 @@
-use crate::channel::{ChannelCtx, ChannelDriver};
+use crate::channel::{generic, ChannelCtx, ChannelDriver};
 use crate::error::{AppError, AppResult};
-use crate::models::{BalanceEntry, BalanceInfo, ChannelKind};
+use crate::models::{BalanceEntry, BalanceInfo, ChannelKind, RemoteModel};
 
-pub const DEEPSEEK_DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
+/// Claude Code / Anthropic 兼容默认 Base URL。
+pub const DEEPSEEK_DEFAULT_BASE_URL: &str = "https://api.deepseek.com/anthropic";
+
+/// OpenAI 兼容与控制面（/models、/user/balance）所用的 API 根。
+pub const DEEPSEEK_API_ROOT: &str = "https://api.deepseek.com";
 
 pub struct DeepSeekDriver;
 
@@ -20,17 +24,38 @@ impl ChannelDriver for DeepSeekDriver {
     }
 }
 
-fn root_base(base_url: &str) -> String {
-    let trimmed = base_url.trim_end_matches('/');
-    trimmed
-        .strip_suffix("/v1")
-        .unwrap_or(trimmed)
-        .to_string()
+/// 从 Provider Base URL 还原 DeepSeek API 根（去掉 `/anthropic`、`/v1` 等后缀）。
+pub fn api_root(base_url: &str) -> String {
+    let mut s = base_url.trim().trim_end_matches('/');
+    if s.is_empty() {
+        return DEEPSEEK_API_ROOT.to_string();
+    }
+    loop {
+        let next = s
+            .strip_suffix("/anthropic")
+            .or_else(|| s.strip_suffix("/v1"))
+            .map(|x| x.trim_end_matches('/'));
+        match next {
+            Some(n) if n != s && !n.is_empty() => s = n,
+            _ => break,
+        }
+    }
+    if s.is_empty() {
+        DEEPSEEK_API_ROOT.to_string()
+    } else {
+        s.to_string()
+    }
 }
 
-/// `GET {root}/user/balance`
+/// `GET {api_root}/models`
+pub async fn list_models(ctx: &ChannelCtx<'_>) -> AppResult<Vec<RemoteModel>> {
+    let url = format!("{}/models", api_root(&ctx.provider.base_url));
+    generic::list_openai_models_at(ctx.http, &url, ctx.api_key).await
+}
+
+/// `GET {api_root}/user/balance`
 pub async fn fetch_balance(ctx: &ChannelCtx<'_>) -> AppResult<BalanceInfo> {
-    let url = format!("{}/user/balance", root_base(&ctx.provider.base_url));
+    let url = format!("{}/user/balance", api_root(&ctx.provider.base_url));
     let resp = ctx
         .http
         .get(&url)
@@ -90,4 +115,34 @@ pub async fn fetch_balance(ctx: &ChannelCtx<'_>) -> AppResult<BalanceInfo> {
         balances,
         raw_message: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_root_strips_anthropic_and_v1() {
+        assert_eq!(
+            api_root("https://api.deepseek.com/anthropic"),
+            "https://api.deepseek.com"
+        );
+        assert_eq!(
+            api_root("https://api.deepseek.com/anthropic/"),
+            "https://api.deepseek.com"
+        );
+        assert_eq!(
+            api_root("https://api.deepseek.com/anthropic/v1"),
+            "https://api.deepseek.com"
+        );
+        assert_eq!(
+            api_root("https://api.deepseek.com/v1"),
+            "https://api.deepseek.com"
+        );
+        assert_eq!(
+            api_root("https://api.deepseek.com"),
+            "https://api.deepseek.com"
+        );
+        assert_eq!(api_root(""), DEEPSEEK_API_ROOT);
+    }
 }

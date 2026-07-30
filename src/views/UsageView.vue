@@ -264,6 +264,7 @@ function openConversationLogs(item: UsageBreakdown) {
   nav.openLogs({
     conversation_key: item.key,
     label: item.label,
+    source: "usage",
   });
 }
 
@@ -982,15 +983,24 @@ defineExpose({ refresh });
           />
         </div>
         <div class="panel">
+          <div class="panel-title">模型费用</div>
+          <UsageCostBarChart
+            :key="`${selectedProviderId ?? 'all'}-model-cost-bar`"
+            :items="modelTokenItems"
+            :max-items="8"
+            empty-text="暂无已定价模型花费"
+          />
+        </div>
+      </div>
+
+      <div class="grid-2 usage-charts">
+        <div class="panel">
           <div class="panel-title">模型 Token 分布</div>
           <UsageDonutChart
             :key="`${selectedProviderId ?? 'all'}-model-donut`"
             :items="modelTokenItems"
           />
         </div>
-      </div>
-
-      <div class="grid-2 usage-charts">
         <div class="panel">
           <div class="panel-title">模型费用占比</div>
           <UsageDonutChart
@@ -1021,6 +1031,16 @@ defineExpose({ refresh });
       </div>
 
       <div class="grid-2 usage-charts">
+        <div class="panel">
+          <div class="panel-title">Client 请求量</div>
+          <UsageCostBarChart
+            :key="`${selectedProviderId ?? 'all'}-client-bar`"
+            :items="summary.by_client"
+            metric="request_count"
+            :max-items="8"
+            empty-text="暂无 Client 请求数据"
+          />
+        </div>
         <div class="panel">
           <div class="panel-title">Client 分布</div>
           <UsageDonutChart

@@ -1,4 +1,5 @@
 import type {
+  ChannelKind,
   ClaudeModelTier,
   ModelAlias,
   ModelDefinition,
@@ -62,26 +63,54 @@ export const OPENAI_MODEL_PRESETS: ModelAlias[] = [
   { registry_id: "gpt-4.1-mini", published: true },
 ];
 
-export const DEEPSEEK_DEFAULT_BASE_URL = "https://api.deepseek.com";
+export const DEEPSEEK_DEFAULT_BASE_URL = "https://api.deepseek.com/anthropic";
 
-export function deepSeekProviderDefaults(): Pick<
-  Provider,
-  "name" | "protocol" | "base_url" | "channel_kind" | "allow_passthrough"
-> {
+/** 内置渠道预设 ID；新增内置渠道时在此扩展并登记到 BUILTIN_PROVIDER_PRESETS。 */
+export type ProviderPresetId = "deepseek";
+
+export interface ProviderPresetDefaults {
+  name: string;
+  protocol: ProviderProtocol;
+  base_url: string;
+  channel_kind: ChannelKind;
+  allow_passthrough: boolean;
+  models: ModelAlias[];
+}
+
+export interface ProviderPreset {
+  id: ProviderPresetId;
+  label: string;
+  description: string;
+  defaults: () => ProviderPresetDefaults;
+}
+
+export function deepSeekProviderDefaults(): ProviderPresetDefaults {
   return {
     name: "DeepSeek",
-    protocol: "open_ai_compatible",
+    protocol: "anthropic_compatible",
     base_url: DEEPSEEK_DEFAULT_BASE_URL,
     channel_kind: "deep_seek",
     allow_passthrough: false,
+    models: [
+      { registry_id: "deepseek-v4-pro", published: true, pricing: emptyPricing(), tier: "default" },
+      { registry_id: "deepseek-v4-flash", published: true, pricing: emptyPricing(), tier: "haiku" },
+    ],
   };
 }
 
-export const DEFAULT_BASE_URLS: Record<ProviderProtocol, string> = {
-  open_ai_compatible: "https://api.openai.com/v1",
-  openai_responses: "https://api.openai.com/v1",
-  anthropic_compatible: "https://api.anthropic.com",
-};
+/** 内置 Provider 预设列表；添加页菜单与编辑页快捷应用均从此读取。 */
+export const BUILTIN_PROVIDER_PRESETS: ProviderPreset[] = [
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    description: "Claude Code 兼容（Anthropic）；支持拉取模型与余额查询",
+    defaults: deepSeekProviderDefaults,
+  },
+];
+
+export function getProviderPreset(id: ProviderPresetId): ProviderPreset | undefined {
+  return BUILTIN_PROVIDER_PRESETS.find((p) => p.id === id);
+}
 
 export function cloneModel(model: ModelAlias): ModelAlias {
   return {

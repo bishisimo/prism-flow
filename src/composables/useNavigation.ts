@@ -1,4 +1,5 @@
 import { inject, provide, ref, type Ref } from "vue";
+import type { ProviderPresetId } from "../providerPresets";
 import type { LogsFilter, ViewId } from "../types";
 
 const NAV_KEY = Symbol("prism-flow-navigation");
@@ -6,7 +7,7 @@ const NAV_KEY = Symbol("prism-flow-navigation");
 export interface Navigation {
   currentView: Ref<ViewId>;
   providerEditId: Ref<string | undefined>;
-  providerCreatePreset: Ref<"deepseek" | null>;
+  providerCreatePreset: Ref<ProviderPresetId | null>;
   projectEditId: Ref<string | undefined>;
   modelProxyEditId: Ref<string | undefined>;
   modelRegistryEditId: Ref<string | undefined>;
@@ -16,7 +17,7 @@ export interface Navigation {
   openLogs: (filter?: LogsFilter | null) => void;
   openSessions: (sessionId?: string | null) => void;
   clearLogsFilter: () => void;
-  openProviderCreate: (preset?: "deepseek") => void;
+  openProviderCreate: (preset?: ProviderPresetId) => void;
   openProviderEdit: (id: string) => void;
   closeProviderEdit: () => void;
   openProjectCreate: () => void;
@@ -33,7 +34,7 @@ export interface Navigation {
 export function provideNavigation(): Navigation {
   const currentView = ref<ViewId>("dashboard");
   const providerEditId = ref<string | undefined>(undefined);
-  const providerCreatePreset = ref<"deepseek" | null>(null);
+  const providerCreatePreset = ref<ProviderPresetId | null>(null);
   const projectEditId = ref<string | undefined>(undefined);
   const modelProxyEditId = ref<string | undefined>(undefined);
   const modelRegistryEditId = ref<string | undefined>(undefined);
@@ -77,7 +78,7 @@ export function provideNavigation(): Navigation {
     logsFilter.value = null;
   }
 
-  function openProviderCreate(preset?: "deepseek") {
+  function openProviderCreate(preset?: ProviderPresetId) {
     providerEditId.value = undefined;
     providerCreatePreset.value = preset ?? null;
     currentView.value = "provider-edit";

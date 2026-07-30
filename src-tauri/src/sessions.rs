@@ -60,7 +60,11 @@ fn build_session_overview(
         session_id: session.session_id.clone(),
         client: session.client.clone(),
         workspace: session.workspace.clone(),
-        project_label: project_label(session.workspace.as_deref()),
+        project_label: Some(session_display_label(
+            session,
+            provider,
+            model.as_deref(),
+        )),
         profile_id: session.profile_id.clone(),
         provider_id: session.provider_id.clone(),
         provider_name: provider.map(|p| p.name.clone()),
@@ -184,7 +188,26 @@ fn non_empty_text(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|text| !text.is_empty())
 }
 
-fn project_label(workspace: Option<&str>) -> Option<String> {
+/// Session 列表标题：Client · Provider（或模型），不再假装是「项目名」。
+fn session_display_label(
+    session: &ClientSessionRecord,
+    provider: Option<&Provider>,
+    model: Option<&str>,
+) -> String {
+    let client = non_empty_text(session.client.as_deref()).unwrap_or("client");
+    if let Some(name) = provider.map(|p| p.name.as_str()).and_then(|s| non_empty_text(Some(s))) {
+        return format!("{client} · {name}");
+    }
+    if let Some(model) = non_empty_text(model) {
+        return format!("{client} · {model}");
+    }
+    if let Some(label) = workspace_basename(session.workspace.as_deref()) {
+        return format!("{client} · {label}");
+    }
+    format!("{client} · {}", util::truncate_str(&session.session_id, 10))
+}
+
+fn workspace_basename(workspace: Option<&str>) -> Option<String> {
     let path = workspace?.trim();
     if path.is_empty() {
         return None;

@@ -14,18 +14,23 @@ export interface UsageSummaryQuery {
 
 export const USAGE_RANGE_PRESETS: { id: UsageRangePreset; label: string }[] = [
   { id: "today", label: "今天" },
-  { id: "day", label: "近一天" },
+  { id: "day", label: "昨天" },
   { id: "week", label: "本周" },
-  { id: "week-7", label: "近一周" },
+  { id: "week-7", label: "上周" },
   { id: "month", label: "本月" },
-  { id: "month-30", label: "近一月" },
+  { id: "month-30", label: "上个月" },
   { id: "custom", label: "自定义" },
 ];
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 export function isCalendarPreset(preset: UsageRangePreset): boolean {
-  return preset === "today" || preset === "week" || preset === "month";
+  return (
+    preset === "today" ||
+    preset === "day" ||
+    preset === "week" ||
+    preset === "week-7" ||
+    preset === "month" ||
+    preset === "month-30"
+  );
 }
 
 export function resolveUsageRange(
@@ -42,11 +47,14 @@ export function resolveUsageRange(
       end.setHours(23, 59, 59, 999);
       return { start: start.toISOString(), end: end.toISOString() };
     }
-    case "day":
-      return {
-        start: new Date(now.getTime() - DAY_MS).toISOString(),
-        end: now.toISOString(),
-      };
+    case "day": {
+      const start = new Date(now);
+      start.setDate(start.getDate() - 1);
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(start);
+      end.setHours(23, 59, 59, 999);
+      return { start: start.toISOString(), end: end.toISOString() };
+    }
     case "week": {
       const start = new Date(now);
       const day = start.getDay();
@@ -57,11 +65,18 @@ export function resolveUsageRange(
       end.setHours(23, 59, 59, 999);
       return { start: start.toISOString(), end: end.toISOString() };
     }
-    case "week-7":
-      return {
-        start: new Date(now.getTime() - 7 * DAY_MS).toISOString(),
-        end: now.toISOString(),
-      };
+    case "week-7": {
+      // 上周：上一个完整周一至周日
+      const start = new Date(now);
+      const day = start.getDay();
+      const diff = day === 0 ? 6 : day - 1;
+      start.setDate(start.getDate() - diff - 7);
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(start);
+      end.setDate(end.getDate() + 6);
+      end.setHours(23, 59, 59, 999);
+      return { start: start.toISOString(), end: end.toISOString() };
+    }
     case "month": {
       const start = new Date(now.getFullYear(), now.getMonth(), 1);
       start.setHours(0, 0, 0, 0);
@@ -69,11 +84,13 @@ export function resolveUsageRange(
       end.setHours(23, 59, 59, 999);
       return { start: start.toISOString(), end: end.toISOString() };
     }
-    case "month-30":
-      return {
-        start: new Date(now.getTime() - 30 * DAY_MS).toISOString(),
-        end: now.toISOString(),
-      };
+    case "month-30": {
+      const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(now.getFullYear(), now.getMonth(), 0);
+      end.setHours(23, 59, 59, 999);
+      return { start: start.toISOString(), end: end.toISOString() };
+    }
     case "custom": {
       if (!customRange) {
         return {};

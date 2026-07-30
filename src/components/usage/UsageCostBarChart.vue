@@ -1,19 +1,21 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import EChart from "./EChart.vue";
-import type { ChartSeriesItem } from "./chartUtils";
-import { formatCost } from "./chartUtils";
+import type { ChartSeriesItem, DonutMetric } from "./chartUtils";
+import { formatCost, formatTokens } from "./chartUtils";
 
 const props = withDefaults(
   defineProps<{
     items: ChartSeriesItem[];
+    metric?: DonutMetric;
     emptyText?: string;
     maxItems?: number;
     selectable?: boolean;
     selectedKey?: string | null;
   }>(),
   {
-    emptyText: "暂无已定价花费数据",
+    metric: "estimated_cost_usd",
+    emptyText: "暂无数据",
     maxItems: 12,
     selectable: false,
     selectedKey: null,
@@ -22,22 +24,39 @@ const props = withDefaults(
 
 const emit = defineEmits<{ select: [key: string] }>();
 
-const filtered = computed(() =>
-  [...props.items]
-    .filter(
-      (i) =>
-        (i.estimated_cost_usd ?? 0) > 0 ||
-        (i.priced_request_count ?? 0) > 0 ||
-        (i.unpriced_request_count ?? 0) > 0,
-    )
-    .sort((a, b) => (b.estimated_cost_usd ?? 0) - (a.estimated_cost_usd ?? 0))
-    .slice(0, props.maxItems),
-);
+function metricValue(item: ChartSeriesItem): number {
+  if (props.metric === "request_count") return item.request_count ?? 0;
+  if (props.metric === "estimated_cost_usd") return item.estimated_cost_usd ?? 0;
+  return item.total_tokens;
+}
+
+function formatValue(value: number): string {
+  if (props.metric === "estimated_cost_usd") return formatCost(value);
+  if (props.metric === "request_count") return value.toLocaleString();
+  return formatTokens(value);
+}
+
+const filtered = computed(() => {
+  const list = [...props.items]
+    .filter((i) => {
+      if (props.metric === "estimated_cost_usd") {
+        return (
+          (i.estimated_cost_usd ?? 0) > 0 ||
+          (i.priced_request_count ?? 0) > 0 ||
+          (i.unpriced_request_count ?? 0) > 0
+        );
+      }
+      return metricValue(i) > 0;
+    })
+    .sort((a, b) => metricValue(b) - metricValue(a))
+    .slice(0, props.maxItems);
+  return list;
+});
 
 const option = computed(() => {
   if (!filtered.value.length) return {};
   const labels = filtered.value.map((i) => i.label);
-  const values = filtered.value.map((i) => i.estimated_cost_usd ?? 0);
+  const values = filtered.value.map((i) => metricValue(i));
   return {
     grid: { top: 4, right: 80, bottom: 4, left: 100 },
     tooltip: {
@@ -45,7 +64,7 @@ const option = computed(() => {
       axisPointer: { type: "shadow" },
       formatter(params: any[]) {
         const p = params[0];
-        return `${p?.name ?? ""}<br/>${p?.marker ?? ""} ${formatCost(p?.value ?? 0)}`;
+        return `${p?.name ?? ""}<br/>${p?.marker ?? ""} ${formatValue(Number(p?.value ?? 0))}`;
       },
     },
     xAxis: { type: "value", show: false },
@@ -79,7 +98,7 @@ const option = computed(() => {
           position: "right",
           fontSize: 11,
           formatter(params: any) {
-            return formatCost(params.value);
+            return formatValue(Number(params.value));
           },
         },
       },

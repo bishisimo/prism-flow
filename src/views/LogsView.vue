@@ -123,6 +123,17 @@ const logsScopeFilterLabel = computed(() => {
   return "已选范围";
 });
 
+const logsScopeSourceLabel = computed(() => {
+  const source = logsScopeFilter.value?.source;
+  if (source === "sessions") return "来自会话";
+  if (source === "usage") return "来自用量统计";
+  return "范围筛选";
+});
+
+const scopedSessionId = computed(
+  () => logsScopeFilter.value?.client_session_id ?? null,
+);
+
 function conversationMatchesLogsScope(conversation: LogConversation, filter: LogsFilter) {
   if (filter.client_session_id) {
     return conversationMatchesClientSession(conversation, filter.client_session_id);
@@ -234,6 +245,12 @@ function clearLogsScopeFilter() {
   nav.clearLogsFilter();
 }
 
+function openScopedSession() {
+  const sessionId = scopedSessionId.value;
+  if (!sessionId) return;
+  nav.openSessions(sessionId);
+}
+
 function syncSelectionToScopeFilter() {
   const filter = logsScopeFilter.value;
   if (!filter) {
@@ -277,12 +294,22 @@ defineExpose({ refresh });
   <div class="logs-page">
     <div v-if="hasLogsScopeFilter" class="panel logs-scope-banner">
       <div class="logs-scope-copy">
-        <span class="logs-scope-label">来自用量统计</span>
+        <span class="logs-scope-label">{{ logsScopeSourceLabel }}</span>
         <span class="logs-scope-text">{{ logsScopeFilterLabel }}</span>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm" @click="clearLogsScopeFilter">
-        清除筛选
-      </button>
+      <div class="logs-scope-actions">
+        <button
+          v-if="scopedSessionId"
+          type="button"
+          class="btn btn-ghost btn-sm"
+          @click="openScopedSession"
+        >
+          查看会话
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm" @click="clearLogsScopeFilter">
+          清除筛选
+        </button>
+      </div>
     </div>
 
     <div v-if="conversations.length" class="panel logs-toolbar">
@@ -365,6 +392,11 @@ defineExpose({ refresh });
               :key="conversation.id"
               :conversation="conversation"
               :active="selectedConversationId === conversation.id"
+              :provider-name="
+                latestTurn(conversation).provider_id
+                  ? providerLabel(latestTurn(conversation).provider_id)
+                  : null
+              "
               @click="selectConversation(conversation)"
             />
           </div>
@@ -439,6 +471,13 @@ defineExpose({ refresh });
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+}
+
+.logs-scope-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .logs-scope-label {

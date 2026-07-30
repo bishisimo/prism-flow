@@ -55,16 +55,31 @@ export function groupLogsByConversation(logs: RequestLogEntry[]): LogConversatio
 export function conversationTitle(conversation: LogConversation): string {
   const latest = conversation.turns[conversation.turns.length - 1];
   const client = latest.client ?? "unknown";
+  const model = latest.model?.trim();
   if (conversation.isMultiTurn) {
     const turns = maxTurnNumber(conversation);
-    return `${client} · ${turns} 轮对话`;
+    return model
+      ? `${client} · ${model} · ${turns} 轮`
+      : `${client} · ${turns} 轮对话`;
   }
-  return `${client} · ${latest.model ?? "单轮请求"}`;
+  return model ? `${client} · ${model}` : `${client} · 单轮请求`;
 }
 
-export function conversationPreview(conversation: LogConversation): string {
+export function conversationPreview(
+  conversation: LogConversation,
+  providerName?: string | null,
+): string {
   const latest = conversation.turns[conversation.turns.length - 1];
-  return latest.model ?? latest.path;
+  const parts: string[] = [];
+  if (providerName) {
+    parts.push(providerName);
+  } else if (latest.provider_id) {
+    parts.push(latest.provider_id);
+  }
+  if (latest.path) {
+    parts.push(latest.path);
+  }
+  return parts.join(" · ") || "—";
 }
 
 export function conversationCostTotal(conversation: LogConversation): number {

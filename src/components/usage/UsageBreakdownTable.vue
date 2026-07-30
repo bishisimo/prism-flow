@@ -37,12 +37,6 @@ function formatSeenAt(value: string | null | undefined) {
     minute: "2-digit",
   });
 }
-
-function workspaceLabel(item: UsageBreakdown) {
-  if (!item.workspace) return "—";
-  const parts = item.workspace.split(/[/\\]/);
-  return parts[parts.length - 1] || item.workspace;
-}
 </script>
 
 <template>
@@ -53,7 +47,6 @@ function workspaceLabel(item: UsageBreakdown) {
         <tr>
           <th>{{ mode === "session" ? "Client Session" : "Conversation" }}</th>
           <th>Client</th>
-          <th>项目</th>
           <th v-if="mode === 'session'">对话数</th>
           <th>请求</th>
           <th>Token</th>
@@ -90,7 +83,6 @@ function workspaceLabel(item: UsageBreakdown) {
             <div class="usage-table-sub">{{ item.key }}</div>
           </td>
           <td>{{ item.client ?? "—" }}</td>
-          <td :title="item.workspace ?? undefined">{{ workspaceLabel(item) }}</td>
           <td v-if="mode === 'session'">{{ item.conversation_count ?? 0 }}</td>
           <td>{{ item.request_count }}</td>
           <td>{{ formatTokens(item.total_tokens) }}</td>

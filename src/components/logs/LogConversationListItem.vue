@@ -16,6 +16,7 @@ import type { RequestOutcome } from "../../types";
 const props = defineProps<{
   conversation: LogConversation;
   active: boolean;
+  providerName?: string | null;
 }>();
 
 defineEmits<{
@@ -61,7 +62,7 @@ const worstOutcome = computed(() => {
     </div>
 
     <div class="conversation-title">{{ conversationTitle(conversation) }}</div>
-    <div class="conversation-preview">{{ conversationPreview(conversation) }}</div>
+    <div class="conversation-preview">{{ conversationPreview(conversation, providerName) }}</div>
     <div
       class="conversation-tokens"
       :title="`输入: ${conversationTokenBreakdown(conversation).input.toLocaleString()} · 输出: ${conversationTokenBreakdown(conversation).output.toLocaleString()} · 缓存读: ${conversationTokenBreakdown(conversation).cacheRead.toLocaleString()} · 缓存写: ${conversationTokenBreakdown(conversation).cacheWrite.toLocaleString()}`"

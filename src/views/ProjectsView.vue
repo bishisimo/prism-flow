@@ -197,7 +197,7 @@ defineExpose({ refresh });
         <div class="panel">
           <div class="panel-title">模拟路由结果</div>
           <p class="hint-text">
-            填写 Profile ID 或项目路径即可预览；Claude Code 实际路由优先使用 Session 上报的目录。
+            填写 Profile ID 或项目路径即可预览路由匹配结果。
           </p>
           <div class="form-grid">
             <label>

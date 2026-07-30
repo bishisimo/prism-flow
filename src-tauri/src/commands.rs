@@ -339,6 +339,22 @@ pub async fn sync_provider_models(
     Ok(result)
 }
 
+/// 按表单草稿拉取上游模型列表（不落盘）；用于新建时填入 Key 后预览/导入库存。
+#[tauri::command]
+pub async fn list_provider_remote_models_draft(
+    state: tauri::State<'_, SharedState>,
+    payload: UpsertProviderPayload,
+) -> AppResult<Vec<crate::models::RemoteModel>> {
+    let (provider, api_key) = draft_provider_with_key(payload, &state)?;
+    let http = state.http_client_for_provider(&provider);
+    let ctx = crate::channel::ChannelCtx {
+        provider: &provider,
+        api_key: &api_key,
+        http: http.as_ref(),
+    };
+    crate::channel::list_remote_models(&ctx).await
+}
+
 /// 查询渠道余额（仅内置 Driver 支持时有值）。
 #[tauri::command]
 pub async fn get_provider_balance(
@@ -350,6 +366,25 @@ pub async fn get_provider_balance(
         return Ok(None);
     }
     let api_key = state.provider_api_key(&id)?;
+    let http = state.http_client_for_provider(&provider);
+    let ctx = crate::channel::ChannelCtx {
+        provider: &provider,
+        api_key: &api_key,
+        http: http.as_ref(),
+    };
+    crate::channel::get_balance(&ctx).await
+}
+
+/// 按表单草稿查询余额（不落盘）。
+#[tauri::command]
+pub async fn get_provider_balance_draft(
+    state: tauri::State<'_, SharedState>,
+    payload: UpsertProviderPayload,
+) -> AppResult<Option<crate::models::BalanceInfo>> {
+    if !crate::channel::supports_balance(payload.channel_kind.as_ref()) {
+        return Ok(None);
+    }
+    let (provider, api_key) = draft_provider_with_key(payload, &state)?;
     let http = state.http_client_for_provider(&provider);
     let ctx = crate::channel::ChannelCtx {
         provider: &provider,
@@ -373,6 +408,40 @@ pub fn provider_supports_balance(
 #[tauri::command]
 pub fn channel_default_base_url(kind: crate::models::ChannelKind) -> String {
     crate::channel::default_base_url(kind).to_string()
+}
+
+fn draft_provider_with_key(
+    payload: UpsertProviderPayload,
+    state: &SharedState,
+) -> AppResult<(Provider, String)> {
+    let provider_id = payload.id.clone().unwrap_or_else(|| "draft".into());
+    let api_key = match resolve_provider_api_key(&provider_id, payload.api_key.clone(), state) {
+        Ok(key) => key,
+        Err(err) => {
+            if payload.id.is_none() {
+                return Err(crate::error::AppError::Message(
+                    "请填写 API Key 后再操作".into(),
+                ));
+            }
+            return Err(err);
+        }
+    };
+
+    let provider = Provider {
+        id: provider_id,
+        name: payload.name,
+        protocol: payload.protocol,
+        base_url: payload.base_url,
+        models: payload.models,
+        capabilities: payload.capabilities.unwrap_or_default(),
+        enabled: payload.enabled,
+        has_api_key: true,
+        proxy_url: payload.proxy_url,
+        channel_kind: payload.channel_kind,
+        allow_passthrough: payload.allow_passthrough,
+        openai_upstream_api: None,
+    };
+    Ok((provider, api_key))
 }
 
 fn failed_provider_test(message: String) -> ProviderTestResult {
@@ -450,7 +519,7 @@ pub fn get_client_setup(state: tauri::State<'_, SharedState>) -> AppResult<serde
             "ANTHROPIC_AUTH_TOKEN": "prism-flow-local"
         },
         "codex_hint": "在 Prism Flow 中安装 Codex 集成：写入 ~/.codex/config.toml 的 [model_providers.prism-flow]（base_url 指向 Gateway /v1，wire_api=responses）。在 Codex 中选择公开模型名（如 gpt-5），由模型代理映射到上游。",
-        "claude_code_hint": "在 Prism Flow 中安装 Claude Code 集成（仅需一次）。在 CC 中选择 claude / claude-sonnet 等门面模型，由模型代理映射到上游；workspace 仅用于日志归属。",
+        "claude_code_hint": "在 Prism Flow 中安装 Claude Code 集成（仅需一次）。在 CC 中选择 claude / claude-sonnet 等门面模型，由模型代理映射到上游。",
         "routing_headers": {
             "X-Prism-Flow-Client": "codex | claude-code | default",
             "X-Prism-Flow-Workspace": "/absolute/path/to/project (optional, logging only)"

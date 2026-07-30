@@ -35,10 +35,7 @@ pub fn driver_for(kind: ChannelKind) -> &'static dyn ChannelDriver {
 
 /// 内置渠道的默认 Base URL。
 pub fn default_base_url(kind: ChannelKind) -> &'static str {
-    let url = driver_for(kind).default_base_url();
-    // 保证 re-export 被使用，避免前端/测试侧常量漂移
-    debug_assert_eq!(DEEPSEEK_DEFAULT_BASE_URL, deepseek::DEEPSEEK_DEFAULT_BASE_URL);
-    url
+    driver_for(kind).default_base_url()
 }
 
 pub fn supports_balance(kind: Option<&ChannelKind>) -> bool {
@@ -46,9 +43,13 @@ pub fn supports_balance(kind: Option<&ChannelKind>) -> bool {
         .unwrap_or(false)
 }
 
-/// 从上游拉取模型列表（通用 OpenAI-compatible `/models`；DeepSeek 同路径）。
+/// 从上游拉取模型列表。
+/// DeepSeek 始终走 API 根 `/models`（与 Anthropic 兼容 Base URL 解耦）。
 pub async fn list_remote_models(ctx: &ChannelCtx<'_>) -> AppResult<Vec<RemoteModel>> {
-    generic::list_openai_models(ctx).await
+    match ctx.provider.channel_kind {
+        Some(ChannelKind::DeepSeek) => deepseek::list_models(ctx).await,
+        _ => generic::list_openai_models(ctx).await,
+    }
 }
 
 /// 查询余额；无 Driver 或不支持时返回 Ok(None)。

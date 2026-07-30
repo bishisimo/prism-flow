@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
-import { providerModelDisplayItems } from "../providerPresets";
+import { BUILTIN_PROVIDER_PRESETS, providerModelDisplayItems, type ProviderPresetId } from "../providerPresets";
 import type { Provider, ProviderProtocol, ProviderTestResult, RequestLogEntry } from "../types";
 
 const nav = useNavigation();
@@ -10,6 +10,7 @@ const providers = ref<Provider[]>([]);
 const defaultId = ref<string | null>(null);
 const testingId = ref<string | null>(null);
 const openMenuId = ref<string | null>(null);
+const addMenuOpen = ref(false);
 const testResults = ref<Record<string, ProviderTestResult>>({});
 const rawTestLogs = ref<RequestLogEntry[]>([]);
 
@@ -106,6 +107,17 @@ watch(
 
 function closeAllMenus() {
   openMenuId.value = null;
+  addMenuOpen.value = false;
+}
+
+function createCustom() {
+  addMenuOpen.value = false;
+  nav.openProviderCreate();
+}
+
+function createFromPreset(presetId: ProviderPresetId) {
+  addMenuOpen.value = false;
+  nav.openProviderCreate(presetId);
 }
 
 onMounted(() => {
@@ -125,8 +137,32 @@ defineExpose({ refresh });
     <div class="panel-header">
       <div class="panel-title">已注册 Provider</div>
       <div class="panel-header-actions">
-        <button class="btn" @click="nav.openProviderCreate('deepseek')">添加 DeepSeek</button>
-        <button class="btn btn-primary" @click="nav.openProviderCreate()">自定义添加</button>
+        <div class="add-menu-wrap">
+          <button class="btn btn-primary" @click.stop="addMenuOpen = !addMenuOpen">
+            添加
+            <svg class="add-menu-chevron" width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+              <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <div v-if="addMenuOpen" class="add-menu" @click.stop>
+            <div v-if="BUILTIN_PROVIDER_PRESETS.length" class="add-menu-section">内置渠道</div>
+            <button
+              v-for="preset in BUILTIN_PROVIDER_PRESETS"
+              :key="preset.id"
+              class="add-menu-item"
+              type="button"
+              @click="createFromPreset(preset.id)"
+            >
+              <span class="add-menu-item-label">{{ preset.label }}</span>
+              <span class="add-menu-item-desc">{{ preset.description }}</span>
+            </button>
+            <div class="add-menu-divider" />
+            <button class="add-menu-item" type="button" @click="createCustom">
+              <span class="add-menu-item-label">自定义</span>
+              <span class="add-menu-item-desc">自行填写协议、地址与模型</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
     <table v-if="providers.length">
@@ -205,7 +241,7 @@ defineExpose({ refresh });
               <div class="more-menu-wrap">
                 <button
                   class="btn btn-sm btn-icon more-btn"
-                  @click.stop="openMenuId = openMenuId === provider.id ? null : provider.id"
+                  @click.stop="openMenuId = openMenuId === provider.id ? null : provider.id; addMenuOpen = false"
                 >
                   <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
                     <circle cx="3" cy="8" r="1.5" />
@@ -327,6 +363,74 @@ defineExpose({ refresh });
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.add-menu-wrap {
+  position: relative;
+}
+
+.add-menu-wrap .btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.add-menu-chevron {
+  opacity: 0.85;
+}
+
+.add-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 240px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  z-index: 100;
+  padding: 4px 0;
+}
+
+.add-menu-section {
+  padding: 6px 14px 4px;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+.add-menu-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border);
+}
+
+.add-menu-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 14px;
+  border: none;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.add-menu-item:hover {
+  background: var(--bg-hover, var(--bg-panel));
+}
+
+.add-menu-item-label {
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.add-menu-item-desc {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  line-height: 1.35;
 }
 
 .test-btn-wrap {

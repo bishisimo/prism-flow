@@ -1,24 +1,27 @@
 use crate::channel::ChannelCtx;
 use crate::error::{AppError, AppResult};
 use crate::models::RemoteModel;
+use reqwest::Client;
 
 fn models_url(base_url: &str) -> String {
     let trimmed = base_url.trim_end_matches('/');
-    if trimmed.ends_with("/v1") {
-        format!("{trimmed}/models")
-    } else {
-        // DeepSeek 等根路径也提供 /models；同时兼容已带 /v1 的配置
-        format!("{trimmed}/models")
-    }
+    format!("{trimmed}/models")
 }
 
 /// 通用 OpenAI 兼容 `GET .../models`。
 pub async fn list_openai_models(ctx: &ChannelCtx<'_>) -> AppResult<Vec<RemoteModel>> {
-    let url = models_url(&ctx.provider.base_url);
-    let resp = ctx
-        .http
-        .get(&url)
-        .bearer_auth(ctx.api_key)
+    list_openai_models_at(ctx.http, &models_url(&ctx.provider.base_url), ctx.api_key).await
+}
+
+/// 按完整 models URL 拉取并解析 OpenAI 兼容模型列表。
+pub async fn list_openai_models_at(
+    http: &Client,
+    url: &str,
+    api_key: &str,
+) -> AppResult<Vec<RemoteModel>> {
+    let resp = http
+        .get(url)
+        .bearer_auth(api_key)
         .send()
         .await
         .map_err(|e| AppError::Message(format!("拉取上游模型失败: {e}")))?;

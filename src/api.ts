@@ -56,8 +56,16 @@ export const api = {
       id,
       publishAll: publishAll ?? null,
     }),
+  listProviderRemoteModelsDraft: (payload: UpsertProviderPayload) =>
+    backendInvoke<import("./types").RemoteModel[]>("list_provider_remote_models_draft", {
+      payload,
+    }),
   getProviderBalance: (id: string) =>
     backendInvoke<import("./types").BalanceInfo | null>("get_provider_balance", { id }),
+  getProviderBalanceDraft: (payload: UpsertProviderPayload) =>
+    backendInvoke<import("./types").BalanceInfo | null>("get_provider_balance_draft", {
+      payload,
+    }),
   providerSupportsBalance: (id: string) =>
     backendInvoke<boolean>("provider_supports_balance", { id }),
   getRequestLogs: (limit?: number, offset?: number) =>
