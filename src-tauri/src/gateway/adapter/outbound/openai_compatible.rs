@@ -6,8 +6,10 @@ use crate::gateway::adapter::ir::{
     ContentIr, RequestIr, ResponseIr, Role, UpstreamRequest,
 };
 use crate::gateway::adapter::stream::OpenAiStreamDecoder;
+use crate::gateway::adapter::url::openai_chat_completions_url;
 use crate::gateway::adapter::{
-    apply_extras, content_to_openai_value, openai_tool_calls_value, OutboundAdapter, StreamDecoder,
+    apply_upstream_extras, content_to_openai_value, openai_tool_calls_value, OutboundAdapter,
+    StreamDecoder,
 };
 
 pub struct OpenAiCompatibleOutbound;
@@ -89,7 +91,7 @@ impl OutboundAdapter for OpenAiCompatibleOutbound {
             body["stream_options"] = json!({ "include_usage": true });
         }
 
-        apply_extras(
+        apply_upstream_extras(
             &mut body,
             &req.extras,
             &[
@@ -109,12 +111,9 @@ impl OutboundAdapter for OpenAiCompatibleOutbound {
         );
 
         Ok(UpstreamRequest {
-            url: format!("{}/chat/completions", normalize_base(base_url)),
+            url: openai_chat_completions_url(base_url),
             headers: vec![
-                (
-                    "Authorization".into(),
-                    format!("Bearer {api_key}"),
-                ),
+                ("Authorization".into(), format!("Bearer {api_key}")),
                 ("Content-Type".into(), "application/json".into()),
             ],
             body: serde_json::to_vec(&body)?,
@@ -128,8 +127,4 @@ impl OutboundAdapter for OpenAiCompatibleOutbound {
     fn new_stream_decoder(&self, model: &str) -> Box<dyn StreamDecoder> {
         Box::new(OpenAiStreamDecoder::new(model.to_string()))
     }
-}
-
-fn normalize_base(base_url: &str) -> String {
-    base_url.trim_end_matches('/').to_string()
 }

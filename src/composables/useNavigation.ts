@@ -6,6 +6,7 @@ const NAV_KEY = Symbol("prism-flow-navigation");
 export interface Navigation {
   currentView: Ref<ViewId>;
   providerEditId: Ref<string | undefined>;
+  providerCreatePreset: Ref<"deepseek" | null>;
   projectEditId: Ref<string | undefined>;
   modelRegistryEditId: Ref<string | undefined>;
   logsFilter: Ref<LogsFilter | null>;
@@ -14,7 +15,7 @@ export interface Navigation {
   openLogs: (filter?: LogsFilter | null) => void;
   openSessions: (sessionId?: string | null) => void;
   clearLogsFilter: () => void;
-  openProviderCreate: () => void;
+  openProviderCreate: (preset?: "deepseek") => void;
   openProviderEdit: (id: string) => void;
   closeProviderEdit: () => void;
   openProjectCreate: () => void;
@@ -28,6 +29,7 @@ export interface Navigation {
 export function provideNavigation(): Navigation {
   const currentView = ref<ViewId>("dashboard");
   const providerEditId = ref<string | undefined>(undefined);
+  const providerCreatePreset = ref<"deepseek" | null>(null);
   const projectEditId = ref<string | undefined>(undefined);
   const modelRegistryEditId = ref<string | undefined>(undefined);
   const logsFilter = ref<LogsFilter | null>(null);
@@ -36,6 +38,7 @@ export function provideNavigation(): Navigation {
   function navigate(view: ViewId) {
     if (view !== "provider-edit") {
       providerEditId.value = undefined;
+      providerCreatePreset.value = null;
     }
     if (view !== "project-edit") {
       projectEditId.value = undefined;
@@ -66,18 +69,21 @@ export function provideNavigation(): Navigation {
     logsFilter.value = null;
   }
 
-  function openProviderCreate() {
+  function openProviderCreate(preset?: "deepseek") {
     providerEditId.value = undefined;
+    providerCreatePreset.value = preset ?? null;
     currentView.value = "provider-edit";
   }
 
   function openProviderEdit(id: string) {
     providerEditId.value = id;
+    providerCreatePreset.value = null;
     currentView.value = "provider-edit";
   }
 
   function closeProviderEdit() {
     providerEditId.value = undefined;
+    providerCreatePreset.value = null;
     currentView.value = "providers";
   }
 
@@ -114,6 +120,7 @@ export function provideNavigation(): Navigation {
   const navigation: Navigation = {
     currentView,
     providerEditId,
+    providerCreatePreset,
     projectEditId,
     modelRegistryEditId,
     logsFilter,

@@ -897,6 +897,15 @@ td {
 
 .model-test-latency { font-weight: 500; color: var(--text); }
 .model-test-detail { color: var(--text-dim); font-size: 0.72rem; }
+.model-test-url {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--text-dim);
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .model-test-error { color: var(--rose); font-size: 0.72rem; margin-left: auto; }
 
 @media (max-width: 900px) {

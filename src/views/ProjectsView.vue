@@ -242,15 +242,19 @@ defineExpose({ refresh });
           <div v-if="preview" class="preview-result">
             <div class="preview-row">
               <span class="preview-label">命中项目</span>
-              <span>{{ preview.profile_name ?? "未匹配（使用全局默认 Provider）" }}</span>
+              <span>{{ preview.profile_name ?? "未匹配（使用全局默认策略）" }}</span>
+            </div>
+            <div class="preview-row">
+              <span class="preview-label">公开模型</span>
+              <span>{{ preview.public_model ?? preview.model }}</span>
+            </div>
+            <div class="preview-row">
+              <span class="preview-label">上游模型</span>
+              <span>{{ preview.upstream_model ?? preview.model }}</span>
             </div>
             <div class="preview-row">
               <span class="preview-label">Provider</span>
               <span>{{ previewProviderName }}</span>
-            </div>
-            <div class="preview-row">
-              <span class="preview-label">模型</span>
-              <span>{{ preview.model }}</span>
             </div>
             <div class="preview-row">
               <span class="preview-label">Client</span>

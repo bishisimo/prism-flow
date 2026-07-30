@@ -102,10 +102,10 @@ async function runManualArchive() {
     lastArchiveCount.value = await api.runLogArchiveBefore(cutoff);
     if (lastArchiveCount.value > 0) {
       await api.vacuumDb();
-      message.success(`已归档 ${lastArchiveCount.value} 条 ${days} 天前的日志`);
+      message.success(`已清理 ${lastArchiveCount.value} 条 ${days} 天前的请求详情`);
       await refreshDbSize();
     } else {
-      message.info("没有需要归档的日志");
+      message.info("没有需要归档的详情");
     }
   } catch (err) {
     message.error(String(err));
@@ -129,9 +129,9 @@ defineExpose({ refresh: refreshDbSize });
             <span class="archive-help-icon">?</span>
           </template>
           <ul class="archive-tooltip-list">
-            <li>每次请求完成时，Token 用量等统计信息会自动累加到 Session 和 Conversation 聚合表中</li>
-            <li>归档仅删除请求级别的明细数据（请求体、响应体等），不影响用量统计页面的数据展示</li>
-            <li>设置为"不归档"时，所有请求日志将永久保留</li>
+            <li>每次请求完成时，Token / 费用等统计元数据写入 request_logs，消息体等详情写入独立表</li>
+            <li>归档只删除请求详情（消息体等），用量统计始终从元数据读取，不受归档影响</li>
+            <li>设置为"不归档"时，请求详情将永久保留</li>
           </ul>
         </NTooltip>
       </h2>
@@ -170,8 +170,8 @@ defineExpose({ refresh: refreshDbSize });
         <div class="archive-setting">
           <label class="archive-label">归档周期</label>
           <p class="archive-hint">
-            超过指定天数的请求日志将在应用启动时自动清理。
-            Session 和 Conversation 的汇总统计不受影响。
+            超过指定天数的请求详情（消息体等）将在应用启动时自动清理。
+            Token / 费用等统计元数据始终保留，用量页不受影响。
           </p>
           <NSelect
             :value="props.archiveAfterDays"
@@ -206,7 +206,7 @@ defineExpose({ refresh: refreshDbSize });
         <div class="archive-setting">
           <label class="archive-label">选择时间范围</label>
           <p class="archive-hint">
-            立即归档指定日期之前的日志明细，汇总统计不受影响。
+            立即清理指定日期之前的请求详情；统计元数据与用量展示不受影响。
           </p>
           <div class="archive-manual-row">
             <NSelect
@@ -236,7 +236,7 @@ defineExpose({ refresh: refreshDbSize });
               {{ archiving ? "归档中…" : "立即归档" }}
             </button>
             <span v-if="lastArchiveCount > 0" class="archive-result">
-              已清理 {{ lastArchiveCount }} 条记录
+              已清理 {{ lastArchiveCount }} 条详情
             </span>
           </div>
         </div>

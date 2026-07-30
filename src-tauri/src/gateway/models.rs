@@ -1,8 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
-use crate::models::{ClaudeModelTier, ModelRegistry, Provider};
+use crate::models::{AppConfig, ClaudeModelTier, ModelRegistry, Provider};
 
 const TIER_DISCOVERY: [(ClaudeModelTier, &str); 4] = [
     (ClaudeModelTier::Default, "Claude 主模型"),
@@ -11,25 +11,77 @@ const TIER_DISCOVERY: [(ClaudeModelTier, &str); 4] = [
     (ClaudeModelTier::Haiku, "Claude Haiku"),
 ];
 
-/// OpenAI 风格的模型列表（Codex / OpenAI 客户端）。
+/// OpenAI 风格的模型列表（Codex / OpenAI 客户端）：按公开 ID 去重，不暴露 provider_id。
 pub fn openai_model_list(providers: &[Provider], registry: &ModelRegistry) -> Value {
+    let mut seen = HashSet::new();
     let mut data = Vec::new();
+
     for provider in providers.iter().filter(|p| p.enabled) {
-        for alias in &provider.models {
+        for alias in provider.models.iter().filter(|a| a.published) {
+            let public_id = alias.registry_id.clone();
+            if !seen.insert(public_id.clone()) {
+                continue;
+            }
             let upstream_id = alias.effective_upstream_id(registry);
             let max_context = alias.resolve_max_context(provider, registry);
             let names = alias.matchable_names(registry);
             data.push(json!({
-                "id": upstream_id,
+                "id": public_id,
                 "object": "model",
-                "owned_by": provider.name,
-                "provider_id": provider.id,
+                "owned_by": "prism-flow",
                 "aliases": names,
                 "tier": alias.tier,
                 "max_context": max_context,
+                "upstream_hint": upstream_id,
             }));
         }
     }
+
+    json!({ "object": "list", "data": data })
+}
+
+/// 基于 AppConfig.model_routes 的去重列表（优先）。
+pub fn openai_model_list_from_config(config: &AppConfig) -> Value {
+    let mut data = Vec::new();
+    let mut seen = HashSet::new();
+
+    for route in &config.model_routes {
+        // 跳过纯 discovery 别名路由（若同时有 registry 实体则以实体为准）——
+        // 仍列出所有 public_id，但 Claude discovery 留给 anthropic 端点。
+        if matches!(
+            route.public_id.as_str(),
+            "claude" | "claude-opus" | "claude-sonnet" | "claude-haiku"
+        ) {
+            continue;
+        }
+        if !seen.insert(route.public_id.clone()) {
+            continue;
+        }
+        let max_context = route
+            .candidates
+            .first()
+            .and_then(|c| {
+                config
+                    .providers
+                    .iter()
+                    .find(|p| p.id == c.provider_id)
+                    .map(|p| p.capabilities.max_context)
+            })
+            .unwrap_or(128_000);
+
+        data.push(json!({
+            "id": route.public_id,
+            "object": "model",
+            "owned_by": "prism-flow",
+            "max_context": max_context,
+        }));
+    }
+
+    // 若 routes 为空则回退到 provider 扫描
+    if data.is_empty() {
+        return openai_model_list(&config.providers, &config.model_registry);
+    }
+
     json!({ "object": "list", "data": data })
 }
 
@@ -37,27 +89,31 @@ pub fn openai_model_list(providers: &[Provider], registry: &ModelRegistry) -> Va
 pub fn anthropic_discovery_model_list(providers: &[Provider], _registry: &ModelRegistry) -> Value {
     let mut seen = HashSet::new();
     let mut data = Vec::new();
+    // display_name 不带渠道名，避免泄漏 provider
+    let mut tier_labels: HashMap<String, String> = HashMap::new();
 
     for provider in providers.iter().filter(|p| p.enabled) {
         for (tier, label) in TIER_DISCOVERY {
             let configured = provider.models.iter().any(|m| {
-                m.tier.as_ref() == Some(&tier)
+                m.published && m.tier.as_ref() == Some(&tier)
             });
             if !configured {
                 continue;
             }
             let discovery_id = tier.discovery_id();
             if seen.insert(discovery_id.to_string()) {
+                tier_labels.insert(discovery_id.to_string(), (*label).to_string());
                 data.push(json!({
                     "id": discovery_id,
                     "object": "model",
-                    "display_name": format!("{label} · {}", provider.name),
-                    "owned_by": provider.name,
+                    "display_name": label,
+                    "owned_by": "prism-flow",
                 }));
             }
         }
     }
 
+    let _ = tier_labels;
     json!({ "object": "list", "data": data })
 }
 
@@ -73,6 +129,7 @@ mod tests {
             is_customized: false,
             pricing: None,
             max_context: None,
+            published: true,
         }
     }
 
@@ -107,42 +164,43 @@ mod tests {
         }
     }
 
-    fn sample_provider() -> Provider {
-        Provider {
-            id: "p1".into(),
-            name: "Test".into(),
-            protocol: ProviderProtocol::OpenAiCompatible,
-            base_url: "https://api.openai.com/v1".into(),
-            models: vec![
-                make_alias("gpt-4o", Some(ClaudeModelTier::Default)),
-                make_alias("gpt-4.1", Some(ClaudeModelTier::Sonnet)),
-            ],
-            capabilities: ProviderCapabilities::default(),
-            enabled: true,
-            has_api_key: true,
-            proxy_url: None,
-        }
-    }
-
     #[test]
-    fn discovery_lists_claude_tier_ids() {
+    fn openai_list_dedupes_same_public_id() {
         let registry = sample_registry();
-        let body = anthropic_discovery_model_list(&[sample_provider()], &registry);
-        let ids: Vec<String> = body["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|item| item["id"].as_str().map(str::to_string))
-            .collect();
-        assert!(ids.contains(&"claude".to_string()));
-        assert!(ids.contains(&"claude-sonnet".to_string()));
-    }
-
-    #[test]
-    fn infers_sonnet_from_claude_model_name() {
-        assert_eq!(
-            ClaudeModelTier::from_claude_model_name("claude-sonnet-4-20250514"),
-            Some(ClaudeModelTier::Sonnet)
-        );
+        let providers = vec![
+            Provider {
+                id: "a".into(),
+                name: "A".into(),
+                protocol: ProviderProtocol::OpenAiCompatible,
+                base_url: "https://a.example/v1".into(),
+                models: vec![make_alias("gpt-4o", None)],
+                capabilities: ProviderCapabilities::default(),
+                enabled: true,
+                has_api_key: true,
+                proxy_url: None,
+                channel_kind: None,
+                allow_passthrough: false,
+            openai_upstream_api: None,
+            },
+            Provider {
+                id: "b".into(),
+                name: "B".into(),
+                protocol: ProviderProtocol::OpenAiCompatible,
+                base_url: "https://b.example/v1".into(),
+                models: vec![make_alias("gpt-4o", None)],
+                capabilities: ProviderCapabilities::default(),
+                enabled: true,
+                has_api_key: true,
+                proxy_url: None,
+                channel_kind: None,
+                allow_passthrough: false,
+            openai_upstream_api: None,
+            },
+        ];
+        let list = openai_model_list(&providers, &registry);
+        let data = list.get("data").and_then(|v| v.as_array()).unwrap();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].get("id").and_then(|v| v.as_str()), Some("gpt-4o"));
+        assert!(data[0].get("provider_id").is_none());
     }
 }

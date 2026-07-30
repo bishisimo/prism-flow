@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use parking_lot::RwLock;
 
 use crate::error::AppResult;
-use crate::models::{migrate_auto_created_global_default_bindings, migrate_config_v1_to_v2, AppConfig};
+use crate::models::{
+    ensure_model_first_config, migrate_auto_created_global_default_bindings, migrate_config_v1_to_v2,
+    AppConfig,
+};
 
 pub struct ConfigStore {
     path: PathBuf,
@@ -33,6 +36,7 @@ impl ConfigStore {
             }
         };
         migrate_auto_created_global_default_bindings(&mut config);
+        ensure_model_first_config(&mut config);
 
         let store = Self {
             path,

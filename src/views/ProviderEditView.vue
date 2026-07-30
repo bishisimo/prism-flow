@@ -4,18 +4,19 @@ import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
 import { useProviderTestStore } from "../composables/useProviderTestStore";
 import {
-  claudeModelsToPayload,
   cloneModel,
   CLAUDE_TIER_DEFS,
   CLAUDE_TIER_ORDER,
   DEFAULT_BASE_URLS,
+  deepSeekProviderDefaults,
   emptyPricing,
-  normalizeClaudeModels,
+  ensureModelPricing,
   presetsForProtocol,
   registryModelsForProtocol,
 } from "../providerPresets";
 import { formatTokenDisplay, parseTokenInput } from "../utils/tokenInput";
 import type {
+  BalanceInfo,
   ClaudeModelTier,
   ModelDefinition,
   Provider,
@@ -33,7 +34,6 @@ const formNotice = ref("");
 const formTestResult = ref<ProviderTestResult | null>(null);
 const storedHasKey = ref(false);
 const registryModels = ref<ModelDefinition[]>([]);
-const activeTier = ref<ClaudeModelTier>("default");
 const lastTestLog = ref<RequestLogEntry | null>(null);
 
 async function loadRegistry() {
@@ -53,25 +53,22 @@ const form = reactive<UpsertProviderPayload>({
   protocol: "open_ai_compatible",
   base_url: DEFAULT_BASE_URLS.open_ai_compatible,
   api_key: "",
-  models: [{ registry_id: "" }],
+  models: [{ registry_id: "", published: true, pricing: emptyPricing() }],
   enabled: true,
   proxy_url: "",
+  channel_kind: null,
+  allow_passthrough: false,
 });
+
+const syncing = ref(false);
+const balanceLoading = ref(false);
+const balanceInfo = ref<BalanceInfo | null>(null);
+const supportsBalance = ref(false);
 
 const isEditing = computed(() => Boolean(nav.providerEditId.value));
 const pageTitle = computed(() => (isEditing.value ? "编辑 Provider" : "新建 Provider"));
 
 const isAnthropicForm = computed(() => form.protocol === "anthropic_compatible");
-
-const activeTierSlot = computed(() => form.models.find((m) => m.tier === activeTier.value));
-
-const tierContextDisplay = computed({
-  get: () => formatTokenDisplay(activeTierSlot.value?.max_context),
-  set: (v: string) => {
-    const slot = activeTierSlot.value;
-    if (slot) slot.max_context = parseTokenInput(v);
-  },
-});
 
 function modelContextDisplay(index: number): string {
   return formatTokenDisplay(form.models[index]?.max_context);
@@ -81,28 +78,28 @@ function setModelContext(index: number, raw: string) {
   if (model) model.max_context = parseTokenInput(raw);
 }
 
-function syncAnthropicModels() {
-  form.models = normalizeClaudeModels(form.models);
-}
-
 function applyProvider(provider: Provider) {
   form.id = provider.id;
   form.name = provider.name;
   form.protocol = provider.protocol;
   form.base_url = provider.base_url;
   form.api_key = "";
-  form.models =
-    provider.protocol === "anthropic_compatible"
-      ? normalizeClaudeModels(provider.models)
-      : provider.models.length
-        ? provider.models.map(cloneModel)
-        : presetsForProtocol(provider.protocol);
-  if (provider.protocol === "anthropic_compatible") {
-    syncAnthropicModels();
-  }
+  form.models = provider.models.length
+    ? provider.models.map((m) => {
+        const cloned = cloneModel(m);
+        ensureModelPricing(cloned);
+        return cloned;
+      })
+    : presetsForProtocol(provider.protocol).map((m) => {
+        const cloned = cloneModel(m);
+        ensureModelPricing(cloned);
+        return cloned;
+      });
   form.enabled = provider.enabled;
   storedHasKey.value = provider.has_api_key ?? false;
   form.proxy_url = provider.proxy_url ?? "";
+  form.channel_kind = provider.channel_kind ?? null;
+  form.allow_passthrough = provider.allow_passthrough ?? false;
 }
 
 function resetCreateForm() {
@@ -111,10 +108,24 @@ function resetCreateForm() {
   form.protocol = "open_ai_compatible";
   form.base_url = DEFAULT_BASE_URLS.open_ai_compatible;
   form.api_key = "";
-  form.models = [{ registry_id: "", pricing: emptyPricing() }];
+  form.models = [{ registry_id: "", pricing: emptyPricing(), published: true }];
   form.enabled = true;
   form.proxy_url = "";
+  form.channel_kind = null;
+  form.allow_passthrough = false;
   storedHasKey.value = false;
+  balanceInfo.value = null;
+  supportsBalance.value = false;
+}
+
+function applyDeepSeekPreset() {
+  const defaults = deepSeekProviderDefaults();
+  form.name = defaults.name;
+  form.protocol = defaults.protocol;
+  form.base_url = defaults.base_url;
+  form.channel_kind = defaults.channel_kind;
+  form.allow_passthrough = defaults.allow_passthrough;
+  form.models = [{ registry_id: "deepseek-chat", published: true, pricing: emptyPricing() }];
 }
 
 async function loadForm() {
@@ -127,6 +138,9 @@ async function loadForm() {
     const editId = nav.providerEditId.value;
     if (!editId) {
       resetCreateForm();
+      if (nav.providerCreatePreset.value === "deepseek") {
+        applyDeepSeekPreset();
+      }
       return;
     }
 
@@ -137,6 +151,8 @@ async function loadForm() {
       return;
     }
     applyProvider(provider);
+
+    supportsBalance.value = await api.providerSupportsBalance(editId).catch(() => false);
 
     // Fetch last test log for this provider
     try {
@@ -157,14 +173,17 @@ async function loadForm() {
 }
 
 async function saveProvider() {
-  const models = isAnthropicForm.value
-    ? claudeModelsToPayload(form.models)
-    : form.models.filter((model) => model.registry_id.trim());
+  const models = form.models
+    .filter((model) => model.registry_id.trim())
+    .map((model) => ({
+      ...model,
+      registry_id: model.registry_id.trim(),
+      tier: model.tier || undefined,
+      published: model.published !== false,
+    }));
 
   if (!models.length) {
-    formNotice.value = isAnthropicForm.value
-      ? "请至少配置一个 Claude 分层模型（主模型 / Opus / Sonnet / Haiku）"
-      : "请至少配置一个模型";
+    formNotice.value = "请至少配置一个模型";
     return;
   }
 
@@ -214,9 +233,7 @@ function formatLastTestInfo(log: RequestLogEntry): string {
 }
 
 function buildFormTestPayload() {
-  const models = isAnthropicForm.value
-    ? claudeModelsToPayload(form.models)
-    : form.models.filter((model) => model.registry_id.trim());
+  const models = form.models.filter((model) => model.registry_id.trim());
 
   return {
     ...form,
@@ -236,19 +253,13 @@ async function testProviderForm() {
       formTestResult.value = {
         ok: false,
         latency_ms: 0,
-        message: isAnthropicForm.value
-          ? "请至少配置一个 Claude 分层模型后再测试"
-          : "请至少配置一个模型后再测试",
+        message: "请至少配置一个模型后再测试",
         models: [],
       };
       return;
     }
 
-    if (form.id && !payload.api_key) {
-      formTestResult.value = await api.testProvider(form.id);
-      return;
-    }
-
+    // 始终按表单当前协议/地址探测（含未保存的协议切换），不要回落到已保存配置。
     formTestResult.value = await api.testProviderDraft(payload);
   } catch (err) {
     formTestResult.value = {
@@ -274,7 +285,42 @@ async function testProviderForm() {
 }
 
 function addModelRow() {
-  form.models.push({ registry_id: "" });
+  form.models.push({ registry_id: "", published: true, pricing: emptyPricing() });
+}
+
+async function syncModelsFromUpstream(publishAll = false) {
+  if (!form.id) {
+    formNotice.value = "请先保存 Provider，再同步上游模型";
+    return;
+  }
+  syncing.value = true;
+  formNotice.value = "";
+  try {
+    const result = await api.syncProviderModels(form.id, publishAll);
+    formNotice.value = result.message;
+    const providers = await api.listProviders();
+    const provider = providers.find((entry) => entry.id === form.id);
+    if (provider) applyProvider(provider);
+  } catch (err) {
+    formNotice.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    syncing.value = false;
+  }
+}
+
+async function refreshBalance() {
+  if (!form.id) return;
+  balanceLoading.value = true;
+  try {
+    balanceInfo.value = await api.getProviderBalance(form.id);
+    if (!balanceInfo.value) {
+      formNotice.value = "当前渠道不支持余额查询";
+    }
+  } catch (err) {
+    formNotice.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    balanceLoading.value = false;
+  }
 }
 
 function removeModelRow(index: number) {
@@ -284,17 +330,14 @@ function removeModelRow(index: number) {
   form.models.splice(index, 1);
 }
 
-function updateAnthropicSlot(tier: ClaudeModelTier, registryId: string) {
-  const slot = form.models.find((entry) => entry.tier === tier);
-  if (!slot) {
-    return;
-  }
-  slot.registry_id = registryId;
-}
-
 function onProtocolChange() {
   if (!form.id) {
     form.base_url = DEFAULT_BASE_URLS[form.protocol];
+    form.models = presetsForProtocol(form.protocol).map((m) => {
+      const cloned = cloneModel(m);
+      ensureModelPricing(cloned);
+      return cloned;
+    });
   }
 }
 
@@ -307,27 +350,20 @@ function applyRegistryToModel(modelIndex: number, registryId: string) {
   model.is_customized = false;
   model.pricing = def.pricing ? { ...def.pricing } : emptyPricing();
   model.max_context = undefined;
+  ensureModelPricing(model);
 }
 
-function applyRegistryToTier(tier: ClaudeModelTier, registryId: string) {
-  const def = registryModels.value.find((m) => m.model_ref === registryId);
-  if (!def) return;
-  const slot = form.models.find((m) => m.tier === tier);
-  if (!slot) return;
-  slot.registry_id = def.model_ref;
-  slot.is_customized = false;
-  slot.pricing = def.pricing ? { ...def.pricing } : emptyPricing();
-  slot.max_context = undefined;
+function setModelTier(index: number, raw: string) {
+  const model = form.models[index];
+  if (!model) return;
+  model.tier = (raw || undefined) as ClaudeModelTier | undefined;
 }
 
 watch(
   () => form.protocol,
-  (next, prev) => {
+  (_next, prev) => {
     if (prev !== undefined) {
       onProtocolChange();
-    }
-    if (next === "anthropic_compatible" && !form.id) {
-      syncAnthropicModels();
     }
   },
 );
@@ -376,11 +412,18 @@ onMounted(() => {
             协议类型
             <div class="protocol-select-wrap">
               <select v-model="form.protocol">
-                <option value="open_ai_compatible">OpenAI 兼容</option>
-                <option value="anthropic_compatible">Anthropic 兼容（Claude）</option>
+                <option value="open_ai_compatible">OpenAI Chat Completions（/v1/chat/completions）</option>
+                <option value="openai_responses">OpenAI Responses（/v1/responses · Codex 推荐）</option>
+                <option value="anthropic_compatible">Anthropic Messages（/v1/messages）</option>
               </select>
               <span class="protocol-badge" :class="isAnthropicForm ? 'anthropic' : 'openai'">
-                {{ isAnthropicForm ? 'Claude' : 'OpenAI' }}
+                {{
+                  isAnthropicForm
+                    ? "Anthropic"
+                    : form.protocol === "openai_responses"
+                      ? "Responses"
+                      : "Chat"
+                }}
               </span>
             </div>
           </label>
@@ -421,124 +464,59 @@ onMounted(() => {
             />
             <span class="proxy-hint">支持 HTTP / SOCKS5 代理，留空则直连上游</span>
           </label>
+          <label class="span-2 checkbox-row">
+            <input v-model="form.allow_passthrough" type="checkbox" />
+            允许未登记模型原样透传（默认关闭）
+          </label>
+          <div v-if="!isEditing" class="span-2 preset-row">
+            <button class="btn btn-sm" type="button" @click="applyDeepSeekPreset">
+              快捷：DeepSeek 预设
+            </button>
+            <span class="proxy-hint">预填官方地址与渠道能力（余额查询）；仍可自由修改</span>
+          </div>
+          <div v-if="isEditing" class="span-2 sync-row">
+            <button class="btn btn-sm" type="button" :disabled="syncing" @click="syncModelsFromUpstream(false)">
+              {{ syncing ? "同步中…" : "同步上游模型" }}
+            </button>
+            <button class="btn btn-sm" type="button" :disabled="syncing" @click="syncModelsFromUpstream(true)">
+              同步并发布全部
+            </button>
+            <button
+              v-if="supportsBalance"
+              class="btn btn-sm"
+              type="button"
+              :disabled="balanceLoading"
+              @click="refreshBalance"
+            >
+              {{ balanceLoading ? "查询中…" : "刷新余额" }}
+            </button>
+          </div>
+          <div v-if="balanceInfo" class="span-2 balance-box">
+            <div>可用：{{ balanceInfo.is_available ? "是" : "否" }}</div>
+            <div v-for="b in balanceInfo.balances" :key="b.currency">
+              {{ b.currency }}：{{ b.total_balance }}
+              <span v-if="b.granted_balance">（赠送 {{ b.granted_balance }}）</span>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- Anthropic Tier Section -->
-      <section v-if="isAnthropicForm" class="edit-section">
+      <!-- 统一模型库存（OpenAI / Anthropic 相同） -->
+      <section class="edit-section">
         <div class="section-header">
-          <span class="section-icon section-icon-anthropic">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M5 7h6M5 10h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <span class="section-icon" :class="isAnthropicForm ? 'section-icon-anthropic' : 'section-icon-openai'">
+            <svg v-if="isAnthropicForm" width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M5 7h6M5 10h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+            <svg v-else width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/><path d="M8 4v4l3 2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </span>
           <div>
-            <div class="section-title">Claude 模型分层</div>
-            <div class="section-sub">按主模型、Opus、Sonnet、Haiku 四层配置；每层填写当前上游模型 ID</div>
-          </div>
-        </div>
-        <div class="tier-tabs">
-          <button
-            v-for="tier in CLAUDE_TIER_ORDER"
-            :key="tier"
-            class="tier-tab"
-            :class="{ active: activeTier === tier }"
-            type="button"
-            @click="activeTier = tier"
-          >
-            {{ CLAUDE_TIER_DEFS[tier].label }}
-          </button>
-        </div>
-        <div v-if="activeTierSlot" class="claude-tier-card">
-          <div class="claude-tier-head">
-            <strong>{{ CLAUDE_TIER_DEFS[activeTier].label }}</strong>
-            <span>{{ CLAUDE_TIER_DEFS[activeTier].description }}</span>
-          </div>
-          <div class="model-field-grid">
-            <label>
-              上游模型 ID
-              <input
-                :value="activeTierSlot.registry_id"
-                :placeholder="CLAUDE_TIER_DEFS[activeTier].placeholder"
-                @input="updateAnthropicSlot(activeTier, ($event.target as HTMLInputElement).value)"
-              />
-            </label>
-            <label>
-              从注册表选择
-              <select
-                :value="activeTierSlot.registry_id ?? ''"
-                @change="applyRegistryToTier(activeTier, ($event.target as HTMLSelectElement).value)"
-              >
-                <option value="">— 手动配置 —</option>
-                <option
-                  v-for="def in registryOptions"
-                  :key="def.model_ref"
-                  :value="def.model_ref"
-                >
-                  {{ def.name }}
-                </option>
-              </select>
-            </label>
-            <label>
-              上下文窗口
-              <input
-                v-model="tierContextDisplay"
-                type="text"
-                placeholder="留空则使用 provider 默认值"
-              />
-            </label>
-          </div>
-          <div class="pricing-grid">
-            <label>
-              输入 $/1M
-              <input
-                v-model.number="activeTierSlot.pricing!.input_per_million"
-                type="number"
-                min="0"
-                step="0.001"
-              />
-            </label>
-            <label>
-              输出 $/1M
-              <input
-                v-model.number="activeTierSlot.pricing!.output_per_million"
-                type="number"
-                min="0"
-                step="0.001"
-              />
-            </label>
-            <label>
-              缓存读 $/1M
-              <input
-                v-model.number="activeTierSlot.pricing!.cache_read_per_million"
-                type="number"
-                min="0"
-                step="0.001"
-              />
-            </label>
-            <label>
-              缓存写 $/1M
-              <input
-                v-model.number="activeTierSlot.pricing!.cache_write_per_million"
-                type="number"
-                min="0"
-                step="0.001"
-              />
-            </label>
-          </div>
-        </div>
-        <p class="pricing-hint">
-          未填写单价的模型，用量统计中的花费将显示为「部分未知」。单价单位：USD / 100 万 token。
-        </p>
-      </section>
-
-      <!-- OpenAI Model Section -->
-      <section v-else class="edit-section">
-        <div class="section-header">
-          <span class="section-icon section-icon-openai">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/><path d="M8 4v4l3 2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </span>
-          <div>
-            <div class="section-title">模型与别名</div>
-            <div class="section-sub">配置此 Provider 支持的模型列表与定价信息</div>
+            <div class="section-title">模型库存</div>
+            <div class="section-sub">
+              挂载此通道上的上游模型；勾选「对外发布」后进入统一公开目录。
+              <template v-if="isAnthropicForm">
+                可选填写 Claude 发现别名（主模型 / Opus / Sonnet / Haiku），供 Claude Code 的
+                <code>/anthropic/v1/models</code> 投影使用——这不是 Provider 分层，只是公开模型别名。
+              </template>
+            </div>
           </div>
         </div>
         <div class="btn-row" style="margin-bottom: 12px">
@@ -565,7 +543,7 @@ onMounted(() => {
               <div class="model-field-grid">
                 <label>
                   模型引用键
-                  <input v-model="model.registry_id" placeholder="注册表中的 model_ref" />
+                  <input v-model="model.registry_id" placeholder="注册表中的 model_ref / 上游模型 ID" />
                 </label>
                 <label>
                   从注册表选择
@@ -582,6 +560,22 @@ onMounted(() => {
                       {{ def.name }}
                     </option>
                   </select>
+                </label>
+                <label v-if="isAnthropicForm">
+                  Claude 发现别名（可选）
+                  <select
+                    :value="model.tier ?? ''"
+                    @change="setModelTier(index, ($event.target as HTMLSelectElement).value)"
+                  >
+                    <option value="">无（仅公开 registry_id）</option>
+                    <option v-for="tier in CLAUDE_TIER_ORDER" :key="tier" :value="tier">
+                      {{ CLAUDE_TIER_DEFS[tier].label }} → {{ CLAUDE_TIER_DEFS[tier].aliases[0] }}
+                    </option>
+                  </select>
+                </label>
+                <label class="checkbox-row">
+                  <input v-model="model.published" type="checkbox" />
+                  对外发布（出现在下游模型目录）
                 </label>
                 <label>
                   上下文窗口
@@ -668,19 +662,21 @@ onMounted(() => {
             <span>{{ formatTestSummary(formTestResult) }}</span>
           </div>
           <div v-if="formTestResult?.model_results?.length" class="model-test-results">
-            <div v-for="mr in formTestResult.model_results" :key="mr.model" class="model-test-row" :class="mr.ok ? 'ok' : 'err'">
+            <div v-for="mr in formTestResult.model_results" :key="`${mr.model}-${mr.probe_kind ?? 'x'}`" class="model-test-row" :class="mr.ok ? 'ok' : 'err'">
               <span class="model-test-status">{{ mr.ok ? "✓" : "✗" }}</span>
               <code class="model-test-name">{{ mr.model }}</code>
               <span class="model-test-latency">{{ mr.latency_ms }}ms</span>
+              <span v-if="mr.probe_kind" class="model-test-detail">{{ mr.probe_kind }}</span>
               <span v-if="mr.upstream_connect_ms != null" class="model-test-detail">连接 {{ mr.upstream_connect_ms }}ms</span>
               <span v-if="mr.ttft_ms != null" class="model-test-detail">TTFT {{ mr.ttft_ms }}ms</span>
+              <code v-if="mr.probe_url" class="model-test-url" :title="mr.probe_url">{{ mr.probe_url }}</code>
               <span v-if="mr.error" class="model-test-error">{{ mr.error }}</span>
             </div>
           </div>
           <p v-if="lastTestLog" class="last-test-info">{{ formatLastTestInfo(lastTestLog) }}</p>
           <p v-if="formNotice" class="provider-test-hint err-text">{{ formNotice }}</p>
           <p v-else class="provider-test-hint">
-            保存前可先发送最小对话请求验证连通性；编辑已有 Provider 时若 API Key 留空，将使用 Stronghold 中已保存的密钥。
+            保存前按所选协议探测唯一上游线缆：Chat → /v1/chat/completions，Responses → /v1/responses，Anthropic → /v1/messages。结果会显示实际 URL。编辑已有 Provider 时若 API Key 留空，将使用 Stronghold 中已保存的密钥。
           </p>
         </div>
 
@@ -867,42 +863,6 @@ onMounted(() => {
   margin-top: 4px;
 }
 
-/* Tier tabs */
-.tier-tabs {
-  display: flex;
-  gap: 3px;
-  margin-bottom: 16px;
-  background: var(--bg);
-  border-radius: var(--radius);
-  padding: 4px;
-  border: 1px solid var(--border-subtle);
-}
-
-.tier-tab {
-  flex: 1;
-  padding: 9px 12px;
-  border: none;
-  background: transparent;
-  color: var(--text-dim);
-  font-size: 0.85rem;
-  font-weight: 500;
-  cursor: pointer;
-  border-radius: calc(var(--radius) - 3px);
-  transition: all var(--transition);
-}
-
-.tier-tab:hover {
-  color: var(--text);
-  background: var(--bg-hover);
-}
-
-.tier-tab.active {
-  color: #fff;
-  background: var(--gradient-brand);
-  box-shadow: 0 2px 8px var(--accent-glow);
-  font-weight: 600;
-}
-
 /* Pricing */
 .pricing-grid {
   display: grid;
@@ -998,34 +958,6 @@ onMounted(() => {
 .model-field-grid input,
 .model-field-grid select {
   width: 100%;
-}
-
-/* Claude tier card */
-.claude-tier-card {
-  border: 1px solid color-mix(in srgb, var(--violet) 20%, var(--border-subtle));
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--violet) 3%, var(--bg));
-  padding: 18px 20px;
-}
-
-.claude-tier-head {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.claude-tier-head strong {
-  color: var(--violet);
-  font-size: 0.95rem;
-}
-
-.claude-tier-head span {
-  color: var(--text-dim);
-  font-size: 0.78rem;
-  line-height: 1.45;
 }
 
 /* Ghost button */

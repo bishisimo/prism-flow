@@ -1,4 +1,5 @@
 mod cc_integration;
+mod channel;
 mod codex_integration;
 mod commands;
 mod debug_log;
@@ -6,6 +7,7 @@ mod diagnostics;
 mod provider_test;
 mod error;
 mod gateway;
+mod model_resolver;
 mod models;
 mod pricing;
 mod router;
@@ -115,7 +117,7 @@ pub fn run() {
                 shared.set_debug_log(true);
             }
 
-            // 启动时自动归档过期日志
+            // 启动时自动归档过期请求详情（统计元数据保留）
             shared.run_archive();
 
             let auto_start = shared.settings().auto_start_gateway;
@@ -155,6 +157,10 @@ pub fn run() {
             commands::set_default_provider,
             commands::test_provider,
             commands::test_provider_draft,
+            commands::sync_provider_models,
+            commands::get_provider_balance,
+            commands::provider_supports_balance,
+            commands::channel_default_base_url,
             commands::get_request_logs,
             commands::get_request_logs_grouped,
             commands::get_latest_test_logs,

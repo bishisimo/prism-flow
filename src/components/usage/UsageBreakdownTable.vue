@@ -75,14 +75,14 @@ function workspaceLabel(item: UsageBreakdown) {
               <span
                 v-if="mode === 'session' && item.partial_history"
                 class="usage-table-badge"
-                title="该 Session 的累计统计来自本地持久化；当前时间范围内的请求明细可能已被日志轮转裁掉"
+                title="该 Session 仅有部分请求落在当前时间范围内"
               >
                 累计
               </span>
               <span
                 v-else-if="mode === 'conversation' && item.partial_history"
                 class="usage-table-badge"
-                title="该 Conversation 的累计统计来自本地持久化；当前时间范围内的请求明细可能已被日志轮转裁掉"
+                title="该 Conversation 仅有部分请求落在当前时间范围内"
               >
                 累计
               </span>

@@ -134,6 +134,9 @@ pub async fn upsert_provider(
             enabled: payload.enabled,
             has_api_key: false,
             proxy_url: payload.proxy_url,
+            channel_kind: payload.channel_kind,
+            allow_passthrough: payload.allow_passthrough,
+            openai_upstream_api: None,
         };
         provider.has_api_key = has_stored_key;
 
@@ -145,6 +148,8 @@ pub async fn upsert_provider(
                 config.default_provider_id = Some(provider_id);
             }
         }
+
+        crate::models::rebuild_model_routes(config);
 
         Ok(provider)
     })?;
@@ -164,6 +169,7 @@ pub async fn delete_provider(state: tauri::State<'_, SharedState>, id: String) -
         if config.default_provider_id.as_deref() == Some(id.as_str()) {
             config.default_provider_id = config.providers.first().map(|p| p.id.clone());
         }
+        crate::models::rebuild_model_routes(config);
         Ok(())
     })?;
     state.refresh_tray();
@@ -202,20 +208,26 @@ pub async fn test_provider_draft(
     state: tauri::State<'_, SharedState>,
     payload: UpsertProviderPayload,
 ) -> AppResult<ProviderTestResult> {
-    let Some(api_key) = payload
-        .api_key
-        .as_ref()
-        .map(|key| key.trim())
-        .filter(|key| !key.is_empty())
-        .map(str::to_string)
-    else {
-        return Ok(failed_provider_test(
-            "请填写 API Key 后再测试".into(),
-        ));
+    // 使用表单当前协议/地址探测，而不是已落盘配置（避免改协议未保存时仍测旧线缆）。
+    let provider_id = payload
+        .id
+        .clone()
+        .unwrap_or_else(|| "draft".into());
+    let api_key = match resolve_provider_api_key(&provider_id, payload.api_key.clone(), &state) {
+        Ok(key) => key,
+        Err(err) => {
+            // 新建草稿没有 Stronghold 密钥时，给出更明确的提示
+            if payload.id.is_none() {
+                return Ok(failed_provider_test(
+                    "请填写 API Key 后再测试".into(),
+                ));
+            }
+            return Ok(failed_provider_test(err.to_string()));
+        }
     };
 
     let provider = Provider {
-        id: payload.id.clone().unwrap_or_else(|| "draft".into()),
+        id: provider_id,
         name: payload.name,
         protocol: payload.protocol,
         base_url: payload.base_url,
@@ -224,11 +236,143 @@ pub async fn test_provider_draft(
         enabled: payload.enabled,
         has_api_key: true,
         proxy_url: payload.proxy_url,
+        channel_kind: payload.channel_kind,
+        allow_passthrough: payload.allow_passthrough,
+        openai_upstream_api: None,
     };
 
     let outcome =
         diagnostics::probe_provider_upstream(&provider, &api_key, true, state.http_client_for_provider(&provider).as_ref()).await;
     Ok(outcome.result)
+}
+
+/// 从上游同步模型到 Provider 库存，并重建公开 ModelRoute。
+///
+/// 默认同步入库但 `published=false`，避免中转站目录污染下游；已存在的模型保留原 published。
+#[tauri::command]
+pub async fn sync_provider_models(
+    state: tauri::State<'_, SharedState>,
+    id: String,
+    publish_all: Option<bool>,
+) -> AppResult<crate::models::SyncModelsResult> {
+    let provider = state.get_provider(&id)?;
+    let api_key = state.provider_api_key(&id)?;
+    let http = state.http_client_for_provider(&provider);
+    let ctx = crate::channel::ChannelCtx {
+        provider: &provider,
+        api_key: &api_key,
+        http: http.as_ref(),
+    };
+    let remote = crate::channel::list_remote_models(&ctx).await?;
+    let publish = publish_all.unwrap_or(false);
+
+    let result = state.config.write(|config| {
+        let provider_index = config
+            .providers
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or_else(|| crate::error::AppError::Message(format!("Provider 不存在: {id}")))?;
+
+        let mut imported = 0usize;
+        let mut model_ids = Vec::new();
+        let mut new_aliases = Vec::new();
+
+        for remote_model in &remote {
+            model_ids.push(remote_model.id.clone());
+            if config.providers[provider_index]
+                .models
+                .iter()
+                .any(|m| m.registry_id == remote_model.id)
+            {
+                continue;
+            }
+            if config.model_registry.get(&remote_model.id).is_none() {
+                config.model_registry.models.push(crate::models::ModelDefinition {
+                    model_ref: remote_model.id.clone(),
+                    name: remote_model.id.clone(),
+                    group: None,
+                    tags: vec![],
+                    pricing: None,
+                    max_context: None,
+                    max_output: None,
+                    supports_streaming: None,
+                    supports_tools: None,
+                    supports_vision: None,
+                });
+            }
+            new_aliases.push(crate::models::ModelAlias {
+                registry_id: remote_model.id.clone(),
+                tier: None,
+                is_customized: false,
+                pricing: None,
+                max_context: None,
+                published: publish,
+            });
+            imported += 1;
+        }
+
+        config.providers[provider_index]
+            .models
+            .extend(new_aliases);
+        let published = config.providers[provider_index]
+            .models
+            .iter()
+            .filter(|m| m.published)
+            .count();
+
+        crate::models::rebuild_model_routes(config);
+
+        Ok(crate::models::SyncModelsResult {
+            ok: true,
+            message: format!(
+                "同步完成：上游 {} 个，新导入 {} 个，已发布 {} 个",
+                remote.len(),
+                imported,
+                published
+            ),
+            imported,
+            published,
+            models: model_ids,
+        })
+    })?;
+
+    Ok(result)
+}
+
+/// 查询渠道余额（仅内置 Driver 支持时有值）。
+#[tauri::command]
+pub async fn get_provider_balance(
+    state: tauri::State<'_, SharedState>,
+    id: String,
+) -> AppResult<Option<crate::models::BalanceInfo>> {
+    let provider = state.get_provider(&id)?;
+    if !crate::channel::supports_balance(provider.channel_kind.as_ref()) {
+        return Ok(None);
+    }
+    let api_key = state.provider_api_key(&id)?;
+    let http = state.http_client_for_provider(&provider);
+    let ctx = crate::channel::ChannelCtx {
+        provider: &provider,
+        api_key: &api_key,
+        http: http.as_ref(),
+    };
+    crate::channel::get_balance(&ctx).await
+}
+
+/// 是否支持余额查询。
+#[tauri::command]
+pub fn provider_supports_balance(
+    state: tauri::State<'_, SharedState>,
+    id: String,
+) -> AppResult<bool> {
+    let provider = state.get_provider(&id)?;
+    Ok(crate::channel::supports_balance(provider.channel_kind.as_ref()))
+}
+
+/// 返回内置渠道默认 Base URL（供前端预设使用）。
+#[tauri::command]
+pub fn channel_default_base_url(kind: crate::models::ChannelKind) -> String {
+    crate::channel::default_base_url(kind).to_string()
 }
 
 fn failed_provider_test(message: String) -> ProviderTestResult {

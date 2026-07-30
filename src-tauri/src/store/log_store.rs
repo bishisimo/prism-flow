@@ -26,7 +26,8 @@ const LOG_SELECT: &str = "
         cache_read_tokens, cache_write_tokens, estimated_cost_usd,
         conversation_key, client_session_id, thread_id,
         message_count, turn_number, is_multi_turn,
-        upstream_connect_ms, ttft_ms
+        upstream_connect_ms, ttft_ms,
+        EXISTS(SELECT 1 FROM request_log_details d WHERE d.log_id = request_logs.id) AS detail_present
     FROM request_logs
 ";
 
@@ -549,12 +550,17 @@ impl LogStore {
         .map_err(AppError::from)
     }
 
-    /// 删除 timestamp 早于 `before` 的请求日志（级联删除 request_log_details）。
-    /// 返回删除的行数。
+    /// 删除 timestamp 早于 `before` 的请求详情，保留 `request_logs` 统计元数据。
+    /// 返回删除的详情行数。
     pub fn archive_old_logs(&self, before: &str) -> AppResult<usize> {
         let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let deleted = conn.execute(
-            "DELETE FROM request_logs WHERE timestamp < ?1",
+            "
+            DELETE FROM request_log_details
+            WHERE log_id IN (
+                SELECT id FROM request_logs WHERE timestamp < ?1
+            )
+            ",
             [before],
         )?;
         Ok(deleted)
@@ -1141,6 +1147,7 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestLogEntry> {
         is_multi_turn: row.get::<_, i64>(26)? != 0,
         upstream_connect_ms: row.get::<_, Option<i64>>(27)?.map(|v| v as u64),
         ttft_ms: row.get::<_, Option<i64>>(28)?.map(|v| v as u64),
+        detail_present: row.get::<_, i64>(29)? != 0,
     })
 }
 
@@ -1207,6 +1214,7 @@ mod tests {
             is_multi_turn: true,
             upstream_connect_ms: None,
             ttft_ms: None,
+            detail_present: true,
         }
     }
 
@@ -1578,6 +1586,52 @@ mod tests {
         let _ = store
             .list_conversations(None, None, None)
             .expect("list conversations");
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn archive_removes_details_but_keeps_request_logs() {
+        let dir = std::env::temp_dir().join(format!("prism-flow-log-archive-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = LogStore::open(dir.join("test.db")).unwrap();
+        let detail = sample_detail();
+
+        store
+            .append(
+                &sample_entry("old", "2026-05-10T08:00:00Z"),
+                &detail,
+                false,
+            )
+            .unwrap();
+        store
+            .append(
+                &sample_entry("new", "2026-05-25T12:00:00Z"),
+                &detail,
+                false,
+            )
+            .unwrap();
+
+        let deleted = store.archive_old_logs("2026-05-20T00:00:00Z").unwrap();
+        assert_eq!(deleted, 1);
+
+        let logs = store.list(10, 0).unwrap();
+        assert_eq!(logs.len(), 2);
+
+        let old = logs.iter().find(|l| l.id == "old").expect("old log");
+        let new = logs.iter().find(|l| l.id == "new").expect("new log");
+        assert!(!old.detail_present);
+        assert!(new.detail_present);
+        assert_eq!(old.total_tokens, Some(15));
+        assert!(store.get_detail("old").unwrap().is_none());
+        assert!(store.get_detail("new").unwrap().is_some());
+
+        let usage_logs = store.list_filtered(None, None, None).unwrap();
+        assert_eq!(usage_logs.len(), 2);
+        assert_eq!(
+            usage_logs.iter().map(|l| l.total_tokens.unwrap_or(0)).sum::<u64>(),
+            30
+        );
 
         std::fs::remove_dir_all(dir).ok();
     }

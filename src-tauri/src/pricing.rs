@@ -194,6 +194,7 @@ mod tests {
             is_customized,
             pricing,
             max_context: None,
+            published: true,
         }
     }
 
@@ -232,6 +233,9 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
+                channel_kind: None,
+                allow_passthrough: false,
+            openai_upstream_api: None,
         };
         // 匹配 registry_id
         assert!(resolve_pricing(&provider, "gpt-4o", &registry).is_some());
@@ -257,6 +261,9 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
+                channel_kind: None,
+                allow_passthrough: false,
+            openai_upstream_api: None,
         };
         let pricing = resolve_pricing(&provider, "gpt-4o", &registry).unwrap();
         assert_eq!(pricing.input_per_million, 5.0);
@@ -289,6 +296,9 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
+                channel_kind: None,
+                allow_passthrough: false,
+            openai_upstream_api: None,
         };
         let pricing = resolve_pricing(&provider, "gpt-4o", &registry).unwrap();
         assert_eq!(pricing.input_per_million, 1.0);

@@ -289,6 +289,11 @@ function turnAssistantPreview(turnId: string): string | null {
               <div class="timeline-card">
                 <div class="timeline-head">
                   <span class="turn-badge">{{ turnLabel(turn, reqIndex, group.requests.length) }}</span>
+                  <span
+                    v-if="turn.detail_present === false"
+                    class="timeline-archived"
+                    title="请求详情已归档，统计元数据仍保留"
+                  >详情已归档</span>
                   <span class="timeline-time">{{ formatTime(turn.timestamp) }}</span>
                 </div>
                 <div v-if="turnUserPreview(turn.id)" class="timeline-user">
@@ -370,6 +375,7 @@ function turnAssistantPreview(turnId: string): string | null {
             <NTag size="small">消息 {{ detail.analysis.message_count }}</NTag>
             <NTag size="small">用户轮次 {{ detail.analysis.turn_number }}</NTag>
             <NTag v-if="detail.analysis.has_tool_use" size="small" type="success">含工具</NTag>
+            <NTag v-if="detail.log.detail_present === false" size="small" type="warning">详情已归档</NTag>
           </div>
 
           <div class="debug-meta">
@@ -383,28 +389,37 @@ function turnAssistantPreview(turnId: string): string | null {
             </div>
           </div>
 
-          <section class="detail-section">
-            <h3 class="detail-heading">本轮用户输入</h3>
-            <div v-if="extractLastUserMessage(detail.request_messages)" class="message-preview user">
-              {{ extractLastUserMessage(detail.request_messages) }}
-            </div>
-            <div v-else class="empty-inline">未解析到用户消息</div>
-          </section>
+          <template v-if="detail.log.detail_present === false">
+            <section class="detail-section">
+              <div class="archived-notice">
+                该请求的消息体详情已归档清理。Token、费用等统计元数据仍保留，用量统计不受影响。
+              </div>
+            </section>
+          </template>
+          <template v-else>
+            <section class="detail-section">
+              <h3 class="detail-heading">本轮用户输入</h3>
+              <div v-if="extractLastUserMessage(detail.request_messages)" class="message-preview user">
+                {{ extractLastUserMessage(detail.request_messages) }}
+              </div>
+              <div v-else class="empty-inline">未解析到用户消息</div>
+            </section>
 
-          <section class="detail-section">
-            <h3 class="detail-heading">完整请求上下文</h3>
-            <LogContentTree
-              v-if="detail.request_messages.length"
-              :nodes="detail.request_messages"
-            />
-            <div v-else class="empty-inline">未解析到 messages / input 内容</div>
-          </section>
+            <section class="detail-section">
+              <h3 class="detail-heading">完整请求上下文</h3>
+              <LogContentTree
+                v-if="detail.request_messages.length"
+                :nodes="detail.request_messages"
+              />
+              <div v-else class="empty-inline">未解析到 messages / input 内容</div>
+            </section>
 
-          <section class="detail-section">
-            <h3 class="detail-heading">助手回复</h3>
-            <LogContentTree v-if="detail.response" :nodes="[detail.response]" />
-            <div v-else class="empty-inline">无回复内容</div>
-          </section>
+            <section class="detail-section">
+              <h3 class="detail-heading">助手回复</h3>
+              <LogContentTree v-if="detail.response" :nodes="[detail.response]" />
+              <div v-else class="empty-inline">无回复内容</div>
+            </section>
+          </template>
 
           <section v-if="detail.log.error || detail.log.error_detail" class="detail-section">
             <h3 class="detail-heading">错误</h3>
@@ -610,7 +625,7 @@ function turnAssistantPreview(turnId: string): string | null {
 
 .timeline-head {
   display: flex;
-  justify-content: space-between;
+  align-items: center;
   gap: 8px;
   margin-bottom: 6px;
 }
@@ -621,7 +636,18 @@ function turnAssistantPreview(turnId: string): string | null {
   color: var(--accent);
 }
 
+.timeline-archived {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--warning, #c4a35a) 40%, var(--border));
+  background: color-mix(in srgb, var(--warning, #c4a35a) 12%, transparent);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+
 .timeline-time {
+  margin-left: auto;
   font-size: 11px;
   color: var(--text-dim);
 }
@@ -704,6 +730,16 @@ function turnAssistantPreview(turnId: string): string | null {
   margin-bottom: 10px;
   font-size: 14px;
   font-weight: 600;
+}
+
+.archived-notice {
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--warning, #c4a35a) 35%, var(--border));
+  background: color-mix(in srgb, var(--warning, #c4a35a) 10%, var(--bg-elevated));
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .message-preview {

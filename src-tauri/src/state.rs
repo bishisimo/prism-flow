@@ -27,7 +27,7 @@ use crate::error::{AppError, AppResult};
 use crate::gateway::GatewayHandle;
 use crate::models::{
     AppSettings, ClaudeModelTier, ClientBinding, GatewayStatus, MatchRule, MatchRuleType,
-    ProviderSwitchMode,
+    ProviderSwitchMode, WorkspacePolicy,
     ProjectProfile, Provider, ProviderProtocol, RequestLogEntry, ResolvedRoute, RouteContext,
     UpsertProjectProfilePayload,
 };
@@ -329,27 +329,75 @@ impl AppState {
             }
         }
 
-        let (route, has_match) = self.config.read(|c| {
-            let r = router::resolve_route(
-                &c.project_profiles,
-                &c.manual_profile_id,
-                &c.default_provider_id,
-                &default_model,
-                &ctx,
-                requested_model,
-            );
-            let hm = ctx.workspace.as_deref().map_or(false, |w| {
+        let has_match = self.config.read(|c| {
+            ctx.workspace.as_deref().map_or(false, |w| {
                 router::workspace_has_match(&c.project_profiles, w)
-            });
-            (r, hm)
+            })
         });
-        let mut route = route?;
+
+        // 无 Profile 匹配但有 workspace 时，自动创建
+        if !has_match {
+            if let Some(workspace) = ctx.workspace.as_deref() {
+                if ctx.profile.is_none()
+                    && self
+                        .config
+                        .read(|c| c.manual_profile_id.is_none())
+                {
+                    let _ = self.auto_create_profile_for_workspace(workspace);
+                }
+            }
+        }
+
+        let (profile_meta, policy, resolution) = self.config.read(|c| {
+            let profile = match router::match_profile(&c.project_profiles, &c.manual_profile_id, &ctx)
+            {
+                Ok(p) => p,
+                Err(e) => return (None, WorkspacePolicy::default(), Err(e)),
+            };
+            let policy = profile
+                .map(|p| p.policy.clone())
+                .unwrap_or_default();
+            let profile_meta = profile.map(|p| (p.id.clone(), p.name.clone()));
+            let resolution = crate::model_resolver::resolve_model_route(
+                c,
+                &policy,
+                requested_model,
+                &default_model,
+            );
+            (profile_meta, policy, resolution)
+        });
+
+        let resolution = resolution?;
+        tracing::debug!(
+            public_model = %resolution.public_id,
+            provider = %resolution.provider_id,
+            upstream = %resolution.upstream_model,
+            pin = ?policy.pin_provider,
+            candidates = resolution.candidates_considered.len(),
+            "model-first route resolved"
+        );
+
+        let mut route = ResolvedRoute {
+            provider_id: resolution.provider_id.clone(),
+            model: resolution.upstream_model.clone(),
+            profile_id: profile_meta.as_ref().map(|(id, _)| id.clone()),
+            profile_name: profile_meta.as_ref().map(|(_, name)| name.clone()),
+            workspace: ctx.workspace.clone(),
+            client: ctx.client.clone(),
+            client_session_id: ctx.session_id.clone(),
+            thread_id: ctx.thread_id.clone(),
+            public_model: Some(resolution.public_id.clone()),
+            upstream_model: Some(resolution.upstream_model.clone()),
+        };
 
         if matches!(self.settings().provider_switch_mode, ProviderSwitchMode::SessionBind) {
             if let Some(session_id) = ctx.session_id.as_deref() {
                 if let Some(bound_provider_id) = self.session_provider(session_id) {
                     if bound_provider_id != route.provider_id {
-                        route.provider_id = bound_provider_id;
+                        // SessionBind：仅在钉死策略未设置时覆盖
+                        if policy.pin_provider.is_none() {
+                            route.provider_id = bound_provider_id;
+                        }
                     }
                 } else {
                     self.bind_session_provider(session_id, &route.provider_id);
@@ -357,43 +405,7 @@ impl AppState {
             }
         }
 
-        // 当无 Profile 匹配但有 workspace 时，自动创建
-        if route.profile_id.is_none() && !has_match {
-            if let Some(workspace) = ctx.workspace.as_deref() {
-                if let Some(auto_profile) = self.auto_create_profile_for_workspace(workspace)
-                {
-                    let new_ctx = RouteContext {
-                        profile: Some(auto_profile.id.clone()),
-                        ..ctx.clone()
-                    };
-                    if let Ok(new_route) = self.config.read(|c| {
-                        router::resolve_route(
-                            &c.project_profiles,
-                            &c.manual_profile_id,
-                            &c.default_provider_id,
-                            &default_model,
-                            &new_ctx,
-                            requested_model,
-                        )
-                    }) {
-                        let provider = self.get_provider(&new_route.provider_id)?;
-                        let route = ResolvedRoute {
-                            client_session_id: ctx.session_id.clone(),
-                            thread_id: ctx.thread_id.clone(),
-                            ..new_route
-                        };
-                        return Ok((route, provider));
-                    }
-                }
-            }
-        }
-
         let provider = self.get_provider(&route.provider_id)?;
-        let route = ResolvedRoute {
-            client_session_id: ctx.session_id.clone(),
-            thread_id: ctx.thread_id.clone(),
-            ..route
-        };
         Ok((route, provider))
     }
 
@@ -429,6 +441,10 @@ impl AppState {
                 pattern: workspace.to_string(),
             },
             bindings,
+            policy: crate::models::WorkspacePolicy {
+                default_model: Some(self.default_model()),
+                ..Default::default()
+            },
             enabled: true,
             auto_created: true,
         };
@@ -524,12 +540,31 @@ impl AppState {
         }
 
         let profile = self.config.write(|config| {
+            let mut policy = payload.policy;
+            if policy.default_model.is_none() {
+                // 从旧 bindings 推导
+                let preferred = ["codex", "claude-code", "default"];
+                if let Some(b) = preferred
+                    .iter()
+                    .find_map(|k| payload.bindings.get(*k))
+                    .or_else(|| payload.bindings.values().next())
+                {
+                    if !b.model.trim().is_empty() {
+                        policy.default_model = Some(b.model.clone());
+                    }
+                    if !crate::models::is_global_default_binding_provider(&b.provider_id) {
+                        policy.pin_provider = Some(b.provider_id.clone());
+                    }
+                }
+            }
+
             let profile = ProjectProfile {
                 id: profile_id.clone(),
                 name: payload.name,
                 project_dir: project_dir.clone(),
                 match_rule,
                 bindings: payload.bindings,
+                policy,
                 enabled: payload.enabled,
                 auto_created: false,
             };
@@ -623,20 +658,35 @@ impl AppState {
             .logs
             .get(id)?
             .ok_or_else(|| AppError::Message(format!("Request log not found: {id}")))?;
-        let detail = self
-            .logs
-            .get_detail(id)?
-            .ok_or_else(|| AppError::Message(format!("Request log detail not found: {id}")))?;
         let related_requests = if let Some(key) = &log.conversation_key {
             self.logs.list_by_conversation(key, id, 20)?
         } else {
             Vec::new()
         };
+
+        // 详情可能已被归档；元数据仍可用，用日志字段合成 analysis。
+        let (request_messages, response, analysis) = match self.logs.get_detail(id)? {
+            Some(detail) => (detail.request_messages, detail.response, detail.analysis),
+            None => (
+                Vec::new(),
+                None,
+                crate::models::ConversationAnalysis {
+                    conversation_key: log.conversation_key.clone(),
+                    message_count: log.message_count,
+                    turn_number: log.turn_number,
+                    is_multi_turn: log.is_multi_turn,
+                    has_system: false,
+                    has_tool_use: false,
+                    debug_client_session_id: log.client_session_id.clone(),
+                },
+            ),
+        };
+
         Ok(crate::models::RequestLogDetailView {
             log,
-            request_messages: detail.request_messages,
-            response: detail.response,
-            analysis: detail.analysis,
+            request_messages,
+            response,
+            analysis,
             related_requests,
         })
     }
@@ -682,6 +732,7 @@ impl AppState {
         &self,
         query: crate::models::UsageSummaryQuery,
     ) -> crate::models::UsageSummary {
+        // 用量只从 request_logs 统计元数据汇总；不依赖 request_log_details，也不用聚合表补洞。
         let logs = self
             .logs
             .list_filtered(
@@ -698,30 +749,6 @@ impl AppState {
         });
         let mut summary =
             usage::summarize_logs_with_granularity(&logs, &providers, &registry, query.granularity, query.start.as_deref(), query.end.as_deref());
-        let persisted = self
-            .logs
-            .list_client_sessions(
-                query.start.as_deref(),
-                query.end.as_deref(),
-                query.provider_id.as_deref(),
-            )
-            .unwrap_or_else(|err| {
-                tracing::error!("Failed to read persisted client sessions: {err}");
-                Vec::new()
-            });
-        usage::merge_persisted_client_sessions(&mut summary, &persisted);
-        let persisted_conversations = self
-            .logs
-            .list_conversations(
-                query.start.as_deref(),
-                query.end.as_deref(),
-                query.provider_id.as_deref(),
-            )
-            .unwrap_or_else(|err| {
-                tracing::error!("Failed to read persisted conversations: {err}");
-                Vec::new()
-            });
-        usage::merge_persisted_conversations(&mut summary, &persisted_conversations);
         summary.range_start = query.start;
         summary.range_end = query.end;
         summary.filtered_provider_id = query.provider_id;
@@ -735,7 +762,7 @@ impl AppState {
         sessions::list_client_session_overviews(&self.logs, &providers, &registry, limit)
     }
 
-    /// 删除 archive_after_days 天前的请求日志明细，统计信息保留在聚合表中。
+    /// 删除 archive_after_days 天前的请求详情；`request_logs` 统计元数据保留。
     pub fn run_archive(&self) -> usize {
         let days = self.config.read(|c| c.settings.archive_after_days);
         if days == 0 {
@@ -747,28 +774,28 @@ impl AppState {
         match self.logs.archive_old_logs(&cutoff) {
             Ok(count) => {
                 if count > 0 {
-                    tracing::info!("Archived {count} request logs older than {days} days");
+                    tracing::info!("Archived {count} request log details older than {days} days");
                 }
                 count
             }
             Err(err) => {
-                tracing::error!("Failed to archive old logs: {err}");
+                tracing::error!("Failed to archive old log details: {err}");
                 0
             }
         }
     }
 
-    /// 删除指定日期之前的请求日志明细。
+    /// 删除指定日期之前的请求详情；统计元数据保留。
     pub fn archive_before(&self, before: &str) -> usize {
         match self.logs.archive_old_logs(before) {
             Ok(count) => {
                 if count > 0 {
-                    tracing::info!("Archived {count} request logs before {before}");
+                    tracing::info!("Archived {count} request log details before {before}");
                 }
                 count
             }
             Err(err) => {
-                tracing::error!("Failed to archive logs before {before}: {err}");
+                tracing::error!("Failed to archive log details before {before}: {err}");
                 0
             }
         }

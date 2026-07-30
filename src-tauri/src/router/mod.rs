@@ -28,15 +28,49 @@ pub fn resolve_route(
     ctx: &RouteContext,
     requested_model: &str,
 ) -> AppResult<ResolvedRoute> {
+    if let Some(profile) = match_profile(profiles, manual_profile_id, ctx)? {
+        return binding_from_profile(
+            profile,
+            ctx,
+            requested_model,
+            default_provider_id,
+            default_model,
+        );
+    }
+
+    let provider_id = default_provider_id.clone().ok_or_else(|| {
+        AppError::Message("No provider configured and no project profile matched".into())
+    })?;
+
+    Ok(ResolvedRoute {
+        provider_id,
+        model: if requested_model.is_empty() || requested_model == "unknown" {
+            default_model.to_string()
+        } else {
+            requested_model.to_string()
+        },
+        profile_id: None,
+        profile_name: None,
+        workspace: ctx.workspace.clone(),
+        client: ctx.client.clone(),
+        client_session_id: ctx.session_id.clone(),
+        thread_id: ctx.thread_id.clone(),
+        public_model: None,
+        upstream_model: None,
+    })
+}
+
+/// 匹配项目 Profile（不解析 Provider），供 Model-first 选路使用。
+///
+/// 若请求显式指定了不存在的 Profile ID，返回错误。
+pub fn match_profile<'a>(
+    profiles: &'a [ProjectProfile],
+    manual_profile_id: &Option<String>,
+    ctx: &RouteContext,
+) -> AppResult<Option<&'a ProjectProfile>> {
     if let Some(manual_id) = manual_profile_id {
         if let Some(profile) = profiles.iter().find(|p| p.id == *manual_id && p.enabled) {
-            return binding_from_profile(
-                profile,
-                ctx,
-                requested_model,
-                default_provider_id,
-                default_model,
-            );
+            return Ok(Some(profile));
         }
     }
 
@@ -49,13 +83,7 @@ pub fn resolve_route(
                     "Project profile not found or disabled: {profile_id}"
                 ))
             })?;
-        return binding_from_profile(
-            profile,
-            ctx,
-            requested_model,
-            default_provider_id,
-            default_model,
-        );
+        return Ok(Some(profile));
     }
 
     let mut matched: Option<&ProjectProfile> = None;
@@ -93,34 +121,7 @@ pub fn resolve_route(
         }
     }
 
-    if let Some(profile) = matched {
-        return binding_from_profile(
-            profile,
-            ctx,
-            requested_model,
-            default_provider_id,
-            default_model,
-        );
-    }
-
-    let provider_id = default_provider_id.clone().ok_or_else(|| {
-        AppError::Message("No provider configured and no project profile matched".into())
-    })?;
-
-    Ok(ResolvedRoute {
-        provider_id,
-        model: if requested_model.is_empty() || requested_model == "unknown" {
-            default_model.to_string()
-        } else {
-            requested_model.to_string()
-        },
-        profile_id: None,
-        profile_name: None,
-        workspace: ctx.workspace.clone(),
-        client: ctx.client.clone(),
-        client_session_id: ctx.session_id.clone(),
-        thread_id: ctx.thread_id.clone(),
-    })
+    Ok(matched)
 }
 
 fn effective_match_pattern(profile: &ProjectProfile) -> Option<&str> {
@@ -183,6 +184,8 @@ fn binding_from_profile(
         client: ctx.client.clone(),
         client_session_id: ctx.session_id.clone(),
         thread_id: ctx.thread_id.clone(),
+        public_model: None,
+        upstream_model: None,
     })
 }
 
@@ -242,6 +245,7 @@ mod tests {
                 pattern: pattern.into(),
             },
             bindings,
+            policy: Default::default(),
             enabled: true,
             auto_created: false,
         }
@@ -403,6 +407,7 @@ mod tests {
                 pattern: "/Users/dev/app".into(),
             },
             bindings,
+            policy: Default::default(),
             enabled: true,
             auto_created: true,
         }];

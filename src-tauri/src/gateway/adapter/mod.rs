@@ -9,6 +9,7 @@ pub mod outbound;
 pub mod pipeline;
 pub mod sse;
 pub mod stream;
+pub mod url;
 
 #[cfg(test)]
 mod tests;
@@ -58,6 +59,9 @@ pub fn outbound_for_protocol(protocol: &ProviderProtocol) -> Box<dyn OutboundAda
     match protocol {
         ProviderProtocol::OpenAiCompatible => {
             Box::new(outbound::openai_compatible::OpenAiCompatibleOutbound)
+        }
+        ProviderProtocol::OpenAiResponses => {
+            Box::new(outbound::openai_responses::OpenAiResponsesOutbound)
         }
         ProviderProtocol::AnthropicCompatible => Box::new(outbound::anthropic::AnthropicOutbound),
     }
@@ -187,6 +191,37 @@ pub(crate) fn apply_extras(target: &mut Value, extras: &Map<String, Value>, skip
             }
         }
     }
+}
+
+/// Responses API 专用字段：转发到 Chat Completions / Anthropic Messages 前必须剥离。
+const RESPONSES_ONLY_EXTRAS: &[&str] = &[
+    "previous_response_id",
+    "store",
+    "reasoning",
+    "text",
+    "include",
+    "prompt_cache_key",
+    "truncation",
+    "parallel_tool_calls",
+    "max_tool_calls",
+    "service_tier",
+    "background",
+    "prompt",
+    "conversation",
+    "safety_identifier",
+    "top_logprobs",
+    "metadata",
+];
+
+/// 将客户端 extras 合并进上游 body，并跳过协议无关或已显式处理的字段。
+pub(crate) fn apply_upstream_extras(
+    target: &mut Value,
+    extras: &Map<String, Value>,
+    protocol_skip: &[&str],
+) {
+    let mut skip = protocol_skip.to_vec();
+    skip.extend_from_slice(RESPONSES_ONLY_EXTRAS);
+    apply_extras(target, extras, &skip);
 }
 
 pub(crate) fn finish_to_openai(reason: &FinishReason) -> Value {

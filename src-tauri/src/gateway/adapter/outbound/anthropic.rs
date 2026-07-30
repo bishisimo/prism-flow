@@ -4,8 +4,9 @@ use crate::error::AppResult;
 use crate::gateway::adapter::inbound::anthropic::response_ir_from_anthropic;
 use crate::gateway::adapter::ir::{RequestIr, ResponseIr, Role, UpstreamRequest};
 use crate::gateway::adapter::stream::AnthropicStreamDecoder;
+use crate::gateway::adapter::url::anthropic_messages_url;
 use crate::gateway::adapter::{
-    apply_extras, content_to_anthropic_value, OutboundAdapter, StreamDecoder,
+    apply_upstream_extras, content_to_anthropic_value, OutboundAdapter, StreamDecoder,
 };
 
 pub struct AnthropicOutbound;
@@ -30,14 +31,12 @@ impl OutboundAdapter for AnthropicOutbound {
                     }
                 }
                 Role::Tool => {
-                    messages.push(json!({
-                        "role": "user",
-                        "content": [{
-                            "type": "tool_result",
-                            "tool_use_id": msg.tool_call_id.clone().unwrap_or_default(),
-                            "content": msg.content.as_text(),
-                        }]
-                    }));
+                    let tool_result = json!({
+                        "type": "tool_result",
+                        "tool_use_id": msg.tool_call_id.clone().unwrap_or_default(),
+                        "content": msg.content.as_text(),
+                    });
+                    push_or_merge_user_blocks(&mut messages, vec![tool_result]);
                 }
                 Role::Assistant => {
                     let mut blocks = Vec::new();
@@ -61,10 +60,13 @@ impl OutboundAdapter for AnthropicOutbound {
                     messages.push(json!({"role": "assistant", "content": blocks}));
                 }
                 Role::User => {
-                    messages.push(json!({
-                        "role": "user",
-                        "content": content_to_anthropic_value(&msg.content),
-                    }));
+                    let content = content_to_anthropic_value(&msg.content);
+                    let blocks = match content {
+                        Value::Array(arr) => arr,
+                        Value::String(s) => vec![json!({"type": "text", "text": s})],
+                        other => vec![json!({"type": "text", "text": other.to_string()})],
+                    };
+                    push_or_merge_user_blocks(&mut messages, blocks);
                 }
             }
         }
@@ -96,7 +98,7 @@ impl OutboundAdapter for AnthropicOutbound {
             );
         }
 
-        apply_extras(
+        apply_upstream_extras(
             &mut body,
             &req.extras,
             &[
@@ -116,7 +118,7 @@ impl OutboundAdapter for AnthropicOutbound {
         );
 
         Ok(UpstreamRequest {
-            url: format!("{}/messages", normalize_anthropic_base(base_url)),
+            url: anthropic_messages_url(base_url),
             headers: vec![
                 ("x-api-key".into(), api_key.to_string()),
                 ("anthropic-version".into(), "2023-06-01".into()),
@@ -135,11 +137,27 @@ impl OutboundAdapter for AnthropicOutbound {
     }
 }
 
-fn normalize_anthropic_base(base_url: &str) -> String {
-    let trimmed = base_url.trim_end_matches('/');
-    if trimmed.ends_with("/v1") {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}/v1")
+/// Anthropic 要求 messages 角色交替；连续 user（含 tool_result）合并进同一条。
+fn push_or_merge_user_blocks(messages: &mut Vec<Value>, mut blocks: Vec<Value>) {
+    if blocks.is_empty() {
+        return;
     }
+    if let Some(last) = messages.last_mut() {
+        if last.get("role").and_then(|v| v.as_str()) == Some("user") {
+            match last.get_mut("content") {
+                Some(Value::Array(existing)) => {
+                    existing.append(&mut blocks);
+                    return;
+                }
+                Some(Value::String(text)) => {
+                    let mut merged = vec![json!({"type": "text", "text": text.clone()})];
+                    merged.append(&mut blocks);
+                    last["content"] = Value::Array(merged);
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+    messages.push(json!({"role": "user", "content": blocks}));
 }

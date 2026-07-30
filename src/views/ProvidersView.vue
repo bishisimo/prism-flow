@@ -86,7 +86,9 @@ async function testProvider(id: string) {
 }
 
 function protocolLabel(protocol: ProviderProtocol) {
-  return protocol === "open_ai_compatible" ? "OpenAI 兼容" : "Anthropic 兼容";
+  if (protocol === "openai_responses") return "OpenAI Responses";
+  if (protocol === "anthropic_compatible") return "Anthropic Messages";
+  return "OpenAI Chat";
 }
 
 function configuredModels(provider: Provider) {
@@ -122,7 +124,10 @@ defineExpose({ refresh });
   <div class="panel providers-panel">
     <div class="panel-header">
       <div class="panel-title">已注册 Provider</div>
-      <button class="btn btn-primary" @click="nav.openProviderCreate()">添加 Provider</button>
+      <div class="panel-header-actions">
+        <button class="btn" @click="nav.openProviderCreate('deepseek')">添加 DeepSeek</button>
+        <button class="btn btn-primary" @click="nav.openProviderCreate()">自定义添加</button>
+      </div>
     </div>
     <table v-if="providers.length">
       <thead>
@@ -316,6 +321,12 @@ defineExpose({ refresh });
   justify-content: space-between;
   align-items: center;
   margin-bottom: 16px;
+}
+
+.panel-header-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .test-btn-wrap {

@@ -427,6 +427,8 @@ mod tests {
             client: Some("codex".into()),
             client_session_id: None,
             thread_id: None,
+            public_model: None,
+            upstream_model: None,
         }
     }
 

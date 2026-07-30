@@ -47,6 +47,15 @@ export const api = {
     backendInvoke<ProviderTestResult>("test_provider", { id, apiKey: apiKey || null }),
   testProviderDraft: (payload: UpsertProviderPayload) =>
     backendInvoke<ProviderTestResult>("test_provider_draft", { payload }),
+  syncProviderModels: (id: string, publishAll?: boolean) =>
+    backendInvoke<import("./types").SyncModelsResult>("sync_provider_models", {
+      id,
+      publishAll: publishAll ?? null,
+    }),
+  getProviderBalance: (id: string) =>
+    backendInvoke<import("./types").BalanceInfo | null>("get_provider_balance", { id }),
+  providerSupportsBalance: (id: string) =>
+    backendInvoke<boolean>("provider_supports_balance", { id }),
   getRequestLogs: (limit?: number, offset?: number) =>
     backendInvoke<PagedRequestLogs>("get_request_logs", { limit: limit ?? null, offset: offset ?? null }),
   getRequestLogsGrouped: (limit?: number, offset?: number) =>

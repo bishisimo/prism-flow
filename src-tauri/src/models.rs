@@ -4,8 +4,48 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderProtocol {
+    /// 上游 OpenAI Chat Completions：`/v1/chat/completions`
     OpenAiCompatible,
+    /// 上游 OpenAI Responses：`/v1/responses`（Codex 推荐）
+    /// 显式 rename：避免 `OpenAi` → `open_ai` 变成 `open_ai_responses`，与前端 `openai_responses` 不一致。
+    #[serde(rename = "openai_responses", alias = "open_ai_responses")]
+    OpenAiResponses,
+    /// 上游 Anthropic Messages：`/v1/messages`
     AnthropicCompatible,
+}
+
+impl ProviderProtocol {
+    /// 该协议唯一对应的上游探测/转发路径标签。
+    pub fn upstream_wire_label(&self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "chat",
+            Self::OpenAiResponses => "responses",
+            Self::AnthropicCompatible => "messages",
+        }
+    }
+}
+
+#[cfg(test)]
+mod protocol_serde_tests {
+    use super::ProviderProtocol;
+
+    #[test]
+    fn frontend_openai_responses_wire_deserializes() {
+        let p: ProviderProtocol =
+            serde_json::from_str(r#""openai_responses""#).expect("frontend wire");
+        assert_eq!(p, ProviderProtocol::OpenAiResponses);
+        assert_eq!(
+            serde_json::to_string(&p).unwrap(),
+            r#""openai_responses""#
+        );
+    }
+
+    #[test]
+    fn legacy_open_ai_responses_alias_deserializes() {
+        let p: ProviderProtocol =
+            serde_json::from_str(r#""open_ai_responses""#).expect("legacy alias");
+        assert_eq!(p, ProviderProtocol::OpenAiResponses);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,6 +194,10 @@ impl ModelRegistry {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelAlias {
     /// 引用 ModelDefinition.model_ref（必填）。
@@ -170,6 +214,88 @@ pub struct ModelAlias {
     /// 仅当 is_customized = true 时生效的渠道自定义上下文窗口。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context: Option<u32>,
+    /// 是否对外发布到下游 `/v1/models`（默认同步库存不自动全量对外时可关闭）。
+    #[serde(default = "default_true")]
+    pub published: bool,
+}
+
+/// 内置渠道种类；`None` 表示纯自定义 Provider。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    DeepSeek,
+}
+
+/// 公开模型到上游通道的一条候选路由。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteCandidate {
+    pub provider_id: String,
+    /// 发给上游的实际模型名。
+    pub upstream_model: String,
+    /// 越小越优先。
+    #[serde(default)]
+    pub priority: u32,
+}
+
+/// 公开模型 ID → 有序上游候选。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelRoute {
+    pub public_id: String,
+    #[serde(default)]
+    pub candidates: Vec<RouteCandidate>,
+}
+
+/// 项目级模型策略（替代按 client 绑定 Provider 的主路径）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WorkspacePolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowlist: Vec<String>,
+    /// 高级：将该项目钉死到指定渠道。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_provider: Option<String>,
+    /// 预留字段，首期不参与排序。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefer: Option<String>,
+}
+
+/// 上游账户余额（渠道 Driver 返回）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BalanceInfo {
+    pub is_available: bool,
+    #[serde(default)]
+    pub balances: Vec<BalanceEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BalanceEntry {
+    pub currency: String,
+    pub total_balance: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_balance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topped_up_balance: Option<String>,
+}
+
+/// 从上游 `/models` 同步到的远程模型条目。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteModel {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_by: Option<String>,
+}
+
+/// 同步上游模型的结果摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncModelsResult {
+    pub ok: bool,
+    pub message: String,
+    pub imported: usize,
+    pub published: usize,
+    pub models: Vec<String>,
 }
 
 impl ModelAlias {
@@ -235,6 +361,15 @@ pub struct Provider {
     /// 上游请求代理地址（HTTP / SOCKS5），如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_url: Option<String>,
+    /// 内置渠道种类；缺省为纯自定义。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_kind: Option<ChannelKind>,
+    /// 允许未登记模型名原样透传到该 Provider（默认关闭）。
+    #[serde(default)]
+    pub allow_passthrough: bool,
+    /// 已废弃：曾用于在 OpenAI 兼容内嵌套 Chat/Responses；加载时迁移为独立协议。
+    #[serde(default, skip_serializing)]
+    pub openai_upstream_api: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -261,7 +396,7 @@ pub struct AppSettings {
     pub bind_address: String,
     #[serde(default)]
     pub appearance: AppearanceMode,
-    /// 自动归档天数：0 表示不归档，>0 表示删除 N 天前的请求日志明细。
+    /// 自动归档天数：0 表示不归档，>0 表示删除 N 天前的请求详情（消息体等），统计元数据保留。
     #[serde(default)]
     pub archive_after_days: u32,
     /// 是否对请求日志明细启用 zstd 压缩存储。
@@ -424,6 +559,9 @@ pub struct RequestLogEntry {
     /// Time to first token (streaming) or total upstream latency (non-streaming).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttft_ms: Option<u64>,
+    /// 是否仍保留请求详情（消息体等）；归档后为 false。
+    #[serde(default = "default_true")]
+    pub detail_present: bool,
 }
 
 impl RequestLogEntry {
@@ -550,6 +688,10 @@ pub struct UpsertProviderPayload {
     /// 上游请求代理地址（HTTP / SOCKS5），如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_kind: Option<ChannelKind>,
+    #[serde(default)]
+    pub allow_passthrough: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -564,6 +706,12 @@ pub struct ModelTestResult {
     pub ttft_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// 实际探测 URL（含协议规范化后的路径），便于确认是否打到 /v1/...。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_url: Option<String>,
+    /// chat / responses / messages
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -615,6 +763,9 @@ pub struct AppConfig {
     pub project_profiles: Vec<ProjectProfile>,
     #[serde(default)]
     pub manual_profile_id: Option<String>,
+    /// 公开模型 → 上游候选；可由 Provider.models 重建。
+    #[serde(default)]
+    pub model_routes: Vec<ModelRoute>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -701,6 +852,137 @@ pub fn migrate_auto_created_global_default_bindings(config: &mut AppConfig) {
             binding.provider_id = GLOBAL_DEFAULT_BINDING_PROVIDER_ID.to_string();
             binding.model.clear();
         }
+    }
+}
+
+/// 启动时确保 Model-first 数据面可用：重建 model_routes，并从旧 bindings 填充 policy。
+pub fn ensure_model_first_config(config: &mut AppConfig) {
+    migrate_openai_upstream_api_to_protocol(config);
+    rebuild_model_routes(config);
+    for profile in &mut config.project_profiles {
+        migrate_profile_bindings_to_policy(profile);
+    }
+}
+
+/// 将嵌套的 `openai_upstream_api=responses` 迁移为独立协议 `openai_responses`。
+fn migrate_openai_upstream_api_to_protocol(config: &mut AppConfig) {
+    for provider in &mut config.providers {
+        let legacy = provider
+            .openai_upstream_api
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case("responses"))
+            .unwrap_or(false);
+        if legacy && provider.protocol == ProviderProtocol::OpenAiCompatible {
+            provider.protocol = ProviderProtocol::OpenAiResponses;
+        }
+        provider.openai_upstream_api = None;
+    }
+}
+
+/// 从各 Provider 的已发布模型重建公开 ModelRoute（同名合并为多候选）。
+pub fn rebuild_model_routes(config: &mut AppConfig) {
+    let mut by_public: HashMap<String, Vec<RouteCandidate>> = HashMap::new();
+
+    for provider in &config.providers {
+        for (idx, alias) in provider.models.iter().enumerate() {
+            if !alias.published {
+                continue;
+            }
+            let public_id = alias.registry_id.clone();
+            let upstream = alias
+                .effective_upstream_id(&config.model_registry)
+                .to_string();
+            let candidate = RouteCandidate {
+                provider_id: provider.id.clone(),
+                upstream_model: upstream,
+                priority: idx as u32,
+            };
+            by_public
+                .entry(public_id)
+                .or_default()
+                .push(candidate.clone());
+
+            // Claude tier 发现 ID 也作为公开别名路由到同一 candidate
+            if let Some(tier) = &alias.tier {
+                let discovery = tier.discovery_id().to_string();
+                if discovery != alias.registry_id {
+                    let mut c = candidate;
+                    c.priority = idx as u32 + 1000;
+                    by_public.entry(discovery).or_default().push(c);
+                }
+            }
+        }
+    }
+
+    let mut routes: Vec<ModelRoute> = by_public
+        .into_iter()
+        .map(|(public_id, mut candidates)| {
+            candidates.sort_by_key(|c| c.priority);
+            ModelRoute {
+                public_id,
+                candidates,
+            }
+        })
+        .collect();
+    routes.sort_by(|a, b| a.public_id.cmp(&b.public_id));
+    config.model_routes = routes;
+}
+
+fn migrate_profile_bindings_to_policy(profile: &mut ProjectProfile) {
+    let policy_empty = profile.policy.default_model.is_none()
+        && profile.policy.allowlist.is_empty()
+        && profile.policy.pin_provider.is_none();
+    if !policy_empty {
+        return;
+    }
+
+    let preferred = ["codex", "claude-code", "default"];
+    let binding = preferred
+        .iter()
+        .find_map(|k| profile.bindings.get(*k))
+        .or_else(|| profile.bindings.values().next());
+
+    let Some(binding) = binding else {
+        return;
+    };
+
+    if !binding.model.trim().is_empty() {
+        profile.policy.default_model = Some(binding.model.clone());
+    }
+
+    if !is_global_default_binding_provider(&binding.provider_id) {
+        profile.policy.pin_provider = Some(binding.provider_id.clone());
+    }
+}
+
+impl WorkspacePolicy {
+    /// 解析当前请求应使用的模型名（请求体优先）。
+    pub fn resolve_requested_model(&self, requested: &str, global_default: &str) -> String {
+        if !requested.is_empty() && requested != "unknown" {
+            return requested.to_string();
+        }
+        if let Some(m) = self.default_model.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            return m.to_string();
+        }
+        global_default.to_string()
+    }
+
+    /// allowlist 为空表示全开放；否则要求 public_id 或其前缀匹配。
+    pub fn allows(&self, public_id: &str) -> bool {
+        if self.allowlist.is_empty() {
+            return true;
+        }
+        self.allowlist.iter().any(|entry| {
+            let pat = entry.trim();
+            if pat.is_empty() {
+                return false;
+            }
+            if let Some(prefix) = pat.strip_suffix('*') {
+                public_id.starts_with(prefix)
+            } else {
+                public_id == pat
+            }
+        })
     }
 }
 
@@ -795,7 +1077,12 @@ pub struct ProjectProfile {
     #[serde(default)]
     pub project_dir: Option<String>,
     pub match_rule: MatchRule,
+    /// 旧版按 client 绑定；迁移后由 policy 主导，仍保留以兼容 UI/配置。
+    #[serde(default)]
     pub bindings: HashMap<String, ClientBinding>,
+    /// 项目级模型策略（Model-first 主路径）。
+    #[serde(default)]
+    pub policy: WorkspacePolicy,
     pub enabled: bool,
     #[serde(default)]
     pub auto_created: bool,
@@ -808,7 +1095,10 @@ pub struct UpsertProjectProfilePayload {
     #[serde(default)]
     pub project_dir: Option<String>,
     pub match_rule: MatchRule,
+    #[serde(default)]
     pub bindings: HashMap<String, ClientBinding>,
+    #[serde(default)]
+    pub policy: WorkspacePolicy,
     pub enabled: bool,
 }
 
@@ -848,6 +1138,7 @@ pub struct RouteContext {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedRoute {
     pub provider_id: String,
+    /// 发给上游的模型名（与 upstream_model 一致，兼容旧日志字段）。
     pub model: String,
     pub profile_id: Option<String>,
     pub profile_name: Option<String>,
@@ -857,6 +1148,12 @@ pub struct ResolvedRoute {
     pub client_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// 对外公开模型 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_model: Option<String>,
+    /// 实际上游模型名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

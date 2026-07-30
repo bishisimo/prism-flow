@@ -16,6 +16,7 @@ use crate::gateway::adapter::{
     inbound_for_shape, outbound_for_protocol, same_protocol_passthrough, InboundAdapter,
     OutboundAdapter,
 };
+use crate::gateway::adapter::url::openai_responses_url;
 use crate::gateway::proxy::ProxyMetrics;
 use crate::gateway::stream_error::{
     attach_tracker, build_upstream_error_json_response, classify_upstream_error,
@@ -40,8 +41,23 @@ pub async fn forward(
         ClientShape::AnthropicMessages => StreamErrorFormat::AnthropicMessages,
     };
 
+    // Codex Responses → OpenAI Responses：同形透传（只改 model）。
+    if shape == ClientShape::Responses && *protocol == ProviderProtocol::OpenAiResponses {
+        return responses_openai_responses_passthrough(
+            client,
+            base_url,
+            api_key,
+            body,
+            mapped_model,
+            stream,
+            error_format,
+            metrics,
+        )
+        .await;
+    }
+
     // 同协议透传：仍归一 Instruction 角色（Chat 侧 developer→system）
-    if same_protocol_passthrough(shape, protocol) && shape != ClientShape::Responses {
+    if same_protocol_passthrough(shape, protocol) {
         return passthrough_with_role_normalize(
             client,
             shape,
@@ -114,6 +130,55 @@ pub async fn forward(
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(encoded))
         .unwrap_or_else(|_| Response::new(Body::empty())))
+}
+
+/// Responses 客户端 → OpenAI `/v1/responses` 上游：改写 model 后原样转发。
+async fn responses_openai_responses_passthrough(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    body: &Value,
+    mapped_model: &str,
+    stream: bool,
+    error_format: StreamErrorFormat,
+    metrics: Option<&mut ProxyMetrics>,
+) -> Result<Response, AppError> {
+    let mut upstream_body = body.clone();
+    if let Some(obj) = upstream_body.as_object_mut() {
+        obj.insert("model".into(), Value::String(mapped_model.to_string()));
+        obj.insert("stream".into(), Value::Bool(stream));
+    }
+
+    let url = openai_responses_url(base_url);
+    let connect_start = Instant::now();
+    let upstream = match client
+        .post(&url)
+        .header("Authorization", format!("Bearer {api_key}"))
+        .header("Content-Type", "application/json")
+        .body(serde_json::to_vec(&upstream_body)?)
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            let detail = classify_upstream_error(&err.to_string(), Some(base_url));
+            return Ok(build_upstream_error_json_response(error_format, &detail));
+        }
+    };
+    let connect_ms = connect_start.elapsed().as_millis() as u64;
+    if let Some(m) = metrics {
+        m.upstream_connect_ms = connect_ms;
+    }
+
+    passthrough_response(
+        upstream,
+        stream,
+        error_format,
+        base_url,
+        connect_start,
+        ClientShape::Responses,
+    )
+    .await
 }
 
 async fn passthrough_with_role_normalize(

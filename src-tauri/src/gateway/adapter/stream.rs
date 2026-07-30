@@ -720,6 +720,168 @@ impl StreamEncoder for AnthropicStreamEncoder {
     }
 }
 
+/// OpenAI Responses SSE → StreamEvent（供 Chat/Anthropic 客户端经 IR 消费 Responses 上游时使用）。
+pub struct ResponsesStreamDecoder {
+    sse_buffer: SseBuffer,
+    started: bool,
+    finished: bool,
+    next_tool_index: u32,
+    tool_id_to_index: std::collections::HashMap<String, u32>,
+    #[allow(dead_code)]
+    model: String,
+}
+
+impl ResponsesStreamDecoder {
+    pub fn new(model: String) -> Self {
+        Self {
+            sse_buffer: SseBuffer::default(),
+            started: false,
+            finished: false,
+            next_tool_index: 0,
+            tool_id_to_index: std::collections::HashMap::new(),
+            model,
+        }
+    }
+
+    fn process_event(&mut self, event: &Value) -> Vec<StreamEvent> {
+        let mut out = Vec::new();
+        let event_type = event.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        match event_type {
+            "response.created" | "response.in_progress" => {
+                if !self.started {
+                    out.push(StreamEvent::MessageStart);
+                    self.started = true;
+                }
+            }
+            "response.output_text.delta" => {
+                if !self.started {
+                    out.push(StreamEvent::MessageStart);
+                    self.started = true;
+                }
+                if let Some(text) = event.get("delta").and_then(|v| v.as_str()) {
+                    if !text.is_empty() {
+                        out.push(StreamEvent::TextDelta(text.to_string()));
+                    }
+                }
+            }
+            "response.output_item.added" => {
+                if !self.started {
+                    out.push(StreamEvent::MessageStart);
+                    self.started = true;
+                }
+                if let Some(item) = event.get("item") {
+                    if item.get("type").and_then(|v| v.as_str()) == Some("function_call") {
+                        let call_id = item
+                            .get("call_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let index = *self.tool_id_to_index.entry(call_id.clone()).or_insert_with(|| {
+                            let idx = self.next_tool_index;
+                            self.next_tool_index += 1;
+                            idx
+                        });
+                        out.push(StreamEvent::ToolCallStart {
+                            index,
+                            id: call_id,
+                            name: item
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                        });
+                    }
+                }
+            }
+            "response.function_call_arguments.delta" => {
+                let item_id = event.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+                let index = self
+                    .tool_id_to_index
+                    .get(item_id)
+                    .copied()
+                    .or_else(|| {
+                        // call_id 可能与 item_id 不同；用下一个索引兜底
+                        None
+                    });
+                if let Some(index) = index {
+                    if let Some(delta) = event.get("delta").and_then(|v| v.as_str()) {
+                        out.push(StreamEvent::ToolCallArgumentsDelta {
+                            index,
+                            arguments: delta.to_string(),
+                        });
+                    }
+                }
+            }
+            "response.completed" => {
+                self.finished = true;
+                if let Some(usage) = event.pointer("/response/usage") {
+                    out.push(StreamEvent::Usage(UsageIr {
+                        input_tokens: usage
+                            .get("input_tokens")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                        output_tokens: usage
+                            .get("output_tokens")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                    }));
+                }
+                out.push(StreamEvent::MessageEnd {
+                    finish_reason: FinishReason::Stop,
+                });
+            }
+            "error" => {
+                let message = event
+                    .pointer("/error/message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("upstream error");
+                out.push(StreamEvent::Error {
+                    message: message.to_string(),
+                });
+            }
+            _ => {}
+        }
+        out
+    }
+}
+
+impl StreamDecoder for ResponsesStreamDecoder {
+    fn push_chunk(&mut self, chunk: &[u8]) -> Vec<StreamEvent> {
+        let lines = self.sse_buffer.push(chunk);
+        let mut out = Vec::new();
+        for line in lines {
+            if self.finished {
+                break;
+            }
+            match line {
+                SseDataLine::Json(payload) => {
+                    if let Ok(value) = serde_json::from_str::<Value>(&payload) {
+                        out.extend(self.process_event(&value));
+                    }
+                }
+                SseDataLine::Done => {
+                    self.finished = true;
+                    out.push(StreamEvent::MessageEnd {
+                        finish_reason: FinishReason::Stop,
+                    });
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn drain_finish(&mut self) -> Vec<StreamEvent> {
+        if self.finished {
+            return Vec::new();
+        }
+        self.finished = true;
+        vec![StreamEvent::MessageEnd {
+            finish_reason: FinishReason::Stop,
+        }]
+    }
+}
+
 /// StreamEvent → Responses API SSE。
 pub struct ResponsesStreamEncoder {
     model: String,
@@ -728,7 +890,9 @@ pub struct ResponsesStreamEncoder {
     message_item_id: String,
     output_index: u32,
     text_started: bool,
-    tool_items: std::collections::HashMap<u32, (String, String, String, u32, bool)>,
+    text_content: String,
+    /// index → (item_id, call_id, name, output_index, started, arguments)
+    tool_items: std::collections::HashMap<u32, (String, String, String, u32, bool, String)>,
     finished: bool,
     input_tokens: u64,
     output_tokens: u64,
@@ -743,6 +907,7 @@ impl ResponsesStreamEncoder {
             message_item_id: format!("msg_{}", Uuid::new_v4()),
             output_index: 0,
             text_started: false,
+            text_content: String::new(),
             tool_items: std::collections::HashMap::new(),
             finished: false,
             input_tokens: 0,
@@ -776,6 +941,32 @@ impl ResponsesStreamEncoder {
                 }),
             ),
         ]
+    }
+
+    fn build_completed_output(&self) -> Vec<Value> {
+        let mut output = Vec::new();
+        if self.text_started {
+            output.push(json!({
+                "type": "message",
+                "id": self.message_item_id,
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": self.text_content}],
+            }));
+        }
+        let mut tools: Vec<_> = self.tool_items.values().cloned().collect();
+        tools.sort_by_key(|(_, _, _, output_index, _, _)| *output_index);
+        for (item_id, call_id, name, _, _, arguments) in tools {
+            output.push(json!({
+                "type": "function_call",
+                "id": item_id,
+                "call_id": call_id,
+                "name": name,
+                "arguments": arguments,
+                "status": "completed",
+            }));
+        }
+        output
     }
 }
 
@@ -815,6 +1006,7 @@ impl StreamEncoder for ResponsesStreamEncoder {
                     ));
                     self.text_started = true;
                 }
+                self.text_content.push_str(text);
                 out.push(format_responses_event(
                     "response.output_text.delta",
                     &json!({
@@ -831,7 +1023,11 @@ impl StreamEncoder for ResponsesStreamEncoder {
                     out.extend(self.emit_created());
                     self.started = true;
                 }
-                let output_index = self.output_index + 1 + index;
+                let output_index = if self.text_started {
+                    self.output_index + 1 + index
+                } else {
+                    *index
+                };
                 let item_id = format!("fc_{}", Uuid::new_v4());
                 let call_id = if id.is_empty() {
                     format!("call_{}", Uuid::new_v4())
@@ -846,6 +1042,7 @@ impl StreamEncoder for ResponsesStreamEncoder {
                         name.clone(),
                         output_index,
                         true,
+                        String::new(),
                     ),
                 );
                 out.push(format_responses_event(
@@ -865,7 +1062,7 @@ impl StreamEncoder for ResponsesStreamEncoder {
                 ));
             }
             StreamEvent::ToolCallArgumentsDelta { index, arguments } => {
-                if let Some((item_id, call_id, name, output_index, started)) =
+                if let Some((item_id, call_id, name, output_index, started, args)) =
                     self.tool_items.get_mut(index)
                 {
                     if !*started {
@@ -887,6 +1084,7 @@ impl StreamEncoder for ResponsesStreamEncoder {
                         *started = true;
                     }
                     if !arguments.is_empty() {
+                        args.push_str(arguments);
                         out.push(format_responses_event(
                             "response.function_call_arguments.delta",
                             &json!({
@@ -901,6 +1099,64 @@ impl StreamEncoder for ResponsesStreamEncoder {
             }
             StreamEvent::MessageEnd { .. } => {
                 self.finished = true;
+
+                if self.text_started {
+                    out.push(format_responses_event(
+                        "response.output_text.done",
+                        &json!({
+                            "type": "response.output_text.done",
+                            "item_id": self.message_item_id,
+                            "output_index": self.output_index,
+                            "content_index": 0,
+                            "text": self.text_content,
+                        }),
+                    ));
+                    out.push(format_responses_event(
+                        "response.output_item.done",
+                        &json!({
+                            "type": "response.output_item.done",
+                            "output_index": self.output_index,
+                            "item": {
+                                "type": "message",
+                                "id": self.message_item_id,
+                                "role": "assistant",
+                                "status": "completed",
+                                "content": [{"type": "output_text", "text": self.text_content}],
+                            }
+                        }),
+                    ));
+                }
+
+                let mut tools: Vec<_> = self.tool_items.values().cloned().collect();
+                tools.sort_by_key(|(_, _, _, output_index, _, _)| *output_index);
+                for (item_id, call_id, name, output_index, _, arguments) in &tools {
+                    out.push(format_responses_event(
+                        "response.function_call_arguments.done",
+                        &json!({
+                            "type": "response.function_call_arguments.done",
+                            "item_id": item_id,
+                            "output_index": output_index,
+                            "arguments": arguments,
+                        }),
+                    ));
+                    out.push(format_responses_event(
+                        "response.output_item.done",
+                        &json!({
+                            "type": "response.output_item.done",
+                            "output_index": output_index,
+                            "item": {
+                                "type": "function_call",
+                                "id": item_id,
+                                "call_id": call_id,
+                                "name": name,
+                                "arguments": arguments,
+                                "status": "completed",
+                            }
+                        }),
+                    ));
+                }
+
+                let output = self.build_completed_output();
                 out.push(format_responses_event(
                     "response.completed",
                     &json!({
@@ -910,7 +1166,7 @@ impl StreamEncoder for ResponsesStreamEncoder {
                             "object": "response",
                             "status": "completed",
                             "model": self.model,
-                            "output": [],
+                            "output": output,
                             "usage": {
                                 "input_tokens": self.input_tokens,
                                 "output_tokens": self.output_tokens.max(1),

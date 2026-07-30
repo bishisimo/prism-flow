@@ -79,20 +79,23 @@ fn parse_usage_object(usage: &Value) -> Option<TokenUsage> {
         .get("output_tokens")
         .or_else(|| usage.get("completion_tokens"))
         .and_then(|v| v.as_u64())?;
+    // Anthropic: cache_read_input_tokens
+    // Chat Completions: prompt_tokens_details.cached_tokens
+    // Responses: input_tokens_details.cached_tokens
     let cache_read = usage
         .get("cache_read_input_tokens")
         .and_then(|v| v.as_u64())
-        .or_else(|| {
-            usage
-                .get("prompt_tokens_details")
-                .and_then(|d| d.get("cached_tokens"))
-                .and_then(|v| v.as_u64())
-        })
+        .or_else(|| details_cached_tokens(usage, "prompt_tokens_details"))
+        .or_else(|| details_cached_tokens(usage, "input_tokens_details"))
         .unwrap_or(0);
 
+    // Anthropic: cache_creation_input_tokens
+    // Chat Completions / Responses (GPT-5.6+): *.cache_write_tokens
     let cache_write = usage
         .get("cache_creation_input_tokens")
         .and_then(|v| v.as_u64())
+        .or_else(|| details_u64(usage, "prompt_tokens_details", "cache_write_tokens"))
+        .or_else(|| details_u64(usage, "input_tokens_details", "cache_write_tokens"))
         .unwrap_or(0);
 
     let total = usage
@@ -110,6 +113,17 @@ fn parse_usage_object(usage: &Value) -> Option<TokenUsage> {
         }
         .normalize(),
     )
+}
+
+fn details_cached_tokens(usage: &Value, details_key: &str) -> Option<u64> {
+    details_u64(usage, details_key, "cached_tokens")
+}
+
+fn details_u64(usage: &Value, details_key: &str, field: &str) -> Option<u64> {
+    usage
+        .get(details_key)
+        .and_then(|d| d.get(field))
+        .and_then(|v| v.as_u64())
 }
 
 const MAX_TEXT_LEN: usize = 100_000;
@@ -490,6 +504,46 @@ mod tests {
         });
         let usage = extract_usage_from_value(&body).unwrap();
         assert_eq!(usage.cache_read_tokens, 40);
+    }
+
+    #[test]
+    fn parses_responses_input_tokens_details_cache() {
+        let body = json!({
+            "type": "response.completed",
+            "response": {
+                "usage": {
+                    "input_tokens": 2006,
+                    "output_tokens": 300,
+                    "total_tokens": 2306,
+                    "input_tokens_details": {
+                        "cached_tokens": 1920,
+                        "cache_write_tokens": 64
+                    }
+                }
+            }
+        });
+        let usage = extract_usage_from_value(&body).unwrap();
+        assert_eq!(usage.input_tokens, 2006);
+        assert_eq!(usage.cache_read_tokens, 1920);
+        assert_eq!(usage.cache_write_tokens, 64);
+    }
+
+    #[test]
+    fn parses_chat_completions_cache_write_tokens() {
+        let body = json!({
+            "usage": {
+                "prompt_tokens": 2006,
+                "completion_tokens": 300,
+                "total_tokens": 2306,
+                "prompt_tokens_details": {
+                    "cached_tokens": 1920,
+                    "cache_write_tokens": 0
+                }
+            }
+        });
+        let usage = extract_usage_from_value(&body).unwrap();
+        assert_eq!(usage.cache_read_tokens, 1920);
+        assert_eq!(usage.cache_write_tokens, 0);
     }
 
     #[test]

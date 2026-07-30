@@ -6,8 +6,6 @@ import { useNavigation } from "../composables/useNavigation";
 import {
   defaultModelForClient,
   GLOBAL_DEFAULT_BINDING_PROVIDER_ID,
-  isGlobalDefaultBindingProvider,
-  modelOptionsForProvider,
 } from "../providerPresets";
 import type {
   ProjectProfile,
@@ -32,8 +30,16 @@ const form = reactive<UpsertProjectProfilePayload>({
     codex: { provider_id: "", model: "gpt-4o" },
     "claude-code": { provider_id: "", model: "default" },
   },
+  policy: {
+    default_model: "gpt-4o",
+    allowlist: [],
+    pin_provider: null,
+  },
   enabled: true,
 });
+
+const allowlistText = ref("");
+const showAdvancedPin = ref(false);
 
 const clientKeys = ["claude-code", "codex", "default"] as const;
 
@@ -48,17 +54,6 @@ const pageTitle = computed(() => (isEditing.value ? "编辑项目配置" : "新�
 
 const enabledProviders = computed(() => providers.value.filter((p) => p.enabled));
 
-function providerById(id: string) {
-  return providers.value.find((p) => p.id === id);
-}
-
-function bindingModelOptions(providerId: string) {
-  if (isGlobalDefaultBindingProvider(providerId)) {
-    return [];
-  }
-  return modelOptionsForProvider(providerById(providerId));
-}
-
 function slugifyProfileId(name: string) {
   return name
     .trim()
@@ -70,29 +65,6 @@ function slugifyProfileId(name: string) {
 
 function profileIdPattern(id: string) {
   return /^[a-zA-Z0-9_-]+$/.test(id);
-}
-
-function onBindingProviderChange(client: (typeof clientKeys)[number]) {
-  const providerId = form.bindings[client].provider_id;
-  if (isGlobalDefaultBindingProvider(providerId)) {
-    form.bindings[client].model = "";
-    return;
-  }
-  const provider = providerById(providerId);
-  form.bindings[client].model = defaultModelForClient(client, provider);
-}
-
-function ensureBindingModel(client: (typeof clientKeys)[number]) {
-  if (isGlobalDefaultBindingProvider(form.bindings[client].provider_id)) {
-    return;
-  }
-  const options = bindingModelOptions(form.bindings[client].provider_id);
-  if (!options.length) {
-    return;
-  }
-  if (!options.some((option) => option.value === form.bindings[client].model)) {
-    form.bindings[client].model = options[0].value;
-  }
 }
 
 function resetCreateForm() {
@@ -116,6 +88,13 @@ function resetCreateForm() {
       model: defaultModelForClient("claude-code", first),
     },
   };
+  form.policy = {
+    default_model: defaultModelForClient("default", first),
+    allowlist: [],
+    pin_provider: null,
+  };
+  allowlistText.value = "";
+  showAdvancedPin.value = false;
   form.enabled = true;
   saveError.value = "";
 }
@@ -140,10 +119,18 @@ function applyProfile(profile: ProjectProfile) {
       model: "default",
     },
   };
+  form.policy = {
+    default_model:
+      profile.policy?.default_model ??
+      profile.bindings.codex?.model ??
+      profile.bindings.default?.model ??
+      "gpt-4o",
+    allowlist: [...(profile.policy?.allowlist ?? [])],
+    pin_provider: profile.policy?.pin_provider ?? null,
+  };
+  allowlistText.value = (form.policy.allowlist ?? []).join("\n");
+  showAdvancedPin.value = Boolean(form.policy.pin_provider);
   form.enabled = profile.enabled;
-  for (const key of clientKeys) {
-    ensureBindingModel(key);
-  }
   saveError.value = "";
 }
 
@@ -210,17 +197,8 @@ function validateForm() {
     return "路由 ID 已存在";
   }
 
-  for (const key of clientKeys) {
-    const binding = form.bindings[key];
-    if (!binding.provider_id) {
-      return `请为 ${clientLabels[key]} 选择 Provider`;
-    }
-    if (
-      !isGlobalDefaultBindingProvider(binding.provider_id) &&
-      !binding.model.trim()
-    ) {
-      return `请为 ${clientLabels[key]} 选择或填写模型`;
-    }
+  if (!form.policy?.default_model?.trim()) {
+    return "请填写默认公开模型";
   }
   return "";
 }
@@ -233,10 +211,33 @@ async function saveProfile() {
   }
   saveError.value = "";
 
+  const allowlist = allowlistText.value
+    .split(/[\n,]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const defaultModel = form.policy?.default_model?.trim() || "gpt-4o";
+  // 同步旧 bindings，保持兼容
+  for (const key of clientKeys) {
+    form.bindings[key] = {
+      provider_id:
+        form.policy?.pin_provider?.trim() ||
+        GLOBAL_DEFAULT_BINDING_PROVIDER_ID,
+      model: defaultModel,
+    };
+  }
+
   const payload: UpsertProjectProfilePayload = {
     ...form,
     id: form.id ?? (formRoutingId.value.trim() || slugifyProfileId(form.name)),
     project_dir: form.project_dir?.trim() || null,
+    policy: {
+      default_model: defaultModel,
+      allowlist,
+      pin_provider: showAdvancedPin.value
+        ? form.policy?.pin_provider?.trim() || null
+        : null,
+    },
   };
 
   try {
@@ -312,7 +313,43 @@ onMounted(() => {
     </p>
     <p v-else class="field-hint">留空则根据名称自动生成。</p>
 
-    <div class="section-label">3. Provider / 模型绑定</div>
+    <div class="section-label">3. 模型策略（Model-first）</div>
+    <p class="hint-text">
+      按项目设置默认公开模型与允许列表；上游渠道由全局 ModelRoute 自动选择。需要钉死某渠道时再展开高级选项。
+    </p>
+    <div class="form-grid">
+      <label>
+        默认公开模型
+        <input
+          v-model="form.policy!.default_model"
+          placeholder="例如：gpt-4o / claude-sonnet / deepseek-chat"
+        />
+      </label>
+      <label>
+        允许列表（可选，每行一个，支持前缀*）
+        <textarea
+          v-model="allowlistText"
+          rows="3"
+          placeholder="留空=全部开放&#10;claude-*&#10;gpt-4o"
+        />
+      </label>
+    </div>
+    <label class="checkbox-row" style="margin: 12px 0">
+      <input v-model="showAdvancedPin" type="checkbox" />
+      高级：钉死到指定 Provider
+    </label>
+    <label v-if="showAdvancedPin">
+      pin_provider
+      <select v-model="form.policy!.pin_provider">
+        <option :value="null">不钉死</option>
+        <option v-for="p in enabledProviders" :key="p.id" :value="p.id">
+          {{ p.name }}
+        </option>
+      </select>
+    </label>
+
+    <details class="legacy-bindings">
+      <summary>兼容：按客户端查看旧 Binding（保存时由策略同步）</summary>
     <table class="binding-table">
       <thead>
         <tr>
@@ -328,50 +365,15 @@ onMounted(() => {
             <div class="client-key">{{ key }}</div>
           </td>
           <td>
-            <select
-              v-model="form.bindings[key].provider_id"
-              class="binding-select"
-              @change="onBindingProviderChange(key)"
-            >
-              <option disabled value="">选择 Provider</option>
-              <option :value="GLOBAL_DEFAULT_BINDING_PROVIDER_ID">
-                全局默认（跟随切换）
-              </option>
-              <option v-for="p in enabledProviders" :key="p.id" :value="p.id">
-                {{ p.name }}
-              </option>
-            </select>
+            <code>{{ form.bindings[key].provider_id || "—" }}</code>
           </td>
           <td>
-            <span
-              v-if="isGlobalDefaultBindingProvider(form.bindings[key].provider_id)"
-              class="binding-follow-hint"
-            >
-              跟随全局默认模型
-            </span>
-            <select
-              v-else-if="bindingModelOptions(form.bindings[key].provider_id).length"
-              v-model="form.bindings[key].model"
-              class="binding-select"
-            >
-              <option
-                v-for="option in bindingModelOptions(form.bindings[key].provider_id)"
-                :key="option.value"
-                :value="option.value"
-              >
-                {{ option.label }}
-              </option>
-            </select>
-            <input
-              v-else
-              v-model="form.bindings[key].model"
-              class="binding-input"
-              placeholder="模型 ID 或别名"
-            />
+            <code>{{ form.bindings[key].model || "—" }}</code>
           </td>
         </tr>
       </tbody>
     </table>
+    </details>
 
     <label class="checkbox-row" style="margin-top: 12px">
       <input v-model="form.enabled" type="checkbox" />

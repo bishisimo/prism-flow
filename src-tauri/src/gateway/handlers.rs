@@ -19,7 +19,7 @@ use crate::state::SharedState;
 
 use super::context::route_context_from_headers;
 use super::log_capture;
-use super::models::{anthropic_discovery_model_list, openai_model_list};
+use super::models::{anthropic_discovery_model_list, openai_model_list_from_config};
 use super::proxy::ProxyMetrics;
 use super::response_log;
 
@@ -58,11 +58,10 @@ struct DiagnosticsQuery {
 }
 
 async fn list_models(State(state): State<SharedState>) -> Result<impl IntoResponse, AppError> {
-    let registry = state.model_registry();
-    let providers = state.list_providers();
-    let count = providers.iter().filter(|p| p.enabled).count();
+    let config_snapshot = state.config.read(|c| c.clone());
+    let count = config_snapshot.providers.iter().filter(|p| p.enabled).count();
     tracing::debug!(path = "/v1/models", providers = count, "model list requested");
-    Ok(axum::Json(openai_model_list(&providers, &registry)))
+    Ok(axum::Json(openai_model_list_from_config(&config_snapshot)))
 }
 
 async fn list_anthropic_models(
@@ -96,7 +95,10 @@ async fn chat_completions(
     let (model, stream) = parse_openai_body(&body)?;
     let (route, provider) = state.resolve_route(&ctx, &model)?;
     let api_key = state.provider_api_key(&provider.id)?;
-    let mapped_model = state.map_model(&provider, &route.model);
+    let mapped_model = route
+        .upstream_model
+        .clone()
+        .unwrap_or_else(|| state.map_model(&provider, &route.model));
 
     tracing::debug!(
         path = "/v1/chat/completions",
@@ -105,6 +107,7 @@ async fn chat_completions(
         workspace = %ctx.workspace.as_deref().unwrap_or("-"),
         profile = %route.profile_id.as_deref().unwrap_or("-"),
         provider = %provider.name,
+        public_model = %route.public_model.as_deref().unwrap_or("-"),
         requested_model = %model,
         mapped_model = %mapped_model,
         stream,
@@ -160,7 +163,10 @@ async fn responses_create(
     let (model, stream) = parse_responses_body(&body)?;
     let (route, provider) = state.resolve_route(&ctx, &model)?;
     let api_key = state.provider_api_key(&provider.id)?;
-    let mapped_model = state.map_model(&provider, &route.model);
+    let mapped_model = route
+        .upstream_model
+        .clone()
+        .unwrap_or_else(|| state.map_model(&provider, &route.model));
 
     tracing::debug!(
         path = "/v1/responses",
@@ -169,6 +175,7 @@ async fn responses_create(
         workspace = %ctx.workspace.as_deref().unwrap_or("-"),
         profile = %route.profile_id.as_deref().unwrap_or("-"),
         provider = %provider.name,
+        public_model = %route.public_model.as_deref().unwrap_or("-"),
         requested_model = %model,
         mapped_model = %mapped_model,
         stream,
@@ -219,7 +226,10 @@ async fn anthropic_messages(
     let (model, stream) = parse_anthropic_body(&body)?;
     let (route, provider) = state.resolve_route(&ctx, &model)?;
     let api_key = state.provider_api_key(&provider.id)?;
-    let mapped_model = state.map_model(&provider, &model);
+    let mapped_model = route
+        .upstream_model
+        .clone()
+        .unwrap_or_else(|| state.map_model(&provider, &route.model));
 
     tracing::debug!(
         path = "/anthropic/v1/messages",
@@ -228,6 +238,7 @@ async fn anthropic_messages(
         workspace = %ctx.workspace.as_deref().unwrap_or("-"),
         profile = %route.profile_id.as_deref().unwrap_or("-"),
         provider = %provider.name,
+        public_model = %route.public_model.as_deref().unwrap_or("-"),
         requested_model = %model,
         mapped_model = %mapped_model,
         stream,
@@ -361,6 +372,7 @@ fn build_log_entry(
         is_multi_turn: detail.analysis.is_multi_turn,
         upstream_connect_ms: Some(proxy_metrics.upstream_connect_ms),
         ttft_ms: None, // set by wrap_streaming_response background task for streaming
+        detail_present: true,
     }
 }
 

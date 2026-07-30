@@ -28,7 +28,7 @@ const menuItems: {
   { id: "appearance", label: "外观", desc: "主题与配色" },
   { id: "gateway", label: "Gateway", desc: "地址与启动" },
   { id: "vault", label: "安全与凭证", desc: "API Key 加密" },
-  { id: "archive", label: "日志归档", desc: "清理过期日志" },
+  { id: "archive", label: "日志归档", desc: "清理过期请求详情" },
   { id: "storage", label: "数据存储", desc: "文件位置" },
 ];
 

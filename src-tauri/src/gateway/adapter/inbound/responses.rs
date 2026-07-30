@@ -201,6 +201,29 @@ fn convert_responses_input(input: Option<&Value>, messages: &mut Vec<MessageIr>)
                                 .map(str::to_string),
                         });
                     }
+                    "reasoning" => {
+                        // 上游 Anthropic/Chat 无独立 reasoning item；有摘要文本时并入 Instruction。
+                        let summary = item
+                            .get("summary")
+                            .and_then(|v| v.as_array())
+                            .map(|parts| {
+                                parts
+                                    .iter()
+                                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            })
+                            .unwrap_or_default();
+                        if !summary.is_empty() {
+                            messages.push(MessageIr {
+                                role: Role::Instruction,
+                                content: ContentIr::Text(summary),
+                                tool_calls: Vec::new(),
+                                tool_call_id: None,
+                            });
+                        }
+                    }
+                    // item_reference / 未知类型：跳过，避免打断多轮
                     _ => {}
                 }
             }

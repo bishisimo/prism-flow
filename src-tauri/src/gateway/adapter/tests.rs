@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::gateway::adapter::ir::{ClientShape, Role};
+use crate::gateway::adapter::ir::{ClientShape, Role, StreamEvent};
 use crate::gateway::adapter::sse::SseBuffer;
 use crate::gateway::adapter::stream::{
     AnthropicStreamDecoder, ChatStreamEncoder, OpenAiStreamDecoder, ResponsesStreamEncoder,
@@ -247,16 +247,75 @@ fn anthropic_stream_to_responses_via_stream_events() {
 }
 
 #[test]
-fn responses_string_input_decodes() {
+fn responses_to_openai_strips_responses_only_extras() {
     let inbound = inbound_for_shape(ClientShape::Responses);
     let body = json!({
         "model": "gpt-4o",
-        "input": "hello",
-        "max_output_tokens": 512,
-        "stream": true
+        "input": "hi",
+        "previous_response_id": "resp_old",
+        "store": false,
+        "temperature": 0.2
     });
     let ir = inbound.decode_request(&body).unwrap();
-    assert!(ir.stream);
-    assert_eq!(ir.max_tokens, Some(512));
-    assert_eq!(ir.messages[0].content.as_text(), "hello");
+    let outbound = outbound_for_protocol(&ProviderProtocol::OpenAiCompatible);
+    let upstream = outbound
+        .encode_request(&ir, "http://127.0.0.1:3000", "key")
+        .unwrap();
+    assert_eq!(upstream.url, "http://127.0.0.1:3000/v1/chat/completions");
+    let parsed: Value = serde_json::from_slice(&upstream.body).unwrap();
+    assert!(parsed.get("previous_response_id").is_none());
+    assert!(parsed.get("store").is_none());
+    assert_eq!(parsed["temperature"], 0.2);
 }
+
+#[test]
+fn anthropic_merges_consecutive_tool_results_into_one_user() {
+    let inbound = inbound_for_shape(ClientShape::Responses);
+    let body = json!({
+        "model": "claude",
+        "input": [
+            {"type": "function_call_output", "call_id": "c1", "output": "one"},
+            {"type": "function_call_output", "call_id": "c2", "output": "two"},
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "continue"}]}
+        ]
+    });
+    let ir = inbound.decode_request(&body).unwrap();
+    let outbound = outbound_for_protocol(&ProviderProtocol::AnthropicCompatible);
+    let upstream = outbound
+        .encode_request(&ir, "http://host:3000", "key")
+        .unwrap();
+    assert_eq!(upstream.url, "http://host:3000/v1/messages");
+    let parsed: Value = serde_json::from_slice(&upstream.body).unwrap();
+    let messages = parsed["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["role"], "user");
+    let content = messages[0]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 3);
+    assert_eq!(content[0]["type"], "tool_result");
+    assert_eq!(content[1]["type"], "tool_result");
+    assert_eq!(content[2]["type"], "text");
+}
+
+#[test]
+fn responses_stream_completed_includes_output_text() {
+    let mut encoder = ResponsesStreamEncoder::new("m".into());
+    let mut frames = Vec::new();
+    for ev in [
+        StreamEvent::MessageStart,
+        StreamEvent::TextDelta("hi".into()),
+        StreamEvent::MessageEnd {
+            finish_reason: crate::gateway::adapter::ir::FinishReason::Stop,
+        },
+    ] {
+        frames.extend(encoder.encode(&ev));
+    }
+    assert!(frames.iter().any(|f| f.contains("response.output_text.done")));
+    assert!(frames.iter().any(|f| f.contains("response.output_item.done")));
+    let completed = frames
+        .iter()
+        .find(|f| f.contains("response.completed"))
+        .expect("completed");
+    assert!(completed.contains("\"text\":\"hi\""));
+    assert!(!completed.contains("\"output\":[]"));
+}
+

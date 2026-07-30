@@ -1,8 +1,11 @@
-export type ProviderProtocol = "open_ai_compatible" | "anthropic_compatible";
+export type ProviderProtocol =
+  | "open_ai_compatible"
+  | "openai_responses"
+  | "anthropic_compatible";
 
 export type MatchRuleType = "exact_path" | "path_prefix" | "git_remote";
 
-/** Claude Provider 的模型分层：主模型 + Opus / Sonnet / Haiku */
+/** Claude 公开发现别名（主模型 / Opus / Sonnet / Haiku），供 /anthropic/v1/models 投影，不是 Provider 结构。 */
 export type ClaudeModelTier = "default" | "opus" | "sonnet" | "haiku";
 
 export interface ModelPricing {
@@ -18,6 +21,38 @@ export interface ModelAlias {
   is_customized?: boolean;
   pricing?: ModelPricing;
   max_context?: number;
+  /** 是否对外发布到下游 /v1/models */
+  published?: boolean;
+}
+
+export type ChannelKind = "deep_seek";
+
+export interface WorkspacePolicy {
+  default_model?: string | null;
+  allowlist?: string[];
+  pin_provider?: string | null;
+  prefer?: string | null;
+}
+
+export interface BalanceEntry {
+  currency: string;
+  total_balance: string;
+  granted_balance?: string | null;
+  topped_up_balance?: string | null;
+}
+
+export interface BalanceInfo {
+  is_available: boolean;
+  balances: BalanceEntry[];
+  raw_message?: string | null;
+}
+
+export interface SyncModelsResult {
+  ok: boolean;
+  message: string;
+  imported: number;
+  published: number;
+  models: string[];
 }
 
 export interface ModelDefinition {
@@ -67,6 +102,8 @@ export interface Provider {
   enabled: boolean;
   has_api_key?: boolean;
   proxy_url?: string;
+  channel_kind?: ChannelKind | null;
+  allow_passthrough?: boolean;
 }
 
 export interface VaultStatus {
@@ -92,6 +129,8 @@ export interface UpsertProviderPayload {
   capabilities?: ProviderCapabilities;
   enabled: boolean;
   proxy_url?: string;
+  channel_kind?: ChannelKind | null;
+  allow_passthrough?: boolean;
 }
 
 export interface MatchRule {
@@ -110,6 +149,7 @@ export interface ProjectProfile {
   project_dir?: string | null;
   match_rule: MatchRule;
   bindings: Record<string, ClientBinding>;
+  policy?: WorkspacePolicy;
   enabled: boolean;
   auto_created?: boolean;
 }
@@ -120,6 +160,7 @@ export interface UpsertProjectProfilePayload {
   project_dir?: string | null;
   match_rule: MatchRule;
   bindings: Record<string, ClientBinding>;
+  policy?: WorkspacePolicy;
   enabled: boolean;
 }
 
@@ -156,6 +197,8 @@ export interface ResolvedRoute {
   client: string | null;
   client_session_id?: string | null;
   thread_id?: string | null;
+  public_model?: string | null;
+  upstream_model?: string | null;
 }
 
 export interface GatewayStatus {
@@ -212,6 +255,8 @@ export interface RequestLogEntry {
   is_multi_turn: boolean;
   upstream_connect_ms?: number | null;
   ttft_ms?: number | null;
+  /** 是否仍保留请求详情（消息体等）；归档后为 false */
+  detail_present?: boolean;
 }
 
 export type ErrorLayer = "gateway" | "upstream" | "client";
@@ -452,6 +497,8 @@ export interface ModelTestResult {
   upstream_connect_ms?: number | null;
   ttft_ms?: number | null;
   error?: string | null;
+  probe_url?: string | null;
+  probe_kind?: string | null;
 }
 
 export interface ProviderTestResult {

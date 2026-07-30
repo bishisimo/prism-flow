@@ -5,6 +5,9 @@ use reqwest::Client;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::gateway::adapter::url::{
+    anthropic_messages_url, openai_chat_completions_url, openai_responses_url,
+};
 use crate::gateway::{apply_usage, extract_usage_from_json, log_capture};
 use crate::models::{
     ClaudeModelTier, ModelTestResult, Provider, ProviderProtocol, ProviderTestResult,
@@ -86,6 +89,8 @@ fn build_probe_record(
         client: Some(client.to_string()),
         client_session_id: None,
         thread_id: None,
+        public_model: None,
+        upstream_model: Some(model.to_string()),
     };
     let body_bytes = serde_json::to_vec(request_body).unwrap_or_default();
     let mut detail = log_capture::capture_request(&path, &body_bytes, &route);
@@ -134,6 +139,7 @@ fn build_probe_record(
         is_multi_turn: detail.analysis.is_multi_turn,
         upstream_connect_ms: None,
         ttft_ms: None,
+        detail_present: true,
     };
 
     if (200..300).contains(&status) {
@@ -156,7 +162,7 @@ fn build_openai_chat_probe(
     api_key: &str,
     model: &str,
 ) -> Result<(String, Value, Vec<(&'static str, String)>), String> {
-    let url = format!("{}/chat/completions", normalize_openai_base(&provider.base_url));
+    let url = openai_chat_completions_url(&provider.base_url);
     let body = serde_json::json!({
         "model": model,
         "messages": [{ "role": "user", "content": PROBE_PROMPT }],
@@ -172,7 +178,7 @@ fn build_openai_responses_probe(
     api_key: &str,
     model: &str,
 ) -> Result<(String, Value, Vec<(&'static str, String)>), String> {
-    let url = format!("{}/responses", normalize_openai_base(&provider.base_url));
+    let url = openai_responses_url(&provider.base_url);
     let body = serde_json::json!({
         "model": model,
         "input": PROBE_PROMPT,
@@ -188,7 +194,7 @@ fn build_anthropic_chat_probe(
     api_key: &str,
     model: &str,
 ) -> Result<(String, Value, Vec<(&'static str, String)>), String> {
-    let url = format!("{}/messages", normalize_anthropic_base(&provider.base_url));
+    let url = anthropic_messages_url(&provider.base_url);
     let body = serde_json::json!({
         "model": model,
         "max_tokens": 1,
@@ -199,19 +205,6 @@ fn build_anthropic_chat_probe(
         ("anthropic-version", "2023-06-01".to_string()),
     ];
     Ok((url, body, headers))
-}
-
-fn normalize_openai_base(base_url: &str) -> String {
-    base_url.trim_end_matches('/').to_string()
-}
-
-fn normalize_anthropic_base(base_url: &str) -> String {
-    let trimmed = base_url.trim_end_matches('/');
-    if trimmed.ends_with("/v1") {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}/v1")
-    }
 }
 
 fn should_fallback_to_responses(error: &str) -> bool {
@@ -282,39 +275,42 @@ async fn probe_chat_request(
     let mut first_probe: Option<String> = None;
 
     for model in &models {
-        let probe_start = Instant::now();
         let (probe_result, log) = match provider.protocol {
             ProviderProtocol::OpenAiCompatible => {
-                probe_single_openai(client, provider, api_key, model, client_label).await
+                probe_openai_chat(client, provider, api_key, model, client_label).await
+            }
+            ProviderProtocol::OpenAiResponses => {
+                probe_openai_responses(client, provider, api_key, model, client_label).await
             }
             ProviderProtocol::AnthropicCompatible => {
                 probe_single_anthropic(client, provider, api_key, model, client_label).await
             }
         };
-        let _probe_ms = probe_start.elapsed().as_millis() as u64;
-
-        model_results.push(ModelTestResult {
-            model: model.clone(),
-            ok: probe_result.ok,
-            latency_ms: probe_result.latency_ms,
-            status: probe_result.status,
-            upstream_connect_ms: probe_result.upstream_connect_ms,
-            ttft_ms: probe_result.ttft_ms,
-            error: if probe_result.ok { None } else { Some(probe_result.message.clone()) },
-        });
-
+        push_probe_result(&mut model_results, model, &probe_result);
         if first_log.is_none() && log.is_some() {
             first_log = log;
             first_probe = probe_result.probe.clone();
         }
     }
 
+    let wire = provider.protocol.upstream_wire_label();
     let any_ok = model_results.iter().any(|r| r.ok);
     let total_ms = started.elapsed().as_millis() as u64;
-    let primary_result = model_results.iter().find(|r| &r.model == primary_model);
+    let primary_result = model_results
+        .iter()
+        .find(|r| &r.model == primary_model)
+        .or_else(|| model_results.first());
 
     let ok_count = model_results.iter().filter(|r| r.ok).count();
-    let message = format!("模型测试 {}/{} 成功", ok_count, models.len());
+    let message = if let Some(url) = primary_result.and_then(|r| r.probe_url.as_ref()) {
+        format!(
+            "{wire} · 模型 {}/{} 成功 · {url}",
+            ok_count,
+            model_results.len()
+        )
+    } else {
+        format!("{wire} · 模型 {}/{} 成功", ok_count, model_results.len())
+    };
 
     ProviderProbeOutcome {
         result: ProviderTestResult {
@@ -329,6 +325,24 @@ async fn probe_chat_request(
     }
 }
 
+fn push_probe_result(out: &mut Vec<ModelTestResult>, model: &str, probe: &SingleProbeResult) {
+    out.push(ModelTestResult {
+        model: model.to_string(),
+        ok: probe.ok,
+        latency_ms: probe.latency_ms,
+        status: probe.status,
+        upstream_connect_ms: probe.upstream_connect_ms,
+        ttft_ms: probe.ttft_ms,
+        error: if probe.ok {
+            None
+        } else {
+            Some(probe.message.clone())
+        },
+        probe_url: probe.probe_url.clone(),
+        probe_kind: probe.probe.clone(),
+    });
+}
+
 struct SingleProbeResult {
     ok: bool,
     latency_ms: u64,
@@ -337,9 +351,10 @@ struct SingleProbeResult {
     ttft_ms: Option<u64>,
     message: String,
     probe: Option<String>,
+    probe_url: Option<String>,
 }
 
-async fn probe_single_openai(
+async fn probe_openai_chat(
     client: &Client,
     provider: &Provider,
     api_key: &str,
@@ -350,37 +365,74 @@ async fn probe_single_openai(
     let (chat_url, chat_body, chat_headers) = match build_openai_chat_probe(provider, api_key, model) {
         Ok(parts) => parts,
         Err(message) => {
-            return (SingleProbeResult {
-                ok: false, latency_ms: 0, status: 0,
-                upstream_connect_ms: None, ttft_ms: None,
-                message, probe: Some("chat".into()),
-            }, None);
+            return (
+                SingleProbeResult {
+                    ok: false,
+                    latency_ms: 0,
+                    status: 0,
+                    upstream_connect_ms: None,
+                    ttft_ms: None,
+                    message,
+                    probe: Some("chat".into()),
+                    probe_url: None,
+                },
+                None,
+            );
         }
     };
+    send_probe(
+        client,
+        provider,
+        client_label,
+        &chat_url,
+        chat_body,
+        chat_headers,
+        model,
+        started,
+        "chat",
+    )
+    .await
+}
 
-    let (result, log) = send_probe(client, provider, client_label, &chat_url, chat_body, chat_headers, model, started, "chat").await;
-    if result.ok {
-        return (result, log);
-    }
-    if !should_fallback_to_responses(&result.message) {
-        return (result, log);
-    }
-
-    let (resp_url, resp_body, resp_headers) = match build_openai_responses_probe(provider, api_key, model) {
-        Ok(parts) => parts,
-        Err(message) => {
-            return (SingleProbeResult {
-                ok: false, latency_ms: started.elapsed().as_millis() as u64, status: 0,
-                upstream_connect_ms: None, ttft_ms: None,
-                message, probe: Some("responses".into()),
-            }, log);
-        }
-    };
-    let (mut resp_result, resp_log) = send_probe(client, provider, client_label, &resp_url, resp_body, resp_headers, model, started, "responses").await;
-    if !resp_result.ok {
-        resp_result.message = format!("对话探测失败（chat: {}；responses: {}）", result.message, resp_result.message);
-    }
-    (resp_result, resp_log.or(log))
+async fn probe_openai_responses(
+    client: &Client,
+    provider: &Provider,
+    api_key: &str,
+    model: &str,
+    client_label: &str,
+) -> (SingleProbeResult, Option<(RequestLogEntry, RequestLogDetailPayload)>) {
+    let started = Instant::now();
+    let (resp_url, resp_body, resp_headers) =
+        match build_openai_responses_probe(provider, api_key, model) {
+            Ok(parts) => parts,
+            Err(message) => {
+                return (
+                    SingleProbeResult {
+                        ok: false,
+                        latency_ms: 0,
+                        status: 0,
+                        upstream_connect_ms: None,
+                        ttft_ms: None,
+                        message,
+                        probe: Some("responses".into()),
+                        probe_url: None,
+                    },
+                    None,
+                );
+            }
+        };
+    send_probe(
+        client,
+        provider,
+        client_label,
+        &resp_url,
+        resp_body,
+        resp_headers,
+        model,
+        started,
+        "responses",
+    )
+    .await
 }
 
 async fn probe_single_anthropic(
@@ -397,11 +449,12 @@ async fn probe_single_anthropic(
             return (SingleProbeResult {
                 ok: false, latency_ms: 0, status: 0,
                 upstream_connect_ms: None, ttft_ms: None,
-                message, probe: Some("chat".into()),
+                message, probe: Some("messages".into()),
+                probe_url: None,
             }, None);
         }
     };
-    send_probe(client, provider, client_label, &url, body, headers, model, started, "chat").await
+    send_probe(client, provider, client_label, &url, body, headers, model, started, "messages").await
 }
 
 async fn send_probe(
@@ -431,6 +484,7 @@ async fn send_probe(
                 ok: false, latency_ms, status: 0,
                 upstream_connect_ms: Some(connect_ms), ttft_ms: Some(connect_ms),
                 message: err.to_string(), probe: Some(probe.into()),
+                probe_url: Some(url.to_string()),
             }, Some(log));
         }
     };
@@ -445,15 +499,18 @@ async fn send_probe(
         (SingleProbeResult {
             ok: true, latency_ms, status,
             upstream_connect_ms: Some(connect_ms), ttft_ms: Some(connect_ms),
-            message: format!("对话探测成功（{probe} · {model}）"),
+            message: format!("对话探测成功（{probe} · {model} · {url}）"),
             probe: Some(probe.into()),
+            probe_url: Some(url.to_string()),
         }, Some(log))
     } else {
         let message = format_http_error(status, &response_body);
         (SingleProbeResult {
             ok: false, latency_ms, status,
             upstream_connect_ms: Some(connect_ms), ttft_ms: Some(connect_ms),
-            message, probe: Some(probe.into()),
+            message: format!("{message} · {url}"),
+            probe: Some(probe.into()),
+            probe_url: Some(url.to_string()),
         }, Some(log))
     }
 }
@@ -506,6 +563,7 @@ mod tests {
             is_customized: false,
             pricing: None,
             max_context: None,
+            published: true,
         }
     }
 
@@ -524,6 +582,9 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
+                channel_kind: None,
+                allow_passthrough: false,
+            openai_upstream_api: None,
         };
 
         let models = all_probe_models(&provider);
@@ -542,6 +603,9 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
+                channel_kind: None,
+                allow_passthrough: false,
+            openai_upstream_api: None,
         };
 
         let (url, body, _) =
@@ -549,6 +613,30 @@ mod tests {
         assert_eq!(url, "https://api.example.com/v1/chat/completions");
         assert_eq!(body["messages"][0]["content"], PROBE_PROMPT);
         assert_eq!(body["max_tokens"], 1);
+    }
+
+    #[test]
+    fn openai_responses_probe_uses_responses_path() {
+        let provider = Provider {
+            id: "p1".into(),
+            name: "new-api".into(),
+            protocol: ProviderProtocol::OpenAiResponses,
+            base_url: "http://127.0.0.1:3000".into(),
+            models: vec![make_test_alias("gpt-5.6-sol", None)],
+            capabilities: Default::default(),
+            enabled: true,
+            has_api_key: true,
+            proxy_url: None,
+            channel_kind: None,
+            allow_passthrough: false,
+            openai_upstream_api: None,
+        };
+
+        let (url, body, _) =
+            build_openai_responses_probe(&provider, "sk-test", "gpt-5.6-sol").expect("request");
+        assert_eq!(url, "http://127.0.0.1:3000/v1/responses");
+        assert_eq!(body["input"], PROBE_PROMPT);
+        assert!(body.get("messages").is_none());
     }
 
     #[test]
@@ -563,6 +651,9 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
+                channel_kind: None,
+                allow_passthrough: false,
+            openai_upstream_api: None,
         };
 
         let (url, body, _) =
@@ -589,6 +680,9 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
+                channel_kind: None,
+                allow_passthrough: false,
+            openai_upstream_api: None,
         };
 
         let body = serde_json::json!({
