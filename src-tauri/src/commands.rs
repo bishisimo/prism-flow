@@ -4,16 +4,14 @@ use crate::diagnostics;
 use crate::error::AppResult;
 use crate::models::{
     AppSettings, BootstrapSnapshot, ChangeVaultMasterPasswordPayload, ClientModelMap, GatewayStatus,
-    ModelDefinition, ModelProxy, ModelRegistry, PagedRequestLogs, ProjectProfile, Provider,
-    ProviderTestResult, RequestLogDetailView, RequestLogEntry, ResolvedRoute, RouteContext,
-    SelfCheckCommand, SelfCheckReport, SetVaultMasterPasswordPayload, UnlockVaultPayload,
-    DisableVaultMasterPasswordPayload, UpsertModelDefinitionPayload, UpsertModelProxyPayload,
-    UpsertProjectProfilePayload, ResolveRoutePreviewArgs, UpsertProviderPayload, UsageSummary,
+    ModelDefinition, ModelProxy, ModelRegistry, PagedRequestLogs, Provider, ProviderTestResult,
+    RequestLogDetailView, RequestLogEntry, SelfCheckCommand, SelfCheckReport,
+    SetVaultMasterPasswordPayload, UnlockVaultPayload, DisableVaultMasterPasswordPayload,
+    UpsertModelDefinitionPayload, UpsertModelProxyPayload, UpsertProviderPayload, UsageSummary,
     UsageSummaryQuery, VaultStatus, ClientSessionOverview,
 };
 use crate::state::SharedState;
 use crate::store::SecretStore;
-use crate::util;
 
 #[tauri::command]
 pub fn get_bootstrap(state: tauri::State<'_, SharedState>) -> BootstrapSnapshot {
@@ -533,11 +531,6 @@ pub fn get_default_provider_id(state: tauri::State<'_, SharedState>) -> Option<S
 }
 
 #[tauri::command]
-pub fn list_project_profiles(state: tauri::State<'_, SharedState>) -> Vec<ProjectProfile> {
-    state.list_project_profiles()
-}
-
-#[tauri::command]
 pub fn list_model_proxies(state: tauri::State<'_, SharedState>) -> Vec<ModelProxy> {
     state.list_model_proxies()
 }
@@ -585,14 +578,6 @@ pub fn get_proxy_client_aliases(
 }
 
 #[tauri::command]
-pub fn upsert_project_profile(
-    state: tauri::State<'_, SharedState>,
-    payload: UpsertProjectProfilePayload,
-) -> AppResult<ProjectProfile> {
-    state.upsert_project_profile(payload)
-}
-
-#[tauri::command]
 pub fn install_claude_code_integration(
     state: tauri::State<'_, SharedState>,
 ) -> AppResult<crate::cc_integration::CcIntegrationResult> {
@@ -632,51 +617,6 @@ pub fn get_codex_integration_installed(
     state: tauri::State<'_, SharedState>,
 ) -> bool {
     state.codex_integration_installed()
-}
-
-#[tauri::command]
-pub fn delete_project_profile(state: tauri::State<'_, SharedState>, id: String) -> AppResult<()> {
-    state.delete_project_profile(&id)
-}
-
-#[tauri::command]
-pub fn set_manual_profile(
-    state: tauri::State<'_, SharedState>,
-    id: Option<String>,
-) -> AppResult<()> {
-    state.set_manual_profile(id)
-}
-
-#[tauri::command]
-pub fn get_manual_profile_id(state: tauri::State<'_, SharedState>) -> Option<String> {
-    state.manual_profile_id()
-}
-
-#[tauri::command]
-pub fn resolve_route_preview(
-    state: tauri::State<'_, SharedState>,
-    args: ResolveRoutePreviewArgs,
-) -> AppResult<ResolvedRoute> {
-    let profile = util::non_empty_option(&args.profile).map(String::from);
-    let session_id = util::non_empty_option(&args.session_id).map(String::from);
-    let workspace = util::non_empty_option(&args.workspace).map(String::from);
-    let client = util::non_empty_option(&args.client).map(String::from);
-    let model = util::non_empty_option(&args.model).map(String::from);
-
-    if let (Some(session_id), Some(workspace)) = (&session_id, &workspace) {
-        state.bind_session_dir(session_id, workspace);
-    }
-
-    let ctx = RouteContext {
-        client,
-        profile,
-        workspace,
-        session_id,
-        thread_id: None,
-    };
-    let requested = model.unwrap_or_else(|| state.default_model());
-    let (route, _provider) = state.resolve_route(&ctx, &requested)?;
-    Ok(route)
 }
 
 #[tauri::command]

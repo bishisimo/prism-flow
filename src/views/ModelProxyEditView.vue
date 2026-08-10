@@ -24,7 +24,7 @@ const form = reactive<{
 });
 
 const isEditing = computed(() => Boolean(nav.modelProxyEditId.value));
-const pageTitle = computed(() => (isEditing.value ? "编辑上游代理" : "新建上游代理"));
+const pageTitle = computed(() => (isEditing.value ? "编辑模型路由" : "新建模型路由"));
 const enabledProviders = computed(() => providers.value.filter((p) => p.enabled));
 
 function resetCreate() {
@@ -74,7 +74,7 @@ async function loadForm() {
     }
     const proxy = proxyList.find((p) => p.id === editId);
     if (!proxy) {
-      saveError.value = "模型代理不存在或已被删除";
+      saveError.value = "模型路由不存在或已被删除";
       return;
     }
     applyProxy(proxy);
@@ -101,12 +101,12 @@ function upstreamOptions(providerId: string) {
 }
 
 function validate(): string {
-  if (!form.id.trim()) return "请填写代理 ID";
+  if (!form.id.trim()) return "请填写路由 ID";
   if (!/^[a-zA-Z0-9._:-]+$/.test(form.id.trim())) {
-    return "代理 ID 仅支持字母、数字与 . _ : -";
+    return "路由 ID 仅支持字母、数字与 . _ : -";
   }
   if (!isEditing.value && existing.value.some((p) => p.id === form.id.trim())) {
-    return "代理 ID 已存在";
+    return "路由 ID 已存在";
   }
   if (!form.candidates.length) return "至少添加一个上游候选";
   for (const c of form.candidates) {
@@ -170,17 +170,17 @@ onMounted(() => {
 
   <div v-else class="panel">
     <p class="hint-text">
-      上游代理是绑定目标。客户端可见名与映射请在「模型代理」主页按客户端配置。
+      路由决定请求最终打到哪个 Provider、哪个上游型号；可挂多个候选做主备。客户端可见名请在「模型代理」主页绑定。
     </p>
 
-    <div class="section-label">1. 代理身份</div>
+    <div class="section-label">1. 路由身份</div>
     <div class="form-grid">
       <label>
-        代理 ID
+        路由 ID
         <input
           v-model="form.id"
           :readonly="isEditing"
-          placeholder="例如：deepseek-pro"
+          placeholder="例如：deepseek-chat"
         />
       </label>
       <label>
@@ -194,7 +194,7 @@ onMounted(() => {
     </label>
 
     <div class="section-label">2. 上游候选（按优先级）</div>
-    <p class="hint-text">同一代理可挂多个 Provider；按 priority 从小到大选用第一个可用渠道。</p>
+    <p class="hint-text">同一路由可挂多个 Provider；按 priority 从小到大选用第一个可用渠道。</p>
     <div v-for="(c, index) in form.candidates" :key="index" class="candidate-row">
       <select v-model="c.provider_id">
         <option value="">选择 Provider</option>

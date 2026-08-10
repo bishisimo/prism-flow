@@ -2,7 +2,13 @@
 
 本地 AI 编码工具代理与控制平面（Tauri 2 + Vue 3 + Rust）。
 
-统一管理 Claude Code、Codex 等客户端对 LLM 的调用，支持多 Provider 配置、OpenAI / Anthropic 协议代理、项目级路由，以及 Chat / Responses API 双向整流。
+统一管理 Claude Code、Codex 等客户端对 LLM 的调用，支持多 Provider 配置、OpenAI / Anthropic 协议代理、模型代理选路，以及 Chat / Responses API 双向整流。
+
+## 环境准备
+
+- [Rust](https://rustup.rs/)（stable）
+- [Bun](https://bun.sh/)
+- macOS：Xcode Command Line Tools（`xcode-select --install`）
 
 ## 开发
 
@@ -11,64 +17,56 @@ bun install
 bun tauri dev
 ```
 
+## 安装
+
+```bash
+bun tauri build
+```
+
+产物在 `src-tauri/target/release/bundle/`（如 `.app` / `.dmg`）。
+
 ## 功能
 
 - 本地 Gateway（默认 `http://127.0.0.1:8787`）
 - Provider 增删改查、默认 Provider、连通性测试
-- **项目级路由**：按 workspace 路径 / Git remote 匹配，为不同 client 绑定 Provider + 模型
-- API Key 存储在系统钥匙串
+- **模型代理**：公开模型 ID → 上游 Provider / 型号候选（可主备）
+- **客户端门面**：按 Codex / Claude Code 映射可见模型名
+- API Key 存于本机 Stronghold 加密快照（可选：主密码记入系统钥匙串以便自动解锁）
 - OpenAI `/v1/chat/completions` 直通或整流至 Anthropic 上游
 - **Codex `/v1/responses`**：Responses API ↔ Chat Completions 整流（含流式）
 - Anthropic `/anthropic/v1/messages` 直通或整流至 OpenAI 上游
 - **完整流式整流**：OpenAI SSE ↔ Anthropic SSE ↔ Responses SSE 双向转换（含 tool_calls / tool_use）
-- 请求日志（含 workspace / profile / token 用量）与客户端环境变量一键复制
+- 请求日志（含 workspace / token 用量）
 - **Token 用量统计**：按 Provider / 模型 / Client / 日汇总
+- **客户端集成**：控制台提供安装按钮，自动写入 Claude Code / Codex 本地配置
 
 ## 客户端接入
 
-**Claude Code**
+打开控制台 →「客户端集成」，点击对应安装按钮即可自动完成接入：
 
-```bash
-export ANTHROPIC_BASE_URL="http://127.0.0.1:8787/anthropic"
-export ANTHROPIC_API_KEY="prism-flow-local"
-```
+- **安装 Claude Code 集成**：写入 `~/.claude/settings.json`（Gateway 地址与认证）
+- **安装 Codex 集成**：写入 `~/.codex/config.toml` 的 `[model_providers.prism-flow]`，并将 `model_provider` 指向它
 
-**Codex / OpenAI 兼容客户端**
+页面会显示已安装状态；Gateway 地址变更后可点「重新安装」更新配置。接入后在「模型代理」配置客户端可见模型与上游候选。
 
-```bash
-export OPENAI_BASE_URL="http://127.0.0.1:8787/v1"
-export OPENAI_API_KEY="prism-flow-local"
-```
+## 模型代理选路
 
-Codex 默认调用 `POST /v1/responses`，Gateway 会自动整流到上游 Chat Completions 或 Anthropic Messages。
+在 UI「模型代理」页配置公开模型与上游候选；可在「模型代理」主页为 Codex / Claude Code 绑定客户端可见名。
 
-## 项目级路由
+选路依据：
 
-在 UI「项目路由」页配置 Profile，或通过 `config.json` 中的 `project_profiles` 定义。
+1. 请求体中的 `model`（或客户端门面映射到的代理 ID）
+2. 模型代理的候选 Provider / 上游型号（按优先级）
+3. 未命中时回退到已启用代理或全局默认
 
-匹配优先级：
-
-1. 手动覆盖（UI「强制使用」→ `manual_profile_id`）
-2. **Profile Header**（`X-Prism-Flow-Profile`，值为项目配置的 `id`，推荐）
-3. 精确路径（`exact_path`）
-4. 路径前缀（`path_prefix`）
-5. Git remote 正则（`git_remote`，执行 `git -C {workspace} remote get-url origin`）
-6. 全局默认 Provider
-
-客户端可通过 HTTP Header 传递上下文（大小写不敏感）：
+客户端可通过 HTTP Header 传递观测上下文（大小写不敏感，不参与选路）：
 
 ```http
-X-Prism-Flow-Profile: project-a
 X-Prism-Flow-Client: claude-code
-```
-
-Claude Code 可在项目 `.claude/settings.json` 中通过 `ANTHROPIC_CUSTOM_HEADERS` 注入上述 Header；在 Prism Flow「项目路由」页选择项目目录并保存后，会**自动写入**该文件。路径匹配为可选兜底：
-
-```http
 X-Prism-Flow-Workspace: /Users/you/src/my-project
 ```
 
-`Client` 取值：`codex`、`claude-code`、`default`（Profile 内 `bindings` 的 key）。
+`Client` 取值：`codex`、`claude-code`。
 
 ## Gateway 自检
 
@@ -99,13 +97,3 @@ curl -sS http://127.0.0.1:8787/health | jq .
 | `POST /v1/chat/completions` | OpenAI Chat Completions |
 | `POST /v1/responses` | OpenAI Responses API（Codex） |
 | `POST /anthropic/v1/messages` | Anthropic Messages（Claude Code） |
-
-## 设计文档
-
-详见 [`doc/html/design.html`](doc/html/design.html)。
-
-## 技术栈
-
-- 前端：Vue 3、TypeScript、Vite、Bun
-- 后端：Tauri 2、axum、reqwest、keyring
-- 配置：`~/.config/com.aiden.prism-flow/config.json`（macOS 路径因平台而异）

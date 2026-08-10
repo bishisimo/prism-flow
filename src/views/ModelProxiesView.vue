@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
-import type { ClientModelEntry, ClientModelMap, ModelProxy } from "../types";
+import type { ClientModelEntry, ClientModelMap, ModelProxy, Provider } from "../types";
 
 const BUILTIN_CLIENTS = [
   { id: "codex", label: "Codex" },
@@ -16,6 +16,7 @@ const CLIENT_MODEL_PRESETS: Record<string, string[]> = {
 
 const nav = useNavigation();
 const proxies = ref<ModelProxy[]>([]);
+const providers = ref<Provider[]>([]);
 const maps = ref<ClientModelMap[]>([]);
 const loading = ref(false);
 const saving = ref(false);
@@ -27,6 +28,7 @@ const selectedModel = ref("");
 const showAddClient = ref(false);
 const newClientId = ref("");
 const newModelName = ref("");
+const proxyFilter = ref("");
 
 const binding = reactive({
   proxy_id: "",
@@ -50,21 +52,48 @@ const clientList = computed(() => {
   });
 });
 
-const currentMap = computed(() =>
-  maps.value.find((m) => m.client === selectedClient.value),
-);
-
-const modelEntries = computed(() => currentMap.value?.entries ?? []);
-
-const selectedEntry = computed(() =>
-  modelEntries.value.find((e) => e.client_model === selectedModel.value),
+const modelEntries = computed(
+  () => maps.value.find((m) => m.client === selectedClient.value)?.entries ?? [],
 );
 
 const enabledProxies = computed(() => proxies.value.filter((p) => p.enabled));
 
+const providerName = (id: string) =>
+  providers.value.find((p) => p.id === id)?.name ?? id;
+
+function primaryRoute(proxy: ModelProxy): string {
+  const sorted = [...proxy.candidates].sort(
+    (a, b) => (a.priority ?? 0) - (b.priority ?? 0),
+  );
+  const top = sorted[0];
+  if (!top) return "无上游候选";
+  return `${providerName(top.provider_id)} · ${top.upstream_model}`;
+}
+
+function proxySearchBlob(proxy: ModelProxy): string {
+  const parts = [
+    proxy.id,
+    proxy.display_name,
+    ...proxy.candidates.flatMap((c) => [
+      c.upstream_model,
+      c.provider_id,
+      providerName(c.provider_id),
+    ]),
+  ];
+  return parts.join(" ").toLowerCase();
+}
+
+const filteredProxies = computed(() => {
+  const q = proxyFilter.value.trim().toLowerCase();
+  const list = enabledProxies.value;
+  if (!q) return list;
+  return list.filter((p) => proxySearchBlob(p).includes(q));
+});
+
 const proxyLabel = (id: string) => {
+  if (!id) return "未绑定";
   const p = proxies.value.find((x) => x.id === id);
-  return p ? `${p.display_name || p.id}` : id || "未绑定";
+  return p ? p.display_name || p.id : id;
 };
 
 function ensureMapLocal(client: string): ClientModelMap {
@@ -81,6 +110,7 @@ function selectClient(client: string) {
   selectedModel.value = "";
   saveError.value = "";
   saveOk.value = "";
+  proxyFilter.value = "";
   ensureMapLocal(client);
   const entries = maps.value.find((m) => m.client === client)?.entries ?? [];
   if (entries.length) {
@@ -104,16 +134,40 @@ async function refresh() {
   loading.value = true;
   saveError.value = "";
   try {
-    const [proxyList, mapList] = await Promise.all([
+    const [proxyList, mapList, providerList] = await Promise.all([
       api.listModelProxies(),
       api.listClientModelMaps(),
+      api.listProviders(),
     ]);
     proxies.value = proxyList;
     maps.value = mapList;
+    providers.value = providerList;
 
-    // 确保内置客户端存在于本地列表（未落盘也先展示）
     for (const b of BUILTIN_CLIENTS) {
       ensureMapLocal(b.id);
+    }
+
+    // 内置客户端空门面时自动落盘默认槽位
+    for (const b of BUILTIN_CLIENTS) {
+      const map = maps.value.find((m) => m.client === b.id);
+      const preset = CLIENT_MODEL_PRESETS[b.id];
+      if (map && preset && map.entries.length === 0) {
+        const entries: ClientModelEntry[] = preset.map((name, i) => ({
+          client_model: name,
+          proxy_id: proxyList.some((p) => p.enabled && p.id === name) ? name : "",
+          published: true,
+          is_default: i === 0,
+        }));
+        try {
+          const saved = await api.upsertClientModelMap({ client: b.id, entries });
+          const idx = maps.value.findIndex((m) => m.client === saved.client);
+          if (idx >= 0) maps.value[idx] = saved;
+          else maps.value.push(saved);
+        } catch {
+          // 保持本地预设展示，下一次操作再落盘
+          map.entries = entries;
+        }
+      }
     }
 
     if (!selectedClient.value || !clientList.value.includes(selectedClient.value)) {
@@ -197,7 +251,7 @@ async function seedBuiltinModels() {
     if (existing.has(name)) continue;
     next.push({
       client_model: name,
-      proxy_id: "",
+      proxy_id: enabledProxies.value.some((p) => p.id === name) ? name : "",
       published: true,
       is_default: next.length === 0,
     });
@@ -209,12 +263,12 @@ async function seedBuiltinModels() {
 async function addModel() {
   const name = newModelName.value.trim();
   if (!name) {
-    saveError.value = "请填写请求模型名";
+    saveError.value = "请填写客户端可见名";
     return;
   }
   const map = ensureMapLocal(selectedClient.value);
   if (map.entries.some((e) => e.client_model === name)) {
-    saveError.value = "该请求模型已存在";
+    saveError.value = "该可见名已存在";
     return;
   }
   const next = [
@@ -270,10 +324,6 @@ async function removeClient(client: string) {
 
 async function saveBinding() {
   if (!selectedClient.value || !selectedModel.value) return;
-  if (!binding.proxy_id) {
-    saveError.value = "请选择绑定的模型代理";
-    return;
-  }
   const map = ensureMapLocal(selectedClient.value);
   const next = map.entries.map((e) => {
     if (e.client_model !== selectedModel.value) {
@@ -289,6 +339,17 @@ async function saveBinding() {
   await persistCurrentMap(next);
 }
 
+async function pickProxy(proxyId: string) {
+  if (!selectedModel.value) return;
+  binding.proxy_id = proxyId;
+  await saveBinding();
+}
+
+async function clearProxy() {
+  binding.proxy_id = "";
+  await saveBinding();
+}
+
 watch(
   () => nav.currentView.value,
   (view) => {
@@ -302,13 +363,13 @@ onMounted(refresh);
 <template>
   <div class="page-header">
     <h2 class="page-title">模型代理</h2>
-    <button class="btn btn-primary" type="button" @click="nav.openModelProxyCreate()">
-      管理上游代理
+    <button class="btn" type="button" style="margin-left: auto" @click="nav.openModelProxyCreate()">
+      管理路由
     </button>
   </div>
 
   <p class="hint-text">
-    按客户端配置可选请求模型，再绑定到上游代理。默认提供 Codex / Claude Code，也可自定义客户端。
+    为客户端配置可见模型名，再绑定到真实路由（Provider + 上游型号）。Codex 默认只有 GPT 系名字；Claude Code 默认是 Claude 发现名。
   </p>
 
   <div v-if="loading" class="empty">加载中…</div>
@@ -352,10 +413,10 @@ onMounted(refresh);
       </ul>
     </section>
 
-    <!-- 2. 请求模型 -->
+    <!-- 2. 客户端可见名 -->
     <section class="pane">
       <div class="pane-head">
-        <span>请求模型</span>
+        <span>可见模型名</span>
         <button
           v-if="CLIENT_MODEL_PRESETS[selectedClient]"
           class="btn btn-sm"
@@ -384,12 +445,15 @@ onMounted(refresh);
           :class="{ active: selectedModel === entry.client_model }"
           @click="selectModel(entry.client_model)"
         >
-          <div>
+          <div class="item-main">
             <div class="item-title">
-              {{ entry.client_model }}
+              <code>{{ entry.client_model }}</code>
               <span v-if="entry.is_default" class="tag">默认</span>
+              <span v-if="!entry.published" class="tag muted">隐藏</span>
             </div>
-            <div class="item-sub">{{ proxyLabel(entry.proxy_id) }}</div>
+            <div class="item-sub" :class="{ unbound: !entry.proxy_id }">
+              {{ entry.proxy_id ? proxyLabel(entry.proxy_id) : "未绑定" }}
+            </div>
           </div>
           <button
             class="btn btn-sm ghost"
@@ -400,70 +464,89 @@ onMounted(refresh);
           </button>
         </li>
       </ul>
-      <div v-else class="pane-empty">该客户端还没有请求模型</div>
+      <div v-else class="pane-empty">该客户端还没有可见模型名</div>
     </section>
 
-    <!-- 3. 绑定配置 -->
+    <!-- 3. 绑定到模型（可筛选列表） -->
     <section class="pane pane-bind">
       <div class="pane-head">
-        <span>绑定配置</span>
+        <span>绑定到模型</span>
+        <button class="btn btn-sm" type="button" @click="nav.openModelProxyCreate()">
+          新建路由
+        </button>
       </div>
-      <div v-if="!selectedModel" class="pane-empty">选择左侧请求模型以配置绑定</div>
-      <div v-else class="bind-form">
-        <div class="bind-meta">
-          <div><span class="dim">客户端</span> {{ clientLabel(selectedClient) }}</div>
-          <div><span class="dim">请求模型</span> <code>{{ selectedModel }}</code></div>
-        </div>
-        <label>
-          绑定模型代理
-          <select v-model="binding.proxy_id">
-            <option value="">未绑定</option>
-            <option v-for="p in enabledProxies" :key="p.id" :value="p.id">
-              {{ p.display_name || p.id }} ({{ p.id }})
-            </option>
-          </select>
-        </label>
-        <p v-if="!enabledProxies.length" class="hint-text">
-          还没有上游代理，请先
-          <button class="linkish" type="button" @click="nav.openModelProxyCreate()">创建代理</button>
-        </p>
-        <label class="checkbox-row">
-          <input v-model="binding.published" type="checkbox" />
-          发布到该客户端的 /models 列表
-        </label>
-        <label class="checkbox-row">
-          <input v-model="binding.is_default" type="checkbox" />
-          设为该客户端默认模型
-        </label>
-        <div class="btn-row">
-          <button class="btn btn-primary" type="button" :disabled="saving" @click="saveBinding">
-            {{ saving ? "保存中…" : "保存绑定" }}
-          </button>
-        </div>
-        <p v-if="saveOk" class="ok-text">{{ saveOk }}</p>
-        <p v-if="saveError" class="save-error">{{ saveError }}</p>
-        <p v-if="selectedEntry && !selectedEntry.proxy_id" class="hint-text">
-          尚未绑定上游代理，discovery 中不会生效。
-        </p>
-      </div>
-    </section>
-  </div>
 
-  <div v-if="proxies.length" class="panel proxy-strip">
-    <div class="panel-title">上游代理（绑定目标）</div>
-    <div class="proxy-chips">
-      <button
-        v-for="p in proxies"
-        :key="p.id"
-        class="chip"
-        type="button"
-        @click="nav.openModelProxyEdit(p.id)"
-      >
-        {{ p.display_name || p.id }}
-        <span class="chip-id">{{ p.id }}</span>
-      </button>
-      <button class="chip add" type="button" @click="nav.openModelProxyCreate()">+ 新建</button>
-    </div>
+      <div v-if="!selectedModel" class="pane-empty">先在中间选择一个可见模型名</div>
+
+      <template v-else>
+        <div class="bind-toolbar">
+          <input
+            v-model="proxyFilter"
+            class="filter-input"
+            placeholder="筛选：ID / 显示名 / Provider / 上游型号"
+          />
+          <div class="flag-row">
+            <label class="flag" :class="{ on: binding.published }">
+              <input v-model="binding.published" type="checkbox" @change="saveBinding" />
+              出现在 /models
+            </label>
+            <label class="flag" :class="{ on: binding.is_default }">
+              <input v-model="binding.is_default" type="checkbox" @change="saveBinding" />
+              设为默认
+            </label>
+            <button
+              v-if="binding.proxy_id"
+              class="btn btn-sm ghost-clear"
+              type="button"
+              :disabled="saving"
+              @click="clearProxy"
+            >
+              取消绑定
+            </button>
+          </div>
+        </div>
+
+        <p v-if="!enabledProxies.length" class="pane-empty">
+          还没有可用路由。Provider 发布模型后会自动生成；也可
+          <button class="linkish" type="button" @click="nav.openModelProxyCreate()">手动新建</button>。
+        </p>
+
+        <ul v-else class="proxy-list">
+          <li
+            v-for="p in filteredProxies"
+            :key="p.id"
+            class="proxy-item"
+            :class="{ active: binding.proxy_id === p.id }"
+            @click="pickProxy(p.id)"
+          >
+            <div class="proxy-top">
+              <span class="proxy-name">{{ p.display_name || p.id }}</span>
+              <span v-if="binding.proxy_id === p.id" class="bound-mark">已选</span>
+            </div>
+            <code class="proxy-id">{{ p.id }}</code>
+            <div class="proxy-route">{{ primaryRoute(p) }}</div>
+            <button
+              class="edit-link"
+              type="button"
+              title="编辑路由"
+              @click.stop="nav.openModelProxyEdit(p.id)"
+            >
+              编辑
+            </button>
+          </li>
+        </ul>
+
+        <p v-if="enabledProxies.length && !filteredProxies.length" class="pane-empty">
+          无匹配项，试试别的关键词
+        </p>
+
+        <div class="status-row">
+          <span v-if="saveOk" class="ok-text">{{ saveOk }}</span>
+          <span v-if="saveError" class="save-error">{{ saveError }}</span>
+          <span v-else-if="saving" class="dim">保存中…</span>
+        </div>
+      </template>
+    </section>
   </div>
 </template>
 
@@ -477,10 +560,9 @@ onMounted(refresh);
 
 .tri-pane {
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) minmax(220px, 1.2fr) minmax(260px, 1.3fr);
+  grid-template-columns: minmax(160px, 0.9fr) minmax(200px, 1.1fr) minmax(280px, 1.5fr);
   gap: 12px;
-  min-height: 420px;
-  margin-bottom: 16px;
+  min-height: 440px;
 }
 
 .pane {
@@ -490,12 +572,14 @@ onMounted(refresh);
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
 }
 
 .pane-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 12px 14px;
   border-bottom: 1px solid var(--border-subtle);
   font-weight: 600;
@@ -527,7 +611,7 @@ onMounted(refresh);
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 10px;
+  padding: 10px;
   border-radius: var(--radius-sm);
   cursor: pointer;
 }
@@ -540,22 +624,50 @@ onMounted(refresh);
   background: var(--accent-soft);
 }
 
+.item-main {
+  min-width: 0;
+  flex: 1;
+}
+
 .item-title {
   font-size: 0.9rem;
   font-weight: 560;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.item-title code {
+  font-family: var(--mono);
+  font-size: 0.86rem;
 }
 
 .item-sub {
   font-size: 0.75rem;
   color: var(--text-dim);
-  font-family: var(--mono);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.item-sub.unbound {
+  color: var(--amber);
 }
 
 .tag {
-  margin-left: 6px;
-  font-size: 0.72rem;
+  font-size: 0.7rem;
+  font-weight: 600;
   color: var(--accent);
-  font-weight: 500;
+  background: var(--accent-soft);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.tag.muted {
+  color: var(--text-dim);
+  background: var(--bg-hover);
 }
 
 .ghost {
@@ -571,39 +683,150 @@ onMounted(refresh);
   padding: 24px 16px;
   color: var(--text-dim);
   font-size: 0.88rem;
+  line-height: 1.5;
 }
 
-.bind-form {
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+.bind-toolbar {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
-.bind-meta {
+.filter-input {
+  width: 100%;
+}
+
+.flag-row {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.flag {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-  font-size: 0.88rem;
-  margin-bottom: 4px;
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.flag.on {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 30%, var(--border));
+  background: var(--green-soft);
+}
+
+.ghost-clear {
+  margin-left: auto;
+  color: var(--text-dim);
+}
+
+.proxy-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  flex: 1;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.proxy-item {
+  position: relative;
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  padding-right: 52px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg);
+  cursor: pointer;
+  transition:
+    border-color var(--transition),
+    background var(--transition);
+}
+
+.proxy-item:hover {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: var(--bg-hover);
+}
+
+.proxy-item.active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--accent-soft);
+}
+
+.proxy-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.proxy-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.bound-mark {
+  font-size: 0.7rem;
+  font-weight: 650;
+  color: var(--accent);
+}
+
+.proxy-id {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--text-dim);
+}
+
+.proxy-route {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.edit-link {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.edit-link:hover {
+  color: var(--accent);
+}
+
+.status-row {
+  display: flex;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-subtle);
+  min-height: 32px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+
+.ok-text {
+  color: var(--green);
 }
 
 .dim {
   color: var(--text-dim);
-  margin-right: 8px;
-}
-
-.checkbox-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.88rem;
-}
-
-.ok-text {
-  margin: 0;
-  color: var(--green);
-  font-size: 0.85rem;
 }
 
 .linkish {
@@ -616,47 +839,14 @@ onMounted(refresh);
   text-decoration: underline;
 }
 
-.proxy-strip {
-  margin-top: 4px;
-}
-
-.proxy-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
-  color: var(--text);
-  cursor: pointer;
-  font-size: 0.85rem;
-}
-
-.chip:hover {
-  border-color: var(--accent);
-}
-
-.chip.add {
-  color: var(--accent);
-}
-
-.chip-id {
-  font-family: var(--mono);
-  font-size: 0.72rem;
-  color: var(--text-dim);
-}
-
 @media (max-width: 960px) {
   .tri-pane {
     grid-template-columns: 1fr;
     min-height: 0;
+  }
+
+  .pane {
+    max-height: 360px;
   }
 }
 </style>

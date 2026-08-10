@@ -604,69 +604,6 @@ td {
   align-items: center;
 }
 
-.model-card-stack,
-.claude-tier-stack {
-  display: grid;
-  gap: 12px;
-}
-
-.model-card,
-.claude-tier-card {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius);
-  background: var(--bg);
-  padding: 14px 16px;
-}
-
-.model-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: end;
-}
-
-.model-field-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.model-card-remove {
-  align-self: end;
-  margin-bottom: 2px;
-}
-
-.claude-tier-row {
-  display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr) minmax(0, 1.2fr);
-  gap: 10px;
-  align-items: center;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.claude-tier-row:last-child {
-  border-bottom: none;
-}
-
-.claude-tier-head {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 12px;
-}
-
-.claude-tier-head strong {
-  color: var(--text);
-  font-size: 0.92rem;
-}
-
-.claude-tier-head span {
-  color: var(--text-dim);
-  font-size: 0.78rem;
-  line-height: 1.45;
-}
-
 .provider-models-cell {
   max-width: 240px;
   vertical-align: middle;
@@ -923,18 +860,6 @@ td {
   }
 
   .model-row {
-    grid-template-columns: 1fr;
-  }
-
-  .model-card {
-    grid-template-columns: 1fr;
-  }
-
-  .model-field-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .claude-tier-row {
     grid-template-columns: 1fr;
   }
 

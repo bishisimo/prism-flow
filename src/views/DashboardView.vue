@@ -22,7 +22,7 @@ const clientSetup = ref<ClientSetup | null>(null);
 const logs = ref<RequestLogEntry[]>([]);
 const allLogs = ref<RequestLogEntry[]>([]);
 const providerMap = ref<Record<string, string>>({});
-const profileCount = ref(0);
+const proxyCount = ref(0);
 const providerCount = ref(0);
 const loading = ref(false);
 const checking = ref(false);
@@ -118,11 +118,11 @@ async function refresh() {
   clientSetup.value = await api.getClientSetup();
   logs.value = (await api.getRequestLogs(8)).data;
   allLogs.value = (await api.getRequestLogs(200)).data;
-  const [profiles, providers] = await Promise.all([
-    api.listProjectProfiles(),
+  const [proxies, providers] = await Promise.all([
+    api.listModelProxies(),
     api.listProviders(),
   ]);
-  profileCount.value = profiles.filter((p) => p.enabled).length;
+  proxyCount.value = proxies.filter((p) => p.enabled).length;
   providerCount.value = providers.filter((p) => p.enabled).length;
   providerMap.value = Object.fromEntries(providers.map((p) => [p.id, p.name]));
   ccIntegrationInstalled.value = await api.getClaudeCodeIntegrationInstalled();
@@ -282,8 +282,8 @@ defineExpose({ refresh });
       <div class="metric-label">已启用 Provider</div>
     </div>
     <div class="metric">
-      <div class="metric-val">{{ profileCount }}</div>
-      <div class="metric-label">项目路由 Profile</div>
+      <div class="metric-val">{{ proxyCount }}</div>
+      <div class="metric-label">已启用模型代理</div>
     </div>
   </div>
 
@@ -327,7 +327,7 @@ defineExpose({ refresh });
               <span class="info-icon">?</span>
               <span class="info-tooltip">
                 写入 <code>~/.claude/settings.json</code>（仅需一次）：Gateway 地址与 Bearer 认证。
-                安装后在「项目路由」为各目录配置 Provider。
+                安装后在「模型代理」配置公开模型与上游渠道。
               </span>
             </span>
           </div>

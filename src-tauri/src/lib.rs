@@ -10,7 +10,6 @@ mod gateway;
 mod model_resolver;
 mod models;
 mod pricing;
-mod router;
 mod sessions;
 mod state;
 mod store;
@@ -169,8 +168,6 @@ pub fn run() {
             commands::get_request_log_detail,
             commands::get_client_setup,
             commands::get_default_provider_id,
-            commands::resolve_route_preview,
-            commands::list_project_profiles,
             commands::list_model_proxies,
             commands::list_client_model_maps,
             commands::upsert_client_model_map,
@@ -178,16 +175,12 @@ pub fn run() {
             commands::upsert_model_proxy,
             commands::delete_model_proxy,
             commands::get_proxy_client_aliases,
-            commands::upsert_project_profile,
             commands::install_claude_code_integration,
             commands::confirm_claude_code_integration,
             commands::get_claude_code_integration_installed,
             commands::install_codex_integration,
             commands::confirm_codex_integration,
             commands::get_codex_integration_installed,
-            commands::delete_project_profile,
-            commands::set_manual_profile,
-            commands::get_manual_profile_id,
             commands::run_gateway_self_check,
             commands::get_gateway_self_check_commands,
             commands::get_usage_summary,

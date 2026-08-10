@@ -32,7 +32,7 @@ const pageTitle = computed(() => {
     return nav.providerEditId.value ? "编辑 Provider" : "新建 Provider";
   }
   if (nav.currentView.value === "model-proxy-edit") {
-    return nav.modelProxyEditId.value ? "编辑模型代理" : "新建模型代理";
+    return nav.modelProxyEditId.value ? "编辑模型路由" : "新建模型路由";
   }
   if (nav.currentView.value === "model-registry-edit") {
     return nav.modelRegistryEditId.value ? "编辑模型定义" : "添加模型定义";

@@ -3,8 +3,6 @@ export type ProviderProtocol =
   | "openai_responses"
   | "anthropic_compatible";
 
-export type MatchRuleType = "exact_path" | "path_prefix" | "git_remote";
-
 /** Claude 公开发现别名（主模型 / Opus / Sonnet / Haiku），供 /anthropic/v1/models 投影，不是 Provider 结构。 */
 export type ClaudeModelTier = "default" | "opus" | "sonnet" | "haiku";
 
@@ -65,13 +63,6 @@ export interface UpsertModelProxyPayload {
   enabled: boolean;
   candidates: RouteCandidate[];
   client_aliases: ClientProxyAlias[];
-}
-
-export interface WorkspacePolicy {
-  default_model?: string | null;
-  allowlist?: string[];
-  pin_provider?: string | null;
-  prefer?: string | null;
 }
 
 export interface BalanceEntry {
@@ -178,37 +169,6 @@ export interface UpsertProviderPayload {
   allow_passthrough?: boolean;
 }
 
-export interface MatchRule {
-  rule_type: MatchRuleType;
-  pattern: string;
-}
-
-export interface ClientBinding {
-  provider_id: string;
-  model: string;
-}
-
-export interface ProjectProfile {
-  id: string;
-  name: string;
-  project_dir?: string | null;
-  match_rule: MatchRule;
-  bindings: Record<string, ClientBinding>;
-  policy?: WorkspacePolicy;
-  enabled: boolean;
-  auto_created?: boolean;
-}
-
-export interface UpsertProjectProfilePayload {
-  id?: string;
-  name: string;
-  project_dir?: string | null;
-  match_rule: MatchRule;
-  bindings: Record<string, ClientBinding>;
-  policy?: WorkspacePolicy;
-  enabled: boolean;
-}
-
 export interface SettingsDiff {
   kind: "added" | "modified" | "overwritten" | "removed" | "preserved";
   key: string;
@@ -231,21 +191,6 @@ export interface CodexIntegrationResult {
   message: string;
   has_conflicts: boolean;
   differences: SettingsDiff[];
-}
-
-export interface ResolvedRoute {
-  provider_id: string;
-  model: string;
-  profile_id: string | null;
-  profile_name: string | null;
-  workspace: string | null;
-  client: string | null;
-  client_session_id?: string | null;
-  thread_id?: string | null;
-  public_model?: string | null;
-  proxy_id?: string | null;
-  client_model?: string | null;
-  upstream_model?: string | null;
 }
 
 export interface GatewayStatus {
@@ -637,8 +582,6 @@ export type ViewId =
   | "dashboard"
   | "providers"
   | "provider-edit"
-  | "projects"
-  | "project-edit"
   | "model-proxies"
   | "model-proxy-edit"
   | "model-registry"

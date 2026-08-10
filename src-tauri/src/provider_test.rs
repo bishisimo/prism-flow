@@ -83,8 +83,6 @@ fn build_probe_record(
     let route = ResolvedRoute {
         provider_id: provider.id.clone(),
         model: model.to_string(),
-        profile_id: None,
-        profile_name: None,
         workspace: None,
         client: Some(client.to_string()),
         client_session_id: None,

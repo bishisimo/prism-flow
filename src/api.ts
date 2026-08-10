@@ -9,20 +9,17 @@ import type {
   ModelDefinition,
   ModelProxy,
   ModelRegistry,
-  ProjectProfile,
   Provider,
   ProviderTestResult,
   PagedRequestLogs,
   RequestLogDetailView,
   RequestLogEntry,
-  ResolvedRoute,
   SelfCheckCommand,
   SelfCheckReport,
   UsageSummary,
   UsageSummaryQuery,
   UpsertModelDefinitionPayload,
   UpsertModelProxyPayload,
-  UpsertProjectProfilePayload,
   CcIntegrationResult,
   CodexIntegrationResult,
   UpsertProviderPayload,
@@ -78,7 +75,6 @@ export const api = {
     backendInvoke<RequestLogEntry[]>("get_latest_test_logs"),
   getClientSetup: () => backendInvoke<ClientSetup>("get_client_setup"),
   getDefaultProviderId: () => backendInvoke<string | null>("get_default_provider_id"),
-  listProjectProfiles: () => backendInvoke<ProjectProfile[]>("list_project_profiles"),
   listModelProxies: () => backendInvoke<ModelProxy[]>("list_model_proxies"),
   listClientModelMaps: () => backendInvoke<ClientModelMap[]>("list_client_model_maps"),
   upsertClientModelMap: (map: ClientModelMap) =>
@@ -90,8 +86,6 @@ export const api = {
   deleteModelProxy: (id: string) => backendInvoke<void>("delete_model_proxy", { id }),
   getProxyClientAliases: (proxyId: string) =>
     backendInvoke<ClientProxyAlias[]>("get_proxy_client_aliases", { proxy_id: proxyId }),
-  upsertProjectProfile: (payload: UpsertProjectProfilePayload) =>
-    backendInvoke<ProjectProfile>("upsert_project_profile", { payload }),
   installClaudeCodeIntegration: () =>
     backendInvoke<CcIntegrationResult>("install_claude_code_integration"),
   confirmClaudeCodeIntegration: () =>
@@ -104,27 +98,6 @@ export const api = {
     backendInvoke<CodexIntegrationResult>("confirm_codex_integration"),
   getCodexIntegrationInstalled: () =>
     backendInvoke<boolean>("get_codex_integration_installed"),
-  deleteProjectProfile: (id: string) =>
-    backendInvoke<void>("delete_project_profile", { id }),
-  setManualProfile: (id: string | null) =>
-    backendInvoke<void>("set_manual_profile", { id }),
-  getManualProfileId: () => backendInvoke<string | null>("get_manual_profile_id"),
-  resolveRoutePreview: (args: {
-    profile?: string;
-    workspace?: string;
-    sessionId?: string;
-    client?: string;
-    model?: string;
-  }) =>
-    backendInvoke<ResolvedRoute>("resolve_route_preview", {
-      args: {
-        profile: args.profile ?? null,
-        session_id: args.sessionId ?? null,
-        workspace: args.workspace ?? null,
-        client: args.client ?? null,
-        model: args.model ?? null,
-      },
-    }),
   runGatewaySelfCheck: (includeUpstream?: boolean) =>
     backendInvoke<SelfCheckReport>("run_gateway_self_check", {
       includeUpstream: includeUpstream ?? false,

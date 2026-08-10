@@ -6,7 +6,6 @@ use std::time::Duration;
 use parking_lot::RwLock;
 use reqwest::Client;
 use tauri::{AppHandle, Emitter};
-use uuid::Uuid;
 
 /// 将路径解析到最近的 git 仓库根目录。如果不在 git 仓库中，返回 None。
 pub fn resolve_git_root(path: &str) -> Option<String> {
@@ -26,9 +25,8 @@ pub fn resolve_git_root(path: &str) -> Option<String> {
 use crate::error::{AppError, AppResult};
 use crate::gateway::GatewayHandle;
 use crate::models::{
-    AppSettings, ClaudeModelTier, ClientBinding, GatewayStatus, MatchRule, MatchRuleType,
-    ProjectProfile, Provider, ProviderProtocol, RequestLogEntry, ResolvedRoute, RouteContext,
-    UpsertProjectProfilePayload,
+    AppSettings, ClaudeModelTier, GatewayStatus, Provider, RequestLogEntry, ResolvedRoute,
+    RouteContext,
 };
 use crate::sessions;
 use crate::store::{ConfigStore, DbSizeBreakdown, LogStore, SecretStore};
@@ -225,10 +223,6 @@ impl AppState {
         self.config.read(|c| c.model_registry.clone())
     }
 
-    pub fn list_project_profiles(&self) -> Vec<ProjectProfile> {
-        self.config.read(|c| c.project_profiles.clone())
-    }
-
     pub fn list_model_proxies(&self) -> Vec<crate::models::ModelProxy> {
         self.config.read(|c| c.model_proxies.clone())
     }
@@ -372,10 +366,6 @@ impl AppState {
             .read(|c| crate::models::collect_proxy_client_aliases(c, proxy_id))
     }
 
-    pub fn manual_profile_id(&self) -> Option<String> {
-        self.config.read(|c| c.manual_profile_id.clone())
-    }
-
     pub fn get_provider(&self, id: &str) -> AppResult<Provider> {
         self.config.read(|c| {
             c.providers
@@ -393,25 +383,6 @@ impl AppState {
             sync_provider_key_hints(config);
             Ok(())
         });
-    }
-
-    pub fn default_model(&self) -> String {
-        self.config.read(|c| {
-            for client in ["codex", "claude-code"] {
-                if let Some(map) = c.client_model_maps.iter().find(|m| m.client == client) {
-                    if let Some(entry) = map.entries.iter().find(|e| e.is_default) {
-                        return entry.client_model.clone();
-                    }
-                    if let Some(entry) = map.entries.first() {
-                        return entry.client_model.clone();
-                    }
-                }
-            }
-            if let Some(proxy) = c.model_proxies.iter().find(|p| p.enabled) {
-                return proxy.id.clone();
-            }
-            "gpt-4o".to_string()
-        })
     }
 
     pub fn bind_session_dir(&self, session_id: &str, project_dir: &str) {
@@ -463,8 +434,6 @@ impl AppState {
         let route = ResolvedRoute {
             provider_id: resolution.provider_id.clone(),
             model: resolution.upstream_model.clone(),
-            profile_id: None,
-            profile_name: None,
             workspace: ctx.workspace.clone(),
             client: ctx.client.clone(),
             client_session_id: ctx.session_id.clone(),
@@ -537,71 +506,6 @@ impl AppState {
             .map(|m| m.effective_upstream_id(registry).to_string())
     }
 
-    pub fn upsert_project_profile(
-        &self,
-        payload: UpsertProjectProfilePayload,
-    ) -> AppResult<ProjectProfile> {
-        let profile_id = payload.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
-        let project_dir = payload
-            .project_dir
-            .as_ref()
-            .map(|dir| dir.trim().to_string())
-            .filter(|dir| !dir.is_empty());
-
-        let mut match_rule = payload.match_rule;
-        if match_rule.pattern.trim().is_empty() {
-            if let Some(ref dir) = project_dir {
-                match_rule.rule_type = crate::models::MatchRuleType::PathPrefix;
-                match_rule.pattern = dir.clone();
-            }
-        }
-
-        let profile = self.config.write(|config| {
-            let mut policy = payload.policy;
-            if policy.default_model.is_none() {
-                // 从旧 bindings 推导
-                let preferred = ["codex", "claude-code", "default"];
-                if let Some(b) = preferred
-                    .iter()
-                    .find_map(|k| payload.bindings.get(*k))
-                    .or_else(|| payload.bindings.values().next())
-                {
-                    if !b.model.trim().is_empty() {
-                        policy.default_model = Some(b.model.clone());
-                    }
-                    if !crate::models::is_global_default_binding_provider(&b.provider_id) {
-                        policy.pin_provider = Some(b.provider_id.clone());
-                    }
-                }
-            }
-
-            let profile = ProjectProfile {
-                id: profile_id.clone(),
-                name: payload.name,
-                project_dir: project_dir.clone(),
-                match_rule,
-                bindings: payload.bindings,
-                policy,
-                enabled: payload.enabled,
-                auto_created: false,
-            };
-
-            if let Some(index) = config
-                .project_profiles
-                .iter()
-                .position(|p| p.id == profile_id)
-            {
-                config.project_profiles[index] = profile.clone();
-            } else {
-                config.project_profiles.push(profile.clone());
-            }
-
-            Ok(profile)
-        })?;
-        self.refresh_tray();
-        Ok(profile)
-    }
-
     pub fn install_claude_code_integration(&self) -> AppResult<crate::cc_integration::CcIntegrationResult> {
         crate::cc_integration::install_global_claude_code(&self.gateway_status().url)
     }
@@ -624,38 +528,6 @@ impl AppState {
 
     pub fn codex_integration_installed(&self) -> bool {
         crate::codex_integration::is_codex_integration_installed(&self.gateway_status().url)
-    }
-
-    pub fn delete_project_profile(&self, id: &str) -> AppResult<()> {
-        self.config.write(|config| {
-            config.project_profiles.retain(|p| p.id != id);
-            if config.manual_profile_id.as_deref() == Some(id) {
-                config.manual_profile_id = None;
-            }
-            Ok(())
-        })?;
-        self.refresh_tray();
-        Ok(())
-    }
-
-    pub fn set_manual_profile(&self, id: Option<String>) -> AppResult<()> {
-        if let Some(profile_id) = id.as_deref() {
-            let exists = self
-                .config
-                .read(|c| c.project_profiles.iter().any(|p| p.id == profile_id));
-            if !exists {
-                return Err(AppError::Message(format!(
-                    "Project profile not found: {profile_id}"
-                )));
-            }
-        }
-
-        self.config.write(|config| {
-            config.manual_profile_id = id;
-            Ok(())
-        })?;
-        self.refresh_tray();
-        Ok(())
     }
 
     pub fn append_log(&self, mut entry: RequestLogEntry, detail: crate::models::RequestLogDetailPayload) {

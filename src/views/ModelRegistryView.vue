@@ -68,9 +68,17 @@ function formatContext(tokens?: number): string {
   return `${(tokens / 1000).toFixed(0)}K`;
 }
 
-function formatPricing(p?: { input_per_million: number; output_per_million: number }): string {
+function formatPricing(p?: {
+  input_per_million: number;
+  output_per_million: number;
+  cache_read_per_million?: number;
+}): string {
   if (!p) return "—";
-  return `$${p.input_per_million}/$${p.output_per_million}`;
+  const cache =
+    p.cache_read_per_million != null && Number.isFinite(p.cache_read_per_million)
+      ? `$${p.cache_read_per_million}`
+      : "—";
+  return `$${p.input_per_million}/$${p.output_per_million}/${cache}`;
 }
 
 watch(
@@ -148,7 +156,7 @@ onMounted(refresh);
               <th>模型 ID</th>
               <th>标签</th>
               <th>上下文</th>
-              <th>定价 (输入/输出)</th>
+              <th>定价 (输入/输出/缓存)</th>
               <th>能力</th>
               <th>操作</th>
             </tr>
@@ -174,7 +182,7 @@ onMounted(refresh);
               <td>
                 <div class="btn-row">
                   <button class="btn btn-sm" type="button" @click="nav.openModelRegistryEdit(def.model_ref)">编辑</button>
-                  <button class="btn btn-sm btn-ghost" type="button" @click="removeModel(def.model_ref)">删除</button>
+                  <button class="btn btn-sm btn-danger-text" type="button" @click="removeModel(def.model_ref)">删除</button>
                 </div>
               </td>
             </tr>
@@ -194,6 +202,17 @@ onMounted(refresh);
 .btn-ghost:hover:not(:disabled) {
   background: var(--rose-soft);
   border-color: transparent;
+}
+
+.btn-danger-text {
+  background: transparent;
+  border-color: transparent;
+  color: var(--rose);
+}
+.btn-danger-text:hover:not(:disabled) {
+  background: var(--rose-soft);
+  border-color: transparent;
+  color: var(--rose);
 }
 
 .registry-desc {

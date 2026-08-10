@@ -56,7 +56,9 @@ fn max_context_for_proxy(config: &AppConfig, proxy_id: &str) -> u32 {
         .unwrap_or(128_000)
 }
 
-/// 基于客户端门面映射的 OpenAI 模型列表（Codex）。
+/// 基于 Codex 客户端门面映射生成 OpenAI `/v1/models` 列表。
+///
+/// 条目为门面中已发布、且 `proxy_id` 指向启用代理的请求模型名（如 gpt-5）。
 pub fn openai_model_list_from_config(config: &AppConfig) -> Value {
     let mut data = Vec::new();
     let mut seen = HashSet::new();
@@ -66,6 +68,9 @@ pub fn openai_model_list_from_config(config: &AppConfig) -> Value {
             continue;
         };
         for entry in map.entries.iter().filter(|e| e.published) {
+            if entry.proxy_id.trim().is_empty() {
+                continue;
+            }
             if !seen.insert(entry.client_model.clone()) {
                 continue;
             }
@@ -84,23 +89,6 @@ pub fn openai_model_list_from_config(config: &AppConfig) -> Value {
                 "max_context": max_context_for_proxy(config, &entry.proxy_id),
             }));
         }
-    }
-
-    if data.is_empty() {
-        // 回退：列出已启用代理 ID
-        for proxy in config.model_proxies.iter().filter(|p| p.enabled) {
-            data.push(json!({
-                "id": proxy.id,
-                "object": "model",
-                "owned_by": "prism-flow",
-                "proxy_id": proxy.id,
-                "max_context": max_context_for_proxy(config, &proxy.id),
-            }));
-        }
-    }
-
-    if data.is_empty() {
-        return openai_model_list(&config.providers, &config.model_registry);
     }
 
     json!({ "object": "list", "data": data })
@@ -266,5 +254,115 @@ mod tests {
         let list = openai_model_list(&providers, &registry);
         let data = list.get("data").and_then(|v| v.as_array()).unwrap();
         assert_eq!(data.len(), 1);
+    }
+
+    #[test]
+    fn codex_list_only_exposes_bound_facade_models() {
+        use crate::models::{
+            AppConfig, ClientModelEntry, ClientModelMap, ModelProxy, RouteCandidate,
+        };
+
+        let config = AppConfig {
+            model_proxies: vec![
+                ModelProxy {
+                    id: "deepseek-chat".into(),
+                    display_name: "DeepSeek".into(),
+                    enabled: true,
+                    candidates: vec![RouteCandidate {
+                        provider_id: "ds".into(),
+                        upstream_model: "deepseek-chat".into(),
+                        priority: 0,
+                    }],
+                },
+                ModelProxy {
+                    id: "gpt-5".into(),
+                    display_name: "GPT-5 proxy".into(),
+                    enabled: true,
+                    candidates: vec![RouteCandidate {
+                        provider_id: "ds".into(),
+                        upstream_model: "deepseek-chat".into(),
+                        priority: 0,
+                    }],
+                },
+            ],
+            client_model_maps: vec![ClientModelMap {
+                client: "codex".into(),
+                entries: vec![
+                    ClientModelEntry {
+                        client_model: "gpt-5".into(),
+                        proxy_id: "gpt-5".into(),
+                        published: true,
+                        is_default: true,
+                    },
+                    ClientModelEntry {
+                        client_model: "gpt-5-mini".into(),
+                        proxy_id: "".into(),
+                        published: true,
+                        is_default: false,
+                    },
+                ],
+            }],
+            providers: vec![Provider {
+                id: "ds".into(),
+                name: "DS".into(),
+                protocol: ProviderProtocol::OpenAiCompatible,
+                base_url: "https://api.deepseek.com".into(),
+                models: vec![make_alias("deepseek-chat", None)],
+                capabilities: ProviderCapabilities::default(),
+                enabled: true,
+                has_api_key: true,
+                proxy_url: None,
+                channel_kind: None,
+                allow_passthrough: false,
+                openai_upstream_api: None,
+            }],
+            ..AppConfig::default()
+        };
+
+        let list = openai_model_list_from_config(&config);
+        let data = list.get("data").and_then(|v| v.as_array()).unwrap();
+        let ids: Vec<&str> = data
+            .iter()
+            .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(ids, vec!["gpt-5"]);
+        assert!(!ids.contains(&"deepseek-chat"));
+    }
+
+    #[test]
+    fn codex_list_does_not_fallback_to_all_proxies_or_inventory() {
+        use crate::models::AppConfig;
+
+        let config = AppConfig {
+            model_proxies: vec![crate::models::ModelProxy {
+                id: "deepseek-chat".into(),
+                display_name: "DeepSeek".into(),
+                enabled: true,
+                candidates: vec![],
+            }],
+            client_model_maps: vec![crate::models::ClientModelMap {
+                client: "codex".into(),
+                entries: vec![],
+            }],
+            providers: vec![Provider {
+                id: "ds".into(),
+                name: "DS".into(),
+                protocol: ProviderProtocol::OpenAiCompatible,
+                base_url: "https://api.deepseek.com".into(),
+                models: vec![make_alias("deepseek-chat", None)],
+                capabilities: ProviderCapabilities::default(),
+                enabled: true,
+                has_api_key: true,
+                proxy_url: None,
+                channel_kind: None,
+                allow_passthrough: false,
+                openai_upstream_api: None,
+            }],
+            ..AppConfig::default()
+        };
+
+        let list = openai_model_list_from_config(&config);
+        let data = list.get("data").and_then(|v| v.as_array()).unwrap();
+        assert!(data.is_empty());
     }
 }

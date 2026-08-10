@@ -24,11 +24,6 @@ pub fn route_context_from_headers(headers: &HeaderMap, inferred_client: Option<&
         .map(str::to_string)
         .or_else(|| inferred_client.map(str::to_string));
 
-    let profile = headers
-        .get("x-prism-flow-profile")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-
     let workspace = headers
         .get("x-prism-flow-workspace")
         .and_then(|v| v.to_str().ok())
@@ -46,7 +41,6 @@ pub fn route_context_from_headers(headers: &HeaderMap, inferred_client: Option<&
 
     RouteContext {
         client,
-        profile,
         workspace,
         session_id,
         thread_id,

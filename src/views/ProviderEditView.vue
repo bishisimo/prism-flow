@@ -596,56 +596,83 @@ onMounted(() => {
       </section>
 
       <!-- 统一模型库存（OpenAI / Anthropic 相同） -->
-      <section class="edit-section">
-        <div class="section-header">
+      <section class="edit-section inventory-section">
+        <div class="section-header inventory-header">
           <span class="section-icon" :class="isAnthropicForm ? 'section-icon-anthropic' : 'section-icon-openai'">
             <svg v-if="isAnthropicForm" width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M5 7h6M5 10h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
             <svg v-else width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/><path d="M8 4v4l3 2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </span>
-          <div>
-            <div class="section-title">模型库存</div>
+          <div class="inventory-header-text">
+            <div class="inventory-title-row">
+              <div class="section-title">模型库存</div>
+              <span class="inventory-count">{{ form.models.length }}</span>
+            </div>
             <div class="section-sub">
-              挂载此通道上的上游模型；勾选「对外发布」后进入统一公开目录。
+              挂载上游模型；勾选发布后进入公开目录。
               <template v-if="isAnthropicForm">
-                可选填写 Claude 发现别名（主模型 / Opus / Sonnet / Haiku），供 Claude Code 的
-                <code>/anthropic/v1/models</code> 投影使用——这不是 Provider 分层，只是公开模型别名。
+                Claude 发现别名仅用于
+                <code>/anthropic/v1/models</code>
+                投影，不是 Provider 分层。
               </template>
             </div>
           </div>
+          <div class="inventory-actions">
+            <button class="btn btn-sm btn-accent-ghost" type="button" @click="addModelRow">
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M7 3v8M3 7h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              添加
+            </button>
+            <button
+              class="btn btn-sm"
+              type="button"
+              :disabled="unpublishedCount === 0"
+              @click="publishAllModels"
+            >
+              全部发布{{ unpublishedCount > 0 ? `（${unpublishedCount}）` : "" }}
+            </button>
+          </div>
         </div>
-        <div class="btn-row" style="margin-bottom: 12px">
-          <button class="btn btn-sm btn-accent-ghost" type="button" @click="addModelRow">
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M7 3v8M3 7h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-            添加模型
-          </button>
-          <button
-            class="btn btn-sm"
-            type="button"
-            :disabled="unpublishedCount === 0"
-            @click="publishAllModels"
-          >
-            全部发布{{ unpublishedCount > 0 ? `（${unpublishedCount}）` : "" }}
-          </button>
-        </div>
+
         <div class="model-card-stack">
-          <div v-for="(model, index) in form.models" :key="index" class="model-card">
-            <div class="model-card-header">
-              <span class="model-card-index">#{{ index + 1 }}</span>
-              <button
-                class="btn btn-sm btn-ghost model-card-remove"
-                type="button"
-                :disabled="form.models.length <= 1"
-                @click="removeModelRow(index)"
-              >
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                删除
-              </button>
+          <article
+            v-for="(model, index) in form.models"
+            :key="index"
+            class="model-card"
+            :class="{ 'is-published': model.published !== false, 'is-draft': model.published === false }"
+          >
+            <div class="model-card-toolbar">
+              <div class="model-card-identity">
+                <span class="model-card-ord">{{ String(index + 1).padStart(2, "0") }}</span>
+                <code class="model-card-ref" :title="model.registry_id || undefined">
+                  {{ model.registry_id.trim() || "未命名模型" }}
+                </code>
+                <span class="pub-pill" :class="model.published !== false ? 'on' : 'off'">
+                  {{ model.published !== false ? "已发布" : "未发布" }}
+                </span>
+              </div>
+              <div class="model-card-toolbar-actions">
+                <label class="publish-switch" :class="{ active: model.published !== false }">
+                  <input v-model="model.published" type="checkbox" />
+                  <span class="publish-switch-track" aria-hidden="true" />
+                  <span class="publish-switch-label">对外发布</span>
+                </label>
+                <button
+                  class="model-card-remove"
+                  type="button"
+                  title="删除模型"
+                  aria-label="删除模型"
+                  :disabled="form.models.length <= 1"
+                  @click="removeModelRow(index)"
+                >
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </button>
+              </div>
             </div>
-            <div class="model-card-main">
-              <div class="model-field-grid">
+
+            <div class="model-card-body">
+              <div class="model-id-grid">
                 <label>
                   模型引用键
-                  <input v-model="model.registry_id" placeholder="注册表中的 model_ref / 上游模型 ID" />
+                  <input v-model="model.registry_id" placeholder="model_ref / 上游模型 ID" />
                 </label>
                 <label>
                   从注册表选择
@@ -663,8 +690,11 @@ onMounted(() => {
                     </option>
                   </select>
                 </label>
+              </div>
+
+              <div class="model-meta-grid" :class="{ 'has-tier': isAnthropicForm }">
                 <label v-if="isAnthropicForm">
-                  Claude 发现别名（可选）
+                  Claude 发现别名
                   <select
                     :value="model.tier ?? ''"
                     @change="setModelTier(index, ($event.target as HTMLSelectElement).value)"
@@ -675,63 +705,64 @@ onMounted(() => {
                     </option>
                   </select>
                 </label>
-                <label class="checkbox-row">
-                  <input v-model="model.published" type="checkbox" />
-                  对外发布（出现在下游模型目录）
-                </label>
                 <label>
                   上下文窗口
                   <input
                     :value="modelContextDisplay(index)"
                     type="text"
-                    placeholder="留空则继承注册表，支持 1M、200K 等格式"
+                    placeholder="留空继承注册表 · 如 200K、1M"
                     @input="setModelContext(index, ($event.target as HTMLInputElement).value)"
                   />
                 </label>
               </div>
-              <div class="pricing-grid">
-                <label>
-                  输入 $/1M
-                  <input
-                    v-model.number="model.pricing!.input_per_million"
-                    type="number"
-                    min="0"
-                    step="0.001"
-                  />
-                </label>
-                <label>
-                  输出 $/1M
-                  <input
-                    v-model.number="model.pricing!.output_per_million"
-                    type="number"
-                    min="0"
-                    step="0.001"
-                  />
-                </label>
-                <label>
-                  缓存读 $/1M
-                  <input
-                    v-model.number="model.pricing!.cache_read_per_million"
-                    type="number"
-                    min="0"
-                    step="0.001"
-                  />
-                </label>
-                <label>
-                  缓存写 $/1M
-                  <input
-                    v-model.number="model.pricing!.cache_write_per_million"
-                    type="number"
-                    min="0"
-                    step="0.001"
-                  />
-                </label>
+
+              <div class="pricing-block">
+                <div class="pricing-block-label">单价 · USD / 1M tokens</div>
+                <div class="pricing-grid">
+                  <label>
+                    输入
+                    <input
+                      v-model.number="model.pricing!.input_per_million"
+                      type="number"
+                      min="0"
+                      step="0.001"
+                    />
+                  </label>
+                  <label>
+                    输出
+                    <input
+                      v-model.number="model.pricing!.output_per_million"
+                      type="number"
+                      min="0"
+                      step="0.001"
+                    />
+                  </label>
+                  <label>
+                    缓存读
+                    <input
+                      v-model.number="model.pricing!.cache_read_per_million"
+                      type="number"
+                      min="0"
+                      step="0.001"
+                    />
+                  </label>
+                  <label>
+                    缓存写
+                    <input
+                      v-model.number="model.pricing!.cache_write_per_million"
+                      type="number"
+                      min="0"
+                      step="0.001"
+                    />
+                  </label>
+                </div>
               </div>
             </div>
-          </div>
+          </article>
         </div>
+
         <p class="pricing-hint">
-          未填写单价的模型，用量统计中的花费将显示为「部分未知」。单价单位：USD / 100 万 token。
+          未填单价的模型，用量花费会显示为「部分未知」。
         </p>
       </section>
 
@@ -1090,26 +1121,43 @@ onMounted(() => {
 }
 
 /* Pricing */
+.pricing-block {
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-elevated) 55%, transparent);
+}
+
+.pricing-block-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
 .pricing-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border-subtle);
+  gap: 10px;
 }
 
 .pricing-grid label {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--text-dim);
   font-weight: 500;
 }
 
 .pricing-grid input {
   width: 100%;
+  font-family: var(--mono);
+  font-size: 0.84rem;
 }
 
 .pricing-hint {
@@ -1123,7 +1171,56 @@ onMounted(() => {
   border: 1px dashed var(--border-subtle);
 }
 
-/* Model cards */
+/* Inventory section */
+.inventory-header {
+  align-items: flex-start;
+  margin-bottom: 16px;
+}
+
+.inventory-header-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.inventory-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inventory-count {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.inventory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.inventory-section .section-sub code {
+  font-family: var(--mono);
+  font-size: 0.76em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+}
+
+.model-card-stack {
+  display: grid;
+  gap: 10px;
+}
+
 .model-card {
   display: flex;
   flex-direction: column;
@@ -1132,58 +1229,237 @@ onMounted(() => {
   border-radius: var(--radius);
   background: var(--bg);
   padding: 0;
-  transition: border-color var(--transition), box-shadow var(--transition);
+  overflow: hidden;
+  transition:
+    border-color var(--transition),
+    box-shadow var(--transition);
+}
+
+.model-card.is-published {
+  border-color: color-mix(in srgb, var(--green) 22%, var(--border-subtle));
+}
+
+.model-card.is-draft {
+  border-color: color-mix(in srgb, var(--amber) 18%, var(--border-subtle));
 }
 
 .model-card:hover {
-  border-color: color-mix(in srgb, var(--accent) 25%, var(--border));
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
   box-shadow: 0 2px 12px color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
-.model-card-header {
+.model-card-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--accent) 4%, var(--bg));
-}
-
-.model-card-index {
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-radius: 999px;
-  padding: 2px 10px;
-}
-
-.model-card-main {
-  display: grid;
   gap: 12px;
-  padding: 16px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
+}
+
+.model-card.is-published .model-card-toolbar {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--green) 7%, transparent) 0%,
+    color-mix(in srgb, var(--bg-elevated) 70%, transparent) 48%
+  );
+}
+
+.model-card.is-draft .model-card-toolbar {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--amber) 7%, transparent) 0%,
+    color-mix(in srgb, var(--bg-elevated) 70%, transparent) 48%
+  );
+}
+
+.model-card-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.model-card-ord {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.model-card-ref {
+  font-family: var(--mono);
+  font-size: 0.84rem;
+  font-weight: 550;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   min-width: 0;
 }
 
-.model-field-grid {
+.pub-pill {
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid;
+}
+
+.pub-pill.on {
+  color: var(--green);
+  background: var(--green-soft);
+  border-color: color-mix(in srgb, var(--green) 28%, var(--border));
+}
+
+.pub-pill.off {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-color: color-mix(in srgb, var(--amber) 28%, var(--border));
+}
+
+.model-card-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.publish-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  margin: 0;
+}
+
+.publish-switch input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.publish-switch-track {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+  transition:
+    background var(--transition),
+    border-color var(--transition);
+}
+
+.publish-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition:
+    transform var(--transition),
+    background var(--transition);
+}
+
+.publish-switch.active .publish-switch-track,
+.publish-switch:has(input:checked) .publish-switch-track {
+  background: color-mix(in srgb, var(--green) 28%, var(--bg));
+  border-color: color-mix(in srgb, var(--green) 45%, var(--border));
+}
+
+.publish-switch.active .publish-switch-track::after,
+.publish-switch:has(input:checked) .publish-switch-track::after {
+  transform: translateX(14px);
+  background: var(--green);
+}
+
+.publish-switch-label {
+  font-size: 0.78rem;
+  font-weight: 550;
+  color: var(--text-muted);
+}
+
+.publish-switch.active .publish-switch-label,
+.publish-switch:has(input:checked) .publish-switch-label {
+  color: var(--green);
+}
+
+.model-card-body {
+  display: grid;
+  gap: 14px;
+  padding: 14px 16px 16px;
+  min-width: 0;
+}
+
+.model-id-grid,
+.model-meta-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
-.model-field-grid label {
+.model-meta-grid:not(.has-tier) {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 320px;
+}
+
+.model-id-grid label,
+.model-meta-grid label {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   color: var(--text-dim);
   font-weight: 500;
 }
 
-.model-field-grid input,
-.model-field-grid select {
+.model-id-grid input,
+.model-id-grid select,
+.model-meta-grid input,
+.model-meta-grid select {
   width: 100%;
+}
+
+.model-card-remove {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  transition:
+    color var(--transition),
+    background var(--transition),
+    border-color var(--transition);
+}
+
+.model-card-remove:hover:not(:disabled) {
+  color: var(--rose);
+  background: var(--rose-soft);
+  border-color: color-mix(in srgb, var(--rose) 20%, transparent);
+}
+
+.model-card-remove:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 /* Ghost button */
@@ -1254,6 +1530,18 @@ onMounted(() => {
   }
 }
 
+@media (max-width: 860px) {
+  .inventory-header {
+    flex-wrap: wrap;
+  }
+
+  .inventory-actions {
+    width: 100%;
+    margin-left: 0;
+    padding-left: 50px;
+  }
+}
+
 @media (max-width: 700px) {
   .edit-section {
     padding: 16px;
@@ -1263,8 +1551,29 @@ onMounted(() => {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .model-field-grid {
+  .model-id-grid,
+  .model-meta-grid,
+  .model-meta-grid.has-tier {
     grid-template-columns: 1fr;
+    max-width: none;
+  }
+
+  .model-card-toolbar {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .model-card-toolbar-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .inventory-actions {
+    padding-left: 0;
+  }
+
+  .publish-switch-label {
+    display: none;
   }
 }
 </style>

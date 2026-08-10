@@ -421,8 +421,6 @@ mod tests {
         ResolvedRoute {
             provider_id: "p1".into(),
             model: "gpt-4o".into(),
-            profile_id: None,
-            profile_name: None,
             workspace: Some("/tmp/project".into()),
             client: Some("codex".into()),
             client_session_id: None,

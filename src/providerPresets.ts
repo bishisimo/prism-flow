@@ -256,13 +256,6 @@ export interface ProviderModelDisplayItem {
   configured: boolean;
 }
 
-/** 项目绑定中的虚拟 Provider，路由时解析为当前全局默认。 */
-export const GLOBAL_DEFAULT_BINDING_PROVIDER_ID = "__global_default__";
-
-export function isGlobalDefaultBindingProvider(providerId: string): boolean {
-  return providerId === GLOBAL_DEFAULT_BINDING_PROVIDER_ID;
-}
-
 /** 按实际模型库存展示；Anthropic 的 tier 仅作可选发现别名标注。 */
 export function providerModelDisplayItems(provider: Provider): ProviderModelDisplayItem[] {
   return provider.models.map((model, index) => {
