@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import EChart from "./EChart.vue";
 import type { ChartSeriesItem, DonutMetric } from "./chartUtils";
+import { useChartTheme } from "../../composables/useChartTheme";
 
 const props = withDefaults(
   defineProps<{
@@ -11,6 +12,8 @@ const props = withDefaults(
   }>(),
   { metric: "total_tokens", emptyText: "暂无数据" },
 );
+
+const { colors } = useChartTheme();
 
 function metricValue(item: ChartSeriesItem): number {
   if (props.metric === "request_count") return item.request_count ?? 0;
@@ -30,7 +33,9 @@ const total = computed(() =>
 
 const option = computed(() => {
   if (!segments.value.length) return {};
+  const palette = colors.value;
   return {
+    color: palette,
     tooltip: {
       trigger: "item",
       formatter({ data }: any) {
@@ -39,6 +44,7 @@ const option = computed(() => {
       },
     },
     legend: {
+      show: true,
       orient: "vertical",
       right: 0,
       top: "middle",
@@ -63,9 +69,14 @@ const option = computed(() => {
             sub: { fontSize: 11, color: "var(--text-dim)", lineHeight: 18 },
           },
         },
-        data: segments.value.map((s) => ({
+        itemStyle: {
+          borderWidth: 2,
+          borderColor: "transparent",
+        },
+        data: segments.value.map((s, i) => ({
           name: s.label,
           value: s.value,
+          itemStyle: { color: palette[i % palette.length] },
         })),
       },
     ],

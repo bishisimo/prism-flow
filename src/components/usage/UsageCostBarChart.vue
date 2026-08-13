@@ -3,6 +3,7 @@ import { computed } from "vue";
 import EChart from "./EChart.vue";
 import type { ChartSeriesItem, DonutMetric } from "./chartUtils";
 import { formatCost, formatTokens } from "./chartUtils";
+import { useChartTheme } from "../../composables/useChartTheme";
 
 const props = withDefaults(
   defineProps<{
@@ -23,6 +24,7 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{ select: [key: string] }>();
+const { series, colors } = useChartTheme();
 
 function metricValue(item: ChartSeriesItem): number {
   if (props.metric === "request_count") return item.request_count ?? 0;
@@ -35,6 +37,12 @@ function formatValue(value: number): string {
   if (props.metric === "request_count") return value.toLocaleString();
   return formatTokens(value);
 }
+
+const barColor = computed(() => {
+  if (props.metric === "estimated_cost_usd") return series.value.cost;
+  if (props.metric === "request_count") return series.value.requests;
+  return series.value.tokens;
+});
 
 const filtered = computed(() => {
   const list = [...props.items]
@@ -57,7 +65,10 @@ const option = computed(() => {
   if (!filtered.value.length) return {};
   const labels = filtered.value.map((i) => i.label);
   const values = filtered.value.map((i) => metricValue(i));
+  const base = barColor.value;
+  const palette = colors.value;
   return {
+    color: [base],
     grid: { top: 4, right: 80, bottom: 4, left: 100 },
     tooltip: {
       trigger: "axis",
@@ -85,11 +96,19 @@ const option = computed(() => {
         data: values.map((v, i) => {
           const item = filtered.value[i];
           const isSelected = props.selectable && item.key === props.selectedKey;
+          const color = props.selectable ? palette[i % palette.length] : base;
           return {
             value: v,
             itemStyle: {
+              color,
               borderRadius: [0, 3, 3, 0],
-              opacity: isSelected ? 1 : 0.85,
+              opacity: !props.selectable
+                ? 1
+                : isSelected
+                  ? 1
+                  : props.selectedKey
+                    ? 0.45
+                    : 0.9,
             },
           };
         }),

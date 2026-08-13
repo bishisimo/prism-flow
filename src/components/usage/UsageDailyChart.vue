@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import EChart from "./EChart.vue";
+import { useChartTheme } from "../../composables/useChartTheme";
 import type { DailyUsage } from "../../types";
 
 const props = withDefaults(
@@ -11,14 +12,18 @@ const props = withDefaults(
   { emptyText: "暂无数据" },
 );
 
+const { series } = useChartTheme();
 const rows = computed(() => [...props.items].reverse());
 
 const option = computed(() => {
   if (!rows.value.length) return {};
+  const { input, output } = series.value;
   return {
-    grid: { top: 24, right: 16, bottom: 24, left: 48 },
+    color: [input, output],
+    grid: { top: 28, right: 16, bottom: 24, left: 48 },
     tooltip: { trigger: "axis" },
     legend: {
+      show: true,
       top: 0,
       itemWidth: 8,
       itemHeight: 8,
@@ -48,13 +53,14 @@ const option = computed(() => {
         name: "Input",
         type: "bar",
         stack: "tokens",
+        itemStyle: { color: input },
         data: rows.value.map((r) => r.input_tokens),
       },
       {
         name: "Output",
         type: "bar",
         stack: "tokens",
-        itemStyle: { borderRadius: [3, 3, 0, 0] },
+        itemStyle: { color: output, borderRadius: [3, 3, 0, 0] },
         data: rows.value.map((r) => r.output_tokens),
       },
     ],

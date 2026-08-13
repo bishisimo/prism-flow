@@ -3,6 +3,7 @@ import { computed } from "vue";
 import EChart from "./EChart.vue";
 import type { ChartSeriesItem } from "./chartUtils";
 import { formatTokens } from "./chartUtils";
+import { useChartTheme } from "../../composables/useChartTheme";
 
 const props = withDefaults(
   defineProps<{
@@ -12,6 +13,8 @@ const props = withDefaults(
   }>(),
   { emptyText: "暂无数据", maxItems: 8 },
 );
+
+const { series } = useChartTheme();
 
 const sorted = computed(() =>
   [...props.items]
@@ -28,23 +31,29 @@ const hasCache = computed(() =>
 const option = computed(() => {
   if (!sorted.value.length) return {};
   const labels = sorted.value.map((i) => i.label);
+  const { input, cache, output } = series.value;
   return {
-    grid: { top: 12, right: 60, bottom: 4, left: 100 },
+    color: [input, cache, output],
+    grid: { top: 12, right: 60, bottom: hasCache.value ? 28 : 4, left: 100 },
     tooltip: {
       trigger: "axis",
       axisPointer: { type: "shadow" },
       formatter(params: any[]) {
-        const lines = params.map(
-          (p: any) => `${p.marker} ${p.seriesName}: ${formatTokens(p.value)}`,
-        );
+        const lines = params
+          .filter((p: any) => p.value > 0 || p.seriesName !== "Cache")
+          .map(
+            (p: any) => `${p.marker} ${p.seriesName}: ${formatTokens(p.value)}`,
+          );
         return `${params[0]?.name ?? ""}<br/>${lines.join("<br/>")}`;
       },
     },
     legend: {
+      show: true,
       bottom: 0,
       itemWidth: 8,
       itemHeight: 8,
       textStyle: { fontSize: 12 },
+      data: hasCache.value ? ["Input", "Cache", "Output"] : ["Input", "Output"],
     },
     xAxis: { type: "value", show: false },
     yAxis: {
@@ -63,6 +72,7 @@ const option = computed(() => {
         type: "bar",
         stack: "tokens",
         barWidth: 14,
+        itemStyle: { color: input },
         data: sorted.value.map((i) => i.input_tokens),
       },
       {
@@ -73,7 +83,7 @@ const option = computed(() => {
         data: sorted.value.map(
           (i) => (i.cache_read_tokens ?? 0) + (i.cache_write_tokens ?? 0),
         ),
-        itemStyle: { opacity: hasCache.value ? 1 : 0 },
+        itemStyle: { color: cache, opacity: hasCache.value ? 1 : 0 },
         emphasis: { itemStyle: { opacity: hasCache.value ? 1 : 0 } },
       },
       {
@@ -81,7 +91,7 @@ const option = computed(() => {
         type: "bar",
         stack: "tokens",
         barWidth: 14,
-        itemStyle: { borderRadius: [0, 3, 3, 0] },
+        itemStyle: { color: output, borderRadius: [0, 3, 3, 0] },
         data: sorted.value.map((i) => i.output_tokens),
         label: {
           show: true,
@@ -100,7 +110,7 @@ const option = computed(() => {
 
 <template>
   <div v-if="!sorted.length" class="chart-empty">{{ emptyText }}</div>
-  <EChart v-else :option="option" :height="Math.max(120, sorted.length * 28)" />
+  <EChart v-else :option="option" :height="Math.max(120, sorted.length * 28 + (hasCache ? 16 : 0))" />
 </template>
 
 <style scoped>

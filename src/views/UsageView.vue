@@ -5,6 +5,7 @@ import { NDatePicker, NSelect } from "naive-ui";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
 import UsageCostBarChart from "../components/usage/UsageCostBarChart.vue";
+import UsageCostTrendChart from "../components/usage/UsageCostTrendChart.vue";
 import UsageDailyChart from "../components/usage/UsageDailyChart.vue";
 import UsageDonutChart from "../components/usage/UsageDonutChart.vue";
 import UsageStackedBarChart from "../components/usage/UsageStackedBarChart.vue";
@@ -543,6 +544,29 @@ defineExpose({ refresh });
       </p>
     </div>
 
+    <template v-if="usagePanelMode === 'overview'">
+      <!-- ── 总用量与费用 ── -->
+      <div class="panel">
+        <div class="panel-title-row">
+          <div class="panel-title">总用量与费用</div>
+          <div class="filter-tabs">
+            <button
+              v-for="opt in GRANULARITY_OPTIONS"
+              :key="opt.id"
+              type="button"
+              class="filter-tab"
+              :class="{ active: granularity === opt.id }"
+              @click="granularity = opt.id"
+            >{{ opt.label }}</button>
+          </div>
+        </div>
+        <UsageCostTrendChart
+          :key="`${selectedProviderId ?? 'all'}-${granularity}-cost-trend`"
+          :items="summary.daily"
+        />
+      </div>
+    </template>
+
     <template v-if="!isProviderDetail && usagePanelMode === 'overview'">
       <!-- ── Provider 维度 ── -->
       <div class="usage-section-label">Provider 维度</div>
@@ -1012,21 +1036,9 @@ defineExpose({ refresh });
         </div>
       </div>
 
-      <!-- ── 趋势与分布 ── -->
+      <!-- ── Token 构成 ── -->
       <div class="panel">
-        <div class="panel-title-row">
-          <div class="panel-title">{{ trendTitle }}</div>
-          <div class="filter-tabs">
-            <button
-              v-for="opt in GRANULARITY_OPTIONS"
-              :key="opt.id"
-              type="button"
-              class="filter-tab"
-              :class="{ active: granularity === opt.id }"
-              @click="granularity = opt.id"
-            >{{ opt.label }}</button>
-          </div>
-        </div>
+        <div class="panel-title">{{ trendTitle }} · Token 构成</div>
         <UsageDailyChart :key="`${selectedProviderId ?? 'all'}-${granularity}-daily`" :items="summary.daily" />
       </div>
 

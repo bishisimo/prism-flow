@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import EChart from "./EChart.vue";
 import { formatTokens } from "./chartUtils";
+import { useChartTheme } from "../../composables/useChartTheme";
 import type { DailyCacheTrend } from "../../types";
 
 const props = withDefaults(
@@ -12,12 +13,15 @@ const props = withDefaults(
   { emptyText: "暂无数据" },
 );
 
+const { series } = useChartTheme();
 const rows = computed(() => [...props.items]);
 
 const option = computed(() => {
   if (!rows.value.length) return {};
   const dates = rows.value.map((r) => r.date);
+  const color = series.value.cacheHit;
   return {
+    color: [color],
     grid: { top: 24, right: 16, bottom: 24, left: 48 },
     tooltip: {
       trigger: "axis",
@@ -52,9 +56,12 @@ const option = computed(() => {
     yAxis: {
       type: "value",
       name: "命中率 (%)",
-      nameTextStyle: { fontSize: 10 },
+      nameTextStyle: { color, fontSize: 10 },
+      axisLabel: {
+        color,
+        formatter: (v: number) => `${v.toFixed(0)}%`,
+      },
       splitLine: { lineStyle: { type: "dashed" } },
-      axisLabel: { formatter: (v: number) => `${v.toFixed(0)}%` },
     },
     series: [
       {
@@ -63,13 +70,14 @@ const option = computed(() => {
         smooth: true,
         symbol: "circle",
         symbolSize: 6,
-        lineStyle: { width: 2 },
-        areaStyle: { opacity: 0.1 },
+        itemStyle: { color },
+        lineStyle: { width: 2.5, color },
+        areaStyle: { color, opacity: 0.1 },
         data: rows.value.map((r) => r.hit_rate),
         markLine: {
           silent: true,
-          data: [{ yAxis: 30, label: { formatter: "基线 30%" } }],
-          lineStyle: { type: "dashed", opacity: 0.4 },
+          data: [{ yAxis: 30, label: { formatter: "基线 30%", color: series.value.danger } }],
+          lineStyle: { type: "dashed", color: series.value.danger, opacity: 0.55 },
         },
       },
     ],

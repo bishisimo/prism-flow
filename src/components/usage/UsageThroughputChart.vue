@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import EChart from "./EChart.vue";
 import { formatTokens } from "./chartUtils";
+import { useChartTheme } from "../../composables/useChartTheme";
 import type { DailyUsage } from "../../types";
 
 const props = withDefaults(
@@ -12,13 +13,18 @@ const props = withDefaults(
   { emptyText: "暂无数据" },
 );
 
+const { dualLinePair } = useChartTheme();
 const rows = computed(() => [...props.items].reverse());
 
 const option = computed(() => {
   if (!rows.value.length) return {};
   const dates = rows.value.map((r) => r.date);
+  const requests = dualLinePair.value.cool;
+  const tokens = dualLinePair.value.warm;
   return {
+    color: [requests, tokens],
     legend: {
+      show: true,
       top: 0,
       itemWidth: 8,
       itemHeight: 8,
@@ -55,15 +61,19 @@ const option = computed(() => {
       {
         type: "value",
         name: "请求数",
-        nameTextStyle: { color: "var(--cyan)", fontSize: 10 },
+        nameTextStyle: { color: requests, fontSize: 10 },
+        axisLabel: { color: requests },
         splitLine: { lineStyle: { type: "dashed" } },
       },
       {
         type: "value",
         name: "Token",
-        nameTextStyle: { color: "var(--accent)", fontSize: 10 },
+        nameTextStyle: { color: tokens, fontSize: 10 },
+        axisLabel: {
+          color: tokens,
+          formatter: (v: number) => formatTokens(v),
+        },
         splitLine: { show: false },
-        axisLabel: { formatter: (v: number) => formatTokens(v) },
       },
     ],
     series: [
@@ -74,8 +84,9 @@ const option = computed(() => {
         smooth: true,
         symbol: "circle",
         symbolSize: 6,
-        lineStyle: { width: 2 },
-        areaStyle: { opacity: 0.08 },
+        itemStyle: { color: requests },
+        lineStyle: { width: 2.5, color: requests },
+        areaStyle: { color: requests, opacity: 0.1 },
         data: rows.value.map((r) => r.request_count),
       },
       {
@@ -83,10 +94,11 @@ const option = computed(() => {
         type: "line",
         yAxisIndex: 1,
         smooth: true,
-        symbol: "circle",
-        symbolSize: 6,
-        lineStyle: { width: 2 },
-        areaStyle: { opacity: 0.08 },
+        symbol: "diamond",
+        symbolSize: 7,
+        itemStyle: { color: tokens },
+        lineStyle: { width: 2.5, color: tokens },
+        areaStyle: { color: tokens, opacity: 0.08 },
         data: rows.value.map((r) => r.total_tokens),
       },
     ],
