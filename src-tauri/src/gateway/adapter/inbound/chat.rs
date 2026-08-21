@@ -6,8 +6,8 @@ use crate::gateway::adapter::ir::{
 };
 use crate::gateway::adapter::stream::ChatStreamEncoder;
 use crate::gateway::adapter::{
-    collect_extras, content_from_value, finish_from_openai, finish_to_openai, openai_tool_calls_value,
-    tool_calls_from_openai, InboundAdapter, StreamEncoder,
+    collect_extras, content_from_value, finish_from_openai, finish_to_openai,
+    openai_tool_calls_value, tool_calls_from_openai, InboundAdapter, StreamEncoder,
 };
 
 pub struct ChatInbound;
@@ -23,7 +23,10 @@ impl InboundAdapter for ChatInbound {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let stream = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
+        let stream = body
+            .get("stream")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let max_tokens = body
             .get("max_tokens")
             .or_else(|| body.get("max_completion_tokens"))

@@ -3,12 +3,12 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use crate::models::{
-    DailyUsage, ErrorAnalysis, ErrorKindBreakdown, Provider, ProviderErrorStats, RequestLogEntry,
-    TimeGranularity, UsageBreakdown, UsageSummary, UsageTotals,
-};
-use crate::models::{
     CacheAnalysis, CacheBreakdownItem, CostAnomalyDay, CostAnomalyReport, DailyCacheTrend,
     DailyErrorTrend,
+};
+use crate::models::{
+    DailyUsage, ErrorAnalysis, ErrorKindBreakdown, Provider, ProviderErrorStats, RequestLogEntry,
+    TimeGranularity, UsageBreakdown, UsageSummary, UsageTotals,
 };
 use crate::pricing;
 use crate::util;
@@ -25,7 +25,14 @@ pub fn summarize_logs(
     providers: &[Provider],
     registry: &crate::models::ModelRegistry,
 ) -> UsageSummary {
-    summarize_logs_with_granularity(logs, providers, registry, TimeGranularity::Daily, None, None)
+    summarize_logs_with_granularity(
+        logs,
+        providers,
+        registry,
+        TimeGranularity::Daily,
+        None,
+        None,
+    )
 }
 
 pub fn summarize_logs_with_granularity(
@@ -106,14 +113,14 @@ pub fn summarize_logs_with_granularity(
             let layer = format!("{:?}", detail.layer).to_lowercase();
             let kind = format!("{:?}", detail.kind);
             let kind_display = kind_name(&kind);
-            *error_kind_map.entry((layer, kind_display.to_string())).or_insert(0) += 1;
+            *error_kind_map
+                .entry((layer, kind_display.to_string()))
+                .or_insert(0) += 1;
         }
 
         // 按 Provider 错误计数
         if let Some(provider_id) = &log.provider_id {
-            let entry = provider_errors
-                .entry(provider_id.clone())
-                .or_insert((0, 0));
+            let entry = provider_errors.entry(provider_id.clone()).or_insert((0, 0));
             entry.0 += 1;
             if log.outcome == crate::models::RequestOutcome::Failed {
                 entry.1 += 1;
@@ -258,7 +265,14 @@ pub fn summarize_logs_with_granularity(
 
     // 构建 S 级分析
     let cache_analysis = build_cache_analysis(&totals, &by_provider, &by_model, &daily);
-    let error_analysis = build_error_analysis(&totals, &daily, &error_kind_map, &provider_errors, &by_provider, providers);
+    let error_analysis = build_error_analysis(
+        &totals,
+        &daily,
+        &error_kind_map,
+        &provider_errors,
+        &by_provider,
+        providers,
+    );
     let cost_anomaly = build_cost_anomaly(&daily);
 
     UsageSummary {
@@ -321,7 +335,11 @@ fn build_cache_analysis(
             }
         })
         .collect();
-    by_model_cache.sort_by(|a, b| b.hit_rate.partial_cmp(&a.hit_rate).unwrap_or(std::cmp::Ordering::Equal));
+    by_model_cache.sort_by(|a, b| {
+        b.hit_rate
+            .partial_cmp(&a.hit_rate)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     by_model_cache.truncate(10);
 
     // 按 Provider 缓存命中率排名
@@ -346,7 +364,11 @@ fn build_cache_analysis(
             }
         })
         .collect();
-    by_provider_cache.sort_by(|a, b| b.hit_rate.partial_cmp(&a.hit_rate).unwrap_or(std::cmp::Ordering::Equal));
+    by_provider_cache.sort_by(|a, b| {
+        b.hit_rate
+            .partial_cmp(&a.hit_rate)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     by_provider_cache.truncate(10);
 
     // 每日缓存命中率趋势（按日期升序）
@@ -389,7 +411,10 @@ fn estimate_cache_savings(totals: &UsageTotals) -> f64 {
     let approx_cache_read_price = 0.30; // 缓存读约 input 的 10%
     let approx_cache_write_price = 3.75; // 缓存写通常比 input 贵 25%
 
-    let without_cache = (totals.cache_input_tokens + totals.cache_read_tokens + totals.cache_write_tokens) as f64 / 1_000_000.0 * approx_input_price;
+    let without_cache =
+        (totals.cache_input_tokens + totals.cache_read_tokens + totals.cache_write_tokens) as f64
+            / 1_000_000.0
+            * approx_input_price;
     let with_cache = totals.cache_input_tokens as f64 / 1_000_000.0 * approx_input_price
         + totals.cache_read_tokens as f64 / 1_000_000.0 * approx_cache_read_price
         + totals.cache_write_tokens as f64 / 1_000_000.0 * approx_cache_write_price;
@@ -453,8 +478,10 @@ fn build_error_analysis(
     by_kind.sort_by(|a, b| b.count.cmp(&a.count));
 
     // 按 Provider 错误率
-    let provider_name_map: HashMap<&str, &str> =
-        providers.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
+    let provider_name_map: HashMap<&str, &str> = providers
+        .iter()
+        .map(|p| (p.id.as_str(), p.name.as_str()))
+        .collect();
     let mut by_provider: Vec<ProviderErrorStats> = provider_errors
         .iter()
         .map(|(id, (reqs, errs))| {
@@ -476,13 +503,19 @@ fn build_error_analysis(
             }
         })
         .collect();
-    by_provider.sort_by(|a, b| b.error_rate.partial_cmp(&a.error_rate).unwrap_or(std::cmp::Ordering::Equal));
+    by_provider.sort_by(|a, b| {
+        b.error_rate
+            .partial_cmp(&a.error_rate)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     // 每日成功率趋势
     let mut daily_trend: Vec<DailyErrorTrend> = daily
         .iter()
         .map(|d| {
-            let success = d.request_count.saturating_sub(d.error_count + d.partial_count);
+            let success = d
+                .request_count
+                .saturating_sub(d.error_count + d.partial_count);
             let sr = if d.request_count > 0 {
                 (success as f64 / d.request_count as f64 * 10000.0).round() / 100.0
             } else {
@@ -543,7 +576,10 @@ fn build_cost_anomaly(daily: &[DailyUsage]) -> CostAnomalyReport {
 
     // 周同比：本周 vs 上周
     let week_over_week_change = if day_count >= 14 {
-        let this_week: f64 = days_with_costs[day_count - 7..].iter().map(|d| d.estimated_cost_usd).sum();
+        let this_week: f64 = days_with_costs[day_count - 7..]
+            .iter()
+            .map(|d| d.estimated_cost_usd)
+            .sum();
         let last_week: f64 = days_with_costs[day_count - 14..day_count - 7]
             .iter()
             .map(|d| d.estimated_cost_usd)
@@ -571,7 +607,11 @@ fn build_cost_anomaly(daily: &[DailyUsage]) -> CostAnomalyReport {
         let window_days = &asc[window_start..i];
         let window_count = window_days.len();
         let baseline = if window_count > 0 {
-            window_days.iter().map(|d| d.estimated_cost_usd).sum::<f64>() / window_count as f64
+            window_days
+                .iter()
+                .map(|d| d.estimated_cost_usd)
+                .sum::<f64>()
+                / window_count as f64
         } else {
             0.0
         };
@@ -668,7 +708,9 @@ fn accumulate_group(
     );
     touch_group_metadata(&mut bucket.breakdown, log);
     if let Some(conversation_key) = util::non_empty_option(&log.conversation_key) {
-        bucket.conversation_keys.insert(conversation_key.to_string());
+        bucket
+            .conversation_keys
+            .insert(conversation_key.to_string());
     }
     bucket.breakdown.conversation_count = bucket.conversation_keys.len() as u64;
 }
@@ -700,7 +742,11 @@ fn finalize_groups(map: HashMap<String, BreakdownBucket>) -> Vec<UsageBreakdown>
     items
 }
 
-fn cost_for_log(log: &RequestLogEntry, providers: &[Provider], registry: &crate::models::ModelRegistry) -> Option<f64> {
+fn cost_for_log(
+    log: &RequestLogEntry,
+    providers: &[Provider],
+    registry: &crate::models::ModelRegistry,
+) -> Option<f64> {
     if log.total_tokens.is_none() {
         return None;
     }
@@ -728,7 +774,17 @@ fn accumulate_breakdown(
         label,
         ..Default::default()
     });
-    apply_usage_to_breakdown(entry, input, output, total, cache_read, cache_write, cache_input, has_usage, cost);
+    apply_usage_to_breakdown(
+        entry,
+        input,
+        output,
+        total,
+        cache_read,
+        cache_write,
+        cache_input,
+        has_usage,
+        cost,
+    );
 }
 
 fn apply_usage_to_breakdown(
@@ -934,7 +990,14 @@ mod tests {
 
     #[test]
     fn summarizes_token_totals() {
-        let summary = summarize_logs(&[sample_log(100, None, "gpt-4o"), sample_log(50, None, "gpt-4o")], &[], &empty_registry());
+        let summary = summarize_logs(
+            &[
+                sample_log(100, None, "gpt-4o"),
+                sample_log(50, None, "gpt-4o"),
+            ],
+            &[],
+            &empty_registry(),
+        );
         assert_eq!(summary.totals.request_count, 2);
         assert_eq!(summary.totals.total_tokens, 150);
         assert_eq!(summary.by_model.len(), 1);
@@ -1001,7 +1064,11 @@ mod tests {
         );
 
         assert_eq!(summary.by_conversation.len(), 2);
-        let conv_tokens: u64 = summary.by_conversation.iter().map(|item| item.total_tokens).sum();
+        let conv_tokens: u64 = summary
+            .by_conversation
+            .iter()
+            .map(|item| item.total_tokens)
+            .sum();
         assert_eq!(conv_tokens, 150);
     }
 
@@ -1025,16 +1092,28 @@ mod tests {
         assert_eq!(summary.daily.len(), 17);
 
         // Hours with activity should have requests
-        let h08 = summary.daily.iter().find(|d| d.date.ends_with("08:00")).unwrap();
+        let h08 = summary
+            .daily
+            .iter()
+            .find(|d| d.date.ends_with("08:00"))
+            .unwrap();
         assert_eq!(h08.request_count, 1);
         assert_eq!(h08.total_tokens, 100);
 
-        let h14 = summary.daily.iter().find(|d| d.date.ends_with("14:00")).unwrap();
+        let h14 = summary
+            .daily
+            .iter()
+            .find(|d| d.date.ends_with("14:00"))
+            .unwrap();
         assert_eq!(h14.request_count, 1);
         assert_eq!(h14.total_tokens, 50);
 
         // Empty hours should have zero requests
-        let h00 = summary.daily.iter().find(|d| d.date.ends_with("00:00")).unwrap();
+        let h00 = summary
+            .daily
+            .iter()
+            .find(|d| d.date.ends_with("00:00"))
+            .unwrap();
         assert_eq!(h00.request_count, 0);
         assert_eq!(h00.total_tokens, 0);
     }

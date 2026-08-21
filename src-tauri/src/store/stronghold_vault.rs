@@ -84,7 +84,6 @@ impl StrongholdVault {
         let _ = self.client()?;
         Ok(())
     }
-
 }
 
 fn derive_device_key(salt_path: &Path, device_secret: &str) -> Vec<u8> {
@@ -98,12 +97,8 @@ fn derive_master_key(master_password: &str, salt_path: &Path) -> Result<Vec<u8>,
         return Err(VaultError::InvalidPassword);
     }
     let salt = load_or_create_salt(salt_path);
-    argon2::hash_raw(
-        master_password.as_bytes(),
-        &salt,
-        &vault_kdf_config(),
-    )
-    .map_err(|_| VaultError::InvalidPassword)
+    argon2::hash_raw(master_password.as_bytes(), &salt, &vault_kdf_config())
+        .map_err(|_| VaultError::InvalidPassword)
 }
 
 fn vault_kdf_config() -> argon2::Config<'static> {
@@ -137,10 +132,7 @@ fn load_or_create_salt(salt_path: &Path) -> [u8; HASH_LENGTH] {
 }
 
 pub fn default_vault_paths(data_dir: &Path) -> (PathBuf, PathBuf) {
-    (
-        data_dir.join("secrets.hold"),
-        data_dir.join("secrets.salt"),
-    )
+    (data_dir.join("secrets.hold"), data_dir.join("secrets.salt"))
 }
 
 /// 配置 Stronghold 快照加密强度。密钥已由 Argon2 派生，无需使用默认的最高 scrypt 强度。

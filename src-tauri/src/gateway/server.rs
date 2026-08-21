@@ -1,9 +1,9 @@
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::Router;
 use tokio::sync::RwLock as AsyncRwLock;
 use tokio::task::JoinHandle;
 use tower_http::trace::TraceLayer;

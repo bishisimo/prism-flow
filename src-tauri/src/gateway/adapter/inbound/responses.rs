@@ -20,7 +20,10 @@ impl InboundAdapter for ResponsesInbound {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let stream = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
+        let stream = body
+            .get("stream")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let max_tokens = body
             .get("max_output_tokens")
             .or_else(|| body.get("max_tokens"))
@@ -101,10 +104,7 @@ impl InboundAdapter for ResponsesInbound {
         } else if resp.id.starts_with("resp_") {
             resp.id.clone()
         } else {
-            format!(
-                "resp_{}",
-                resp.id.trim_start_matches("chatcmpl-")
-            )
+            format!("resp_{}", resp.id.trim_start_matches("chatcmpl-"))
         };
 
         let body = json!({
@@ -141,7 +141,10 @@ fn convert_responses_input(input: Option<&Value>, messages: &mut Vec<MessageIr>)
         }
         Some(Value::Array(items)) => {
             for item in items {
-                let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("message");
+                let item_type = item
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("message");
                 match item_type {
                     "message" => {
                         let role_str = item.get("role").and_then(|v| v.as_str()).unwrap_or("user");
@@ -190,9 +193,7 @@ fn convert_responses_input(input: Option<&Value>, messages: &mut Vec<MessageIr>)
                         messages.push(MessageIr {
                             role: Role::Tool,
                             content: ContentIr::Text(
-                                item.get("output")
-                                    .map(value_as_text)
-                                    .unwrap_or_default(),
+                                item.get("output").map(value_as_text).unwrap_or_default(),
                             ),
                             tool_calls: Vec::new(),
                             tool_call_id: item
@@ -245,7 +246,10 @@ fn decode_responses_tools(tools: Option<&Value>) -> Vec<ToolIr> {
     };
     arr.iter()
         .filter_map(|tool| {
-            let tool_type = tool.get("type").and_then(|v| v.as_str()).unwrap_or("function");
+            let tool_type = tool
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("function");
             if tool_type != "function" {
                 return None;
             }
@@ -286,13 +290,14 @@ fn value_as_text(value: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Array(parts) => parts
             .iter()
-            .filter_map(|p| {
-                match p.get("type").and_then(|v| v.as_str()) {
-                    Some("text") | Some("input_text") | Some("output_text") => {
-                        p.get("text").and_then(|v| v.as_str())
-                    }
-                    _ => p.get("text").and_then(|v| v.as_str()).or_else(|| p.as_str()),
+            .filter_map(|p| match p.get("type").and_then(|v| v.as_str()) {
+                Some("text") | Some("input_text") | Some("output_text") => {
+                    p.get("text").and_then(|v| v.as_str())
                 }
+                _ => p
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| p.as_str()),
             })
             .collect::<Vec<_>>()
             .join(""),

@@ -92,8 +92,7 @@ fn build_probe_record(
         client_model: None,
         upstream_model: Some(model.to_string()),
     };
-    let body_bytes = serde_json::to_vec(request_body).unwrap_or_default();
-    let mut detail = log_capture::capture_request(&path, &body_bytes, &route);
+    let mut detail = log_capture::capture_request(&path, request_body, &route);
     if !response_body.is_empty() {
         detail.response = log_capture::capture_response(&path, response_body.as_bytes());
     }
@@ -360,26 +359,30 @@ async fn probe_openai_chat(
     api_key: &str,
     model: &str,
     client_label: &str,
-) -> (SingleProbeResult, Option<(RequestLogEntry, RequestLogDetailPayload)>) {
+) -> (
+    SingleProbeResult,
+    Option<(RequestLogEntry, RequestLogDetailPayload)>,
+) {
     let started = Instant::now();
-    let (chat_url, chat_body, chat_headers) = match build_openai_chat_probe(provider, api_key, model) {
-        Ok(parts) => parts,
-        Err(message) => {
-            return (
-                SingleProbeResult {
-                    ok: false,
-                    latency_ms: 0,
-                    status: 0,
-                    upstream_connect_ms: None,
-                    ttft_ms: None,
-                    message,
-                    probe: Some("chat".into()),
-                    probe_url: None,
-                },
-                None,
-            );
-        }
-    };
+    let (chat_url, chat_body, chat_headers) =
+        match build_openai_chat_probe(provider, api_key, model) {
+            Ok(parts) => parts,
+            Err(message) => {
+                return (
+                    SingleProbeResult {
+                        ok: false,
+                        latency_ms: 0,
+                        status: 0,
+                        upstream_connect_ms: None,
+                        ttft_ms: None,
+                        message,
+                        probe: Some("chat".into()),
+                        probe_url: None,
+                    },
+                    None,
+                );
+            }
+        };
     send_probe(
         client,
         provider,
@@ -400,7 +403,10 @@ async fn probe_openai_responses(
     api_key: &str,
     model: &str,
     client_label: &str,
-) -> (SingleProbeResult, Option<(RequestLogEntry, RequestLogDetailPayload)>) {
+) -> (
+    SingleProbeResult,
+    Option<(RequestLogEntry, RequestLogDetailPayload)>,
+) {
     let started = Instant::now();
     let (resp_url, resp_body, resp_headers) =
         match build_openai_responses_probe(provider, api_key, model) {
@@ -441,20 +447,41 @@ async fn probe_single_anthropic(
     api_key: &str,
     model: &str,
     client_label: &str,
-) -> (SingleProbeResult, Option<(RequestLogEntry, RequestLogDetailPayload)>) {
+) -> (
+    SingleProbeResult,
+    Option<(RequestLogEntry, RequestLogDetailPayload)>,
+) {
     let started = Instant::now();
     let (url, body, headers) = match build_anthropic_chat_probe(provider, api_key, model) {
         Ok(parts) => parts,
         Err(message) => {
-            return (SingleProbeResult {
-                ok: false, latency_ms: 0, status: 0,
-                upstream_connect_ms: None, ttft_ms: None,
-                message, probe: Some("messages".into()),
-                probe_url: None,
-            }, None);
+            return (
+                SingleProbeResult {
+                    ok: false,
+                    latency_ms: 0,
+                    status: 0,
+                    upstream_connect_ms: None,
+                    ttft_ms: None,
+                    message,
+                    probe: Some("messages".into()),
+                    probe_url: None,
+                },
+                None,
+            );
         }
     };
-    send_probe(client, provider, client_label, &url, body, headers, model, started, "messages").await
+    send_probe(
+        client,
+        provider,
+        client_label,
+        &url,
+        body,
+        headers,
+        model,
+        started,
+        "messages",
+    )
+    .await
 }
 
 async fn send_probe(
@@ -467,7 +494,10 @@ async fn send_probe(
     model: &str,
     started: Instant,
     probe: &str,
-) -> (SingleProbeResult, Option<(RequestLogEntry, RequestLogDetailPayload)>) {
+) -> (
+    SingleProbeResult,
+    Option<(RequestLogEntry, RequestLogDetailPayload)>,
+) {
     let connect_start = Instant::now();
     let mut request = client.post(url).json(&body);
     for (name, value) in &headers {
@@ -479,13 +509,30 @@ async fn send_probe(
         Err(err) => {
             let latency_ms = started.elapsed().as_millis() as u64;
             let connect_ms = connect_start.elapsed().as_millis() as u64;
-            let log = build_probe_record(provider, client_label, url, model, &body, 0, latency_ms, "", Some(err.to_string()));
-            return (SingleProbeResult {
-                ok: false, latency_ms, status: 0,
-                upstream_connect_ms: Some(connect_ms), ttft_ms: Some(connect_ms),
-                message: err.to_string(), probe: Some(probe.into()),
-                probe_url: Some(url.to_string()),
-            }, Some(log));
+            let log = build_probe_record(
+                provider,
+                client_label,
+                url,
+                model,
+                &body,
+                0,
+                latency_ms,
+                "",
+                Some(err.to_string()),
+            );
+            return (
+                SingleProbeResult {
+                    ok: false,
+                    latency_ms,
+                    status: 0,
+                    upstream_connect_ms: Some(connect_ms),
+                    ttft_ms: Some(connect_ms),
+                    message: err.to_string(),
+                    probe: Some(probe.into()),
+                    probe_url: Some(url.to_string()),
+                },
+                Some(log),
+            );
         }
     };
 
@@ -493,25 +540,47 @@ async fn send_probe(
     let connect_ms = connect_start.elapsed().as_millis() as u64;
     let response_body = response.text().await.unwrap_or_default();
     let latency_ms = started.elapsed().as_millis() as u64;
-    let log = build_probe_record(provider, client_label, url, model, &body, status, latency_ms, &response_body, None);
+    let log = build_probe_record(
+        provider,
+        client_label,
+        url,
+        model,
+        &body,
+        status,
+        latency_ms,
+        &response_body,
+        None,
+    );
 
     if (200..300).contains(&status) {
-        (SingleProbeResult {
-            ok: true, latency_ms, status,
-            upstream_connect_ms: Some(connect_ms), ttft_ms: Some(connect_ms),
-            message: format!("对话探测成功（{probe} · {model} · {url}）"),
-            probe: Some(probe.into()),
-            probe_url: Some(url.to_string()),
-        }, Some(log))
+        (
+            SingleProbeResult {
+                ok: true,
+                latency_ms,
+                status,
+                upstream_connect_ms: Some(connect_ms),
+                ttft_ms: Some(connect_ms),
+                message: format!("对话探测成功（{probe} · {model} · {url}）"),
+                probe: Some(probe.into()),
+                probe_url: Some(url.to_string()),
+            },
+            Some(log),
+        )
     } else {
         let message = format_http_error(status, &response_body);
-        (SingleProbeResult {
-            ok: false, latency_ms, status,
-            upstream_connect_ms: Some(connect_ms), ttft_ms: Some(connect_ms),
-            message: format!("{message} · {url}"),
-            probe: Some(probe.into()),
-            probe_url: Some(url.to_string()),
-        }, Some(log))
+        (
+            SingleProbeResult {
+                ok: false,
+                latency_ms,
+                status,
+                upstream_connect_ms: Some(connect_ms),
+                ttft_ms: Some(connect_ms),
+                message: format!("{message} · {url}"),
+                probe: Some(probe.into()),
+                probe_url: Some(url.to_string()),
+            },
+            Some(log),
+        )
     }
 }
 
@@ -582,13 +651,16 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
-                channel_kind: None,
-                allow_passthrough: false,
+            channel_kind: None,
+            allow_passthrough: false,
             openai_upstream_api: None,
         };
 
         let models = all_probe_models(&provider);
-        assert_eq!(models.first().map(|s| s.as_str()), Some("claude-default-id"));
+        assert_eq!(
+            models.first().map(|s| s.as_str()),
+            Some("claude-default-id")
+        );
     }
 
     #[test]
@@ -603,8 +675,8 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
-                channel_kind: None,
-                allow_passthrough: false,
+            channel_kind: None,
+            allow_passthrough: false,
             openai_upstream_api: None,
         };
 
@@ -646,13 +718,16 @@ mod tests {
             name: "Anthropic".into(),
             protocol: ProviderProtocol::AnthropicCompatible,
             base_url: "https://api.anthropic.com".into(),
-            models: vec![make_test_alias("claude-sonnet", Some(ClaudeModelTier::Sonnet))],
+            models: vec![make_test_alias(
+                "claude-sonnet",
+                Some(ClaudeModelTier::Sonnet),
+            )],
             capabilities: Default::default(),
             enabled: true,
             has_api_key: true,
             proxy_url: None,
-                channel_kind: None,
-                allow_passthrough: false,
+            channel_kind: None,
+            allow_passthrough: false,
             openai_upstream_api: None,
         };
 
@@ -680,8 +755,8 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
-                channel_kind: None,
-                allow_passthrough: false,
+            channel_kind: None,
+            allow_passthrough: false,
             openai_upstream_api: None,
         };
 

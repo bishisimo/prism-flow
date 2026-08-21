@@ -7,15 +7,14 @@ use crate::models::{ConversationAnalysis, LogContentNode, RequestLogDetailPayloa
 
 const MAX_TEXT_LEN: usize = 100_000;
 
-pub fn capture_request(path: &str, body: &[u8], route: &ResolvedRoute) -> RequestLogDetailPayload {
-    let value = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+pub fn capture_request(path: &str, body: &Value, route: &ResolvedRoute) -> RequestLogDetailPayload {
     let request_messages = match path {
-        "/v1/responses" => parse_responses_input(&value),
-        "/anthropic/v1/messages" => parse_message_list(value.get("messages")),
-        _ => parse_message_list(value.get("messages")),
+        "/v1/responses" => parse_responses_input(body),
+        "/anthropic/v1/messages" => parse_message_list(body.get("messages")),
+        _ => parse_message_list(body.get("messages")),
     };
 
-    let analysis = analyze_conversation(&value, &request_messages, route);
+    let analysis = analyze_conversation(body, &request_messages, route);
     RequestLogDetailPayload {
         request_messages,
         response: None,
@@ -42,9 +41,7 @@ fn analyze_conversation(
         .iter()
         .filter(|m| m.role.as_deref() == Some("user"))
         .count() as u32;
-    let has_system = messages
-        .iter()
-        .any(|m| m.role.as_deref() == Some("system"));
+    let has_system = messages.iter().any(|m| m.role.as_deref() == Some("system"));
     let has_tool_use = messages.iter().any(|m| node_has_kind(m, "tool_use"))
         || messages.iter().any(|m| node_has_kind(m, "tool_result"));
     let has_prior_assistant = messages
@@ -53,12 +50,9 @@ fn analyze_conversation(
         .any(|m| m.role.as_deref() == Some("assistant"));
     let user_assistant_count = messages
         .iter()
-        .filter(|m| {
-            matches!(m.role.as_deref(), Some("user") | Some("assistant"))
-        })
+        .filter(|m| matches!(m.role.as_deref(), Some("user") | Some("assistant")))
         .count() as u32;
-    let is_multi_turn =
-        user_assistant_count > 1 || has_prior_assistant || turn_number > 1;
+    let is_multi_turn = user_assistant_count > 1 || has_prior_assistant || turn_number > 1;
 
     let first_user = messages
         .iter()
@@ -77,33 +71,37 @@ fn analyze_conversation(
     }
 }
 
-fn extract_conversation_key(body: &Value, route: &ResolvedRoute, first_user: &str) -> Option<String> {
+fn extract_conversation_key(
+    body: &Value,
+    route: &ResolvedRoute,
+    first_user: &str,
+) -> Option<String> {
     for key in ["conversation_id", "session_id"] {
-        if let Some(id) = body.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(id) = body
+            .get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             return Some(id.to_string());
         }
     }
     if let Some(meta) = body.get("metadata").and_then(|v| v.as_object()) {
         for key in ["conversation_id", "session_id", "thread_id"] {
-            if let Some(id) = meta.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            if let Some(id) = meta
+                .get(key)
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
                 return Some(id.to_string());
             }
         }
     }
 
-    if let Some(id) = route
-        .thread_id
-        .as_deref()
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(id) = route.thread_id.as_deref().filter(|s| !s.is_empty()) {
         return Some(id.to_string());
     }
 
-    if let Some(id) = route
-        .client_session_id
-        .as_deref()
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(id) = route.client_session_id.as_deref().filter(|s| !s.is_empty()) {
         return Some(format!("sess:{id}"));
     }
 
@@ -210,7 +208,10 @@ fn parse_content_blocks(content: Option<&Value>) -> Vec<LogContentNode> {
                 Some("tool_use") => LogContentNode {
                     role: None,
                     kind: "tool_use".into(),
-                    label: block.get("name").and_then(|v| v.as_str()).map(str::to_string),
+                    label: block
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
                     text: block
                         .get("input")
                         .map(|v| truncate(&v.to_string()))
@@ -285,7 +286,10 @@ fn parse_responses_input(body: &Value) -> Vec<LogContentNode> {
                         nodes.push(LogContentNode {
                             role: Some(role),
                             kind: "mixed".into(),
-                            label: item.get("type").and_then(|v| v.as_str()).map(str::to_string),
+                            label: item
+                                .get("type")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string),
                             text: None,
                             children: parse_content_blocks(Some(content)),
                         });
@@ -293,7 +297,10 @@ fn parse_responses_input(body: &Value) -> Vec<LogContentNode> {
                         nodes.push(LogContentNode {
                             role: Some(role),
                             kind: "message".into(),
-                            label: item.get("type").and_then(|v| v.as_str()).map(str::to_string),
+                            label: item
+                                .get("type")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string),
                             text: value_to_text(Some(content)),
                             children: Vec::new(),
                         });
@@ -336,7 +343,10 @@ fn parse_responses_output(body: &Value) -> LogContentNode {
     if let Some(items) = output.and_then(|v| v.as_array()) {
         for item in items {
             children.push(LogContentNode {
-                role: item.get("role").and_then(|v| v.as_str()).map(str::to_string),
+                role: item
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
                 kind: item
                     .get("type")
                     .and_then(|v| v.as_str())
@@ -402,10 +412,13 @@ fn value_to_text(value: Option<&Value>) -> Option<String> {
 }
 
 fn truncate(text: &str) -> String {
-    if text.chars().count() <= MAX_TEXT_LEN {
+    if text.len() <= MAX_TEXT_LEN {
         return text.to_string();
     }
-    text.chars().take(MAX_TEXT_LEN).collect::<String>() + "…"
+    match text.char_indices().nth(MAX_TEXT_LEN) {
+        None => text.to_string(),
+        Some((idx, _)) => format!("{}…", &text[..idx]),
+    }
 }
 
 fn node_has_kind(node: &LogContentNode, kind: &str) -> bool {
@@ -442,7 +455,7 @@ mod tests {
                 {"role": "user", "content": "again"}
             ]
         });
-        let detail = capture_request("/v1/chat/completions", &serde_json::to_vec(&body).unwrap(), &route());
+        let detail = capture_request("/v1/chat/completions", &body, &route());
         assert!(detail.analysis.is_multi_turn);
         assert_eq!(detail.analysis.message_count, 3);
         assert_eq!(detail.analysis.turn_number, 2);
@@ -460,7 +473,7 @@ mod tests {
                 ]
             }]
         });
-        let detail = capture_request("/anthropic/v1/messages", &serde_json::to_vec(&body).unwrap(), &route());
+        let detail = capture_request("/anthropic/v1/messages", &body, &route());
         assert!(detail.analysis.has_tool_use);
         assert!(node_has_kind(&detail.request_messages[0], "tool_use"));
     }
@@ -480,16 +493,8 @@ mod tests {
                 {"role": "user", "content": "again"}
             ]
         });
-        let first = capture_request(
-            "/v1/chat/completions",
-            &serde_json::to_vec(&turn_one).unwrap(),
-            &route(),
-        );
-        let second = capture_request(
-            "/v1/chat/completions",
-            &serde_json::to_vec(&turn_two).unwrap(),
-            &route(),
-        );
+        let first = capture_request("/v1/chat/completions", &turn_one, &route());
+        let second = capture_request("/v1/chat/completions", &turn_two, &route());
         assert_eq!(
             first.analysis.conversation_key,
             second.analysis.conversation_key
@@ -509,21 +514,16 @@ mod tests {
         let mut route = route();
         route.thread_id = Some("thread-stable".into());
 
-        let first = capture_request(
-            "/v1/responses",
-            &serde_json::to_vec(&turn_one).unwrap(),
-            &route,
-        );
-        let second = capture_request(
-            "/v1/responses",
-            &serde_json::to_vec(&turn_two).unwrap(),
-            &route,
-        );
+        let first = capture_request("/v1/responses", &turn_one, &route);
+        let second = capture_request("/v1/responses", &turn_two, &route);
         assert_eq!(
             first.analysis.conversation_key.as_deref(),
             Some("thread-stable")
         );
-        assert_eq!(first.analysis.conversation_key, second.analysis.conversation_key);
+        assert_eq!(
+            first.analysis.conversation_key,
+            second.analysis.conversation_key
+        );
     }
 
     #[test]
@@ -555,13 +555,22 @@ mod tests {
         let mut r = route();
         r.client_session_id = Some("cc-sess-abc".into());
 
-        let first = capture_request("/anthropic/v1/messages", &serde_json::to_vec(&turn_one).unwrap(), &r);
-        let second = capture_request("/anthropic/v1/messages", &serde_json::to_vec(&turn_two).unwrap(), &r);
-        let third = capture_request("/anthropic/v1/messages", &serde_json::to_vec(&turn_three).unwrap(), &r);
+        let first = capture_request("/anthropic/v1/messages", &turn_one, &r);
+        let second = capture_request("/anthropic/v1/messages", &turn_two, &r);
+        let third = capture_request("/anthropic/v1/messages", &turn_three, &r);
 
-        assert_eq!(first.analysis.conversation_key.as_deref(), Some("sess:cc-sess-abc"));
-        assert_eq!(first.analysis.conversation_key, second.analysis.conversation_key);
-        assert_eq!(second.analysis.conversation_key, third.analysis.conversation_key);
+        assert_eq!(
+            first.analysis.conversation_key.as_deref(),
+            Some("sess:cc-sess-abc")
+        );
+        assert_eq!(
+            first.analysis.conversation_key,
+            second.analysis.conversation_key
+        );
+        assert_eq!(
+            second.analysis.conversation_key,
+            third.analysis.conversation_key
+        );
     }
 
     #[test]
@@ -569,7 +578,8 @@ mod tests {
         let body = json!({
             "choices": [{"message": {"role": "assistant", "content": "pong"}}]
         });
-        let node = capture_response("/v1/chat/completions", &serde_json::to_vec(&body).unwrap()).unwrap();
+        let node =
+            capture_response("/v1/chat/completions", &serde_json::to_vec(&body).unwrap()).unwrap();
         let text = node
             .text
             .or_else(|| node.children.first().and_then(|c| c.text.clone()));

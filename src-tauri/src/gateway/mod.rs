@@ -1,7 +1,7 @@
 pub mod adapter;
-pub mod log_capture;
 mod context;
 mod handlers;
+pub mod log_capture;
 mod models;
 mod proxy;
 mod response_log;

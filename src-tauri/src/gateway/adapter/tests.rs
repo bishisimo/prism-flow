@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use crate::gateway::adapter::ir::{ClientShape, Role, StreamEvent};
-use crate::gateway::adapter::sse::SseBuffer;
+use crate::gateway::adapter::sse::{SseBuffer, SseDataLine};
 use crate::gateway::adapter::stream::{
     AnthropicStreamDecoder, ChatStreamEncoder, OpenAiStreamDecoder, ResponsesStreamEncoder,
 };
@@ -227,7 +227,8 @@ fn openai_stream_to_anthropic_client_frames() {
 fn anthropic_stream_to_responses_via_stream_events() {
     let mut decoder = AnthropicStreamDecoder::new("claude".into());
     let mut encoder = ResponsesStreamEncoder::new("claude".into());
-    let start = br#"data: {"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[]}}
+    let start =
+        br#"data: {"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[]}}
 
 "#;
     let delta = br#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}
@@ -309,8 +310,12 @@ fn responses_stream_completed_includes_output_text() {
     ] {
         frames.extend(encoder.encode(&ev));
     }
-    assert!(frames.iter().any(|f| f.contains("response.output_text.done")));
-    assert!(frames.iter().any(|f| f.contains("response.output_item.done")));
+    assert!(frames
+        .iter()
+        .any(|f| f.contains("response.output_text.done")));
+    assert!(frames
+        .iter()
+        .any(|f| f.contains("response.output_item.done")));
     let completed = frames
         .iter()
         .find(|f| f.contains("response.completed"))
@@ -362,7 +367,8 @@ fn responses_to_anthropic_merges_consecutive_function_calls() {
 fn anthropic_thinking_delta_becomes_text_when_no_output() {
     let mut decoder = AnthropicStreamDecoder::new("claude".into());
     let mut encoder = ResponsesStreamEncoder::new("claude".into());
-    let start = br#"data: {"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[]}}
+    let start =
+        br#"data: {"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[]}}
 
 "#;
     let think = br#"data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}
@@ -381,3 +387,57 @@ fn anthropic_thinking_delta_becomes_text_when_no_output() {
     assert!(frames.iter().any(|e| e.contains("plan")));
 }
 
+#[test]
+fn same_protocol_chat_rewrites_model_and_developer_role() {
+    let body = json!({
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "developer", "content": "rules"},
+            {"role": "user", "content": "hi"}
+        ],
+        "temperature": 0.2
+    });
+    let out = crate::gateway::adapter::pipeline::prepare_same_protocol_body(
+        ClientShape::ChatCompletions,
+        &body,
+        "deepseek-chat",
+        true,
+    );
+    assert_eq!(out["model"], "deepseek-chat");
+    assert_eq!(out["stream"], true);
+    assert_eq!(out["messages"][0]["role"], "system");
+    assert_eq!(out["messages"][1]["role"], "user");
+    assert_eq!(out["temperature"], 0.2);
+    assert_eq!(out["stream_options"]["include_usage"], true);
+}
+
+#[test]
+fn same_protocol_anthropic_only_rewrites_model_and_stream() {
+    let body = json!({
+        "model": "claude-sonnet",
+        "max_tokens": 1024,
+        "system": "be helpful",
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let out = crate::gateway::adapter::pipeline::prepare_same_protocol_body(
+        ClientShape::AnthropicMessages,
+        &body,
+        "claude-sonnet-4-20250514",
+        false,
+    );
+    assert_eq!(out["model"], "claude-sonnet-4-20250514");
+    assert_eq!(out["stream"], false);
+    assert_eq!(out["system"], "be helpful");
+    assert_eq!(out["messages"][0]["content"], "hi");
+    assert!(out.get("stream_options").is_none());
+}
+
+#[test]
+fn sse_buffer_splits_many_lines_in_one_chunk() {
+    let mut buf = SseBuffer::default();
+    let chunk = b"data: {\"a\":1}\n\ndata: {\"b\":2}\n\ndata: [DONE]\n\n";
+    let lines = buf.push(chunk);
+    assert_eq!(lines.len(), 3);
+    assert!(matches!(&lines[0], SseDataLine::Json(s) if s.contains("\"a\"")));
+    assert!(matches!(&lines[2], SseDataLine::Done));
+}

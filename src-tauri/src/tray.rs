@@ -1,7 +1,9 @@
 use chrono::{Local, TimeZone};
 use tauri::{
-    menu::{CheckMenuItem, CheckMenuItemBuilder, IsMenuItem, Menu, MenuBuilder, MenuItemBuilder,
-           SubmenuBuilder},
+    menu::{
+        CheckMenuItem, CheckMenuItemBuilder, IsMenuItem, Menu, MenuBuilder, MenuItemBuilder,
+        SubmenuBuilder,
+    },
     tray::TrayIconBuilder,
     AppHandle, Manager, Runtime, WebviewWindow,
 };
@@ -102,12 +104,14 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<Men
 
     let today_totals = state.usage_summary(today_usage_query()).totals;
     let all_totals = state.usage_summary(UsageSummaryQuery::default()).totals;
-    let usage_today = MenuItemBuilder::with_id(ID_USAGE_TODAY, format_usage_line("今日", &today_totals))
-        .enabled(false)
-        .build(app)?;
-    let usage_total = MenuItemBuilder::with_id(ID_USAGE_TOTAL, format_usage_line("累计", &all_totals))
-        .enabled(false)
-        .build(app)?;
+    let usage_today =
+        MenuItemBuilder::with_id(ID_USAGE_TODAY, format_usage_line("今日", &today_totals))
+            .enabled(false)
+            .build(app)?;
+    let usage_total =
+        MenuItemBuilder::with_id(ID_USAGE_TOTAL, format_usage_line("累计", &all_totals))
+            .enabled(false)
+            .build(app)?;
 
     let mut provider_checks: Vec<CheckMenuItem<R>> = Vec::new();
     for provider in &providers {

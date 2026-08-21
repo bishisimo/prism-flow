@@ -4,12 +4,12 @@ mod codex_integration;
 mod commands;
 mod debug_log;
 mod diagnostics;
-mod provider_test;
 mod error;
 mod gateway;
 mod model_resolver;
 mod models;
 mod pricing;
+mod provider_test;
 mod sessions;
 mod state;
 mod store;
@@ -106,7 +106,12 @@ pub fn run() {
             let config_path = config_dir.join("config.json");
             let db_path = data_dir.join("prism-flow.db");
 
-            let state = AppState::new(config_path, db_path, filter_reloader, debug_log_buffer.clone())?;
+            let state = AppState::new(
+                config_path,
+                db_path,
+                filter_reloader,
+                debug_log_buffer.clone(),
+            )?;
             let shared = Arc::new(state);
             shared.set_app_handle(app.handle().clone());
             debug_log_buffer.set_app_handle(app.handle().clone());
@@ -208,20 +213,18 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app_handle, event| {
-            match event {
-                RunEvent::ExitRequested { api, .. } => {
-                    if let Some(state) = app_handle.try_state::<SharedState>() {
-                        if state.settings().close_to_tray {
-                            api.prevent_exit();
-                            if let Some(window) = app_handle.get_webview_window("main") {
-                                tray::hide_main_window_to_tray(app_handle, &window);
-                            }
+        .run(|app_handle, event| match event {
+            RunEvent::ExitRequested { api, .. } => {
+                if let Some(state) = app_handle.try_state::<SharedState>() {
+                    if state.settings().close_to_tray {
+                        api.prevent_exit();
+                        if let Some(window) = app_handle.get_webview_window("main") {
+                            tray::hide_main_window_to_tray(app_handle, &window);
                         }
                     }
                 }
-                RunEvent::Reopen { .. } => tray::on_reopen(app_handle),
-                _ => {}
             }
+            RunEvent::Reopen { .. } => tray::on_reopen(app_handle),
+            _ => {}
         });
 }

@@ -1,11 +1,13 @@
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection};
 
 use crate::error::{AppError, AppResult};
-use crate::models::{ClientSessionRecord, ConversationRecord, CostRecalcPreviewItem, RequestLogDetailPayload, RequestLogEntry};
+use crate::models::{
+    ClientSessionRecord, ConversationRecord, CostRecalcPreviewItem, RequestLogDetailPayload,
+    RequestLogEntry,
+};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DbSizeBreakdown {
@@ -90,30 +92,6 @@ impl LogStore {
         })
     }
 
-    /// 从 client_sessions 表恢复 session_id → workspace 映射。
-    pub fn load_session_dirs(&self) -> AppResult<HashMap<String, String>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let mut stmt = conn.prepare(
-            "SELECT session_id, workspace FROM client_sessions WHERE workspace IS NOT NULL AND workspace != ''"
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        rows.collect::<Result<HashMap<_, _>, _>>().map_err(AppError::from)
-    }
-
-    /// 从 client_sessions 表恢复 session_id → provider_id 映射。
-    pub fn load_session_provider_bindings(&self) -> AppResult<HashMap<String, String>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let mut stmt = conn.prepare(
-            "SELECT session_id, provider_id FROM client_sessions WHERE provider_id IS NOT NULL AND provider_id != ''"
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        rows.collect::<Result<HashMap<_, _>, _>>().map_err(AppError::from)
-    }
-
     /// 返回数据库文件总大小（含 WAL），单位字节。
     pub fn db_size(&self) -> u64 {
         let mut size = std::fs::metadata(&self.db_path)
@@ -127,7 +105,10 @@ impl LogStore {
 
     /// 返回数据库各部分大小分布。
     pub fn db_size_breakdown(&self) -> AppResult<DbSizeBreakdown> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let total = self.db_size();
 
         let detail_json_bytes: u64 = conn
@@ -165,8 +146,16 @@ impl LogStore {
         })
     }
 
-    pub fn append(&self, entry: &RequestLogEntry, detail: &RequestLogDetailPayload, compress: bool) -> AppResult<()> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+    pub fn append(
+        &self,
+        entry: &RequestLogEntry,
+        detail: &RequestLogDetailPayload,
+        compress: bool,
+    ) -> AppResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "
@@ -409,21 +398,21 @@ impl LogStore {
                 estimated_cost_usd = conversations.estimated_cost_usd + excluded.estimated_cost_usd
             ",
             params![
-                conversation_key,       // ?1
-                entry.client,           // ?2
-                entry.workspace,        // ?3
-                entry.profile_id,       // ?4
-                entry.provider_id,      // ?5
-                entry.client_session_id,// ?6
-                entry.thread_id,        // ?7
-                entry.timestamp,        // ?8
-                turn_num,               // ?9
-                input,                  // ?10
-                output,                 // ?11
-                cache_read,             // ?12
-                cache_write,            // ?13
-                total,                  // ?14
-                cost,                   // ?15
+                conversation_key,        // ?1
+                entry.client,            // ?2
+                entry.workspace,         // ?3
+                entry.profile_id,        // ?4
+                entry.provider_id,       // ?5
+                entry.client_session_id, // ?6
+                entry.thread_id,         // ?7
+                entry.timestamp,         // ?8
+                turn_num,                // ?9
+                input,                   // ?10
+                output,                  // ?11
+                cache_read,              // ?12
+                cache_write,             // ?13
+                total,                   // ?14
+                cost,                    // ?15
             ],
         )?;
 
@@ -432,7 +421,10 @@ impl LogStore {
 
     /// 返回按 (provider_id, model) 分组的记录数，用于重算前预览。
     pub fn recalculate_preview(&self) -> AppResult<Vec<CostRecalcPreviewItem>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let mut stmt = conn.prepare(
             "SELECT COALESCE(provider_id, 'unknown'), COALESCE(model, 'unknown'), COUNT(*)
              FROM request_logs WHERE input_tokens IS NOT NULL
@@ -465,7 +457,10 @@ impl LogStore {
             }
         }
 
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let tx = conn.unchecked_transaction()?;
 
         for entry in &entries {
@@ -493,7 +488,10 @@ impl LogStore {
     }
 
     pub fn list(&self, limit: usize, offset: usize) -> AppResult<Vec<RequestLogEntry>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let sql = format!("{LOG_SELECT} ORDER BY timestamp DESC LIMIT ?1 OFFSET ?2");
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params![limit as i64, offset as i64], row_to_entry)?;
@@ -501,13 +499,19 @@ impl LogStore {
     }
 
     pub fn count(&self) -> AppResult<i64> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         conn.query_row("SELECT COUNT(*) FROM request_logs", [], |row| row.get(0))
             .map_err(AppError::from)
     }
 
     pub fn count_conversations(&self) -> AppResult<i64> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         conn.query_row(
             "SELECT COUNT(*) FROM (SELECT 1 FROM request_logs GROUP BY COALESCE(conversation_key, id))",
             [],
@@ -518,8 +522,15 @@ impl LogStore {
 
     /// 按对话（conversation_key）分页，确保同一对话的所有条目在同一页内。
     /// 没有 conversation_key 的单条请求各自作为独立组。
-    pub fn list_conversation_entries(&self, limit: usize, offset: usize) -> AppResult<Vec<RequestLogEntry>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+    pub fn list_conversation_entries(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> AppResult<Vec<RequestLogEntry>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let sql = format!(
             "{LOG_SELECT} WHERE COALESCE(conversation_key, id) IN (\
                 SELECT COALESCE(conversation_key, id) AS gid \
@@ -541,7 +552,10 @@ impl LogStore {
         end: Option<&str>,
         provider_id: Option<&str>,
     ) -> AppResult<i64> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         conn.query_row(
             "SELECT COUNT(*) FROM request_logs WHERE (?1 IS NULL OR timestamp >= ?1) AND (?2 IS NULL OR timestamp <= ?2) AND (?3 IS NULL OR provider_id = ?3)",
             params![start, end, provider_id],
@@ -553,7 +567,10 @@ impl LogStore {
     /// 删除 timestamp 早于 `before` 的请求详情，保留 `request_logs` 统计元数据。
     /// 返回删除的详情行数。
     pub fn archive_old_logs(&self, before: &str) -> AppResult<usize> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let deleted = conn.execute(
             "
             DELETE FROM request_log_details
@@ -573,7 +590,10 @@ impl LogStore {
         end: Option<&str>,
         provider_id: Option<&str>,
     ) -> AppResult<Vec<RequestLogEntry>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let sql = format!(
             "{LOG_SELECT} WHERE (?1 IS NULL OR timestamp >= ?1) AND (?2 IS NULL OR timestamp <= ?2) AND (?3 IS NULL OR provider_id = ?3) ORDER BY timestamp DESC"
         );
@@ -589,7 +609,10 @@ impl LogStore {
         end: Option<&str>,
         provider_id: Option<&str>,
     ) -> AppResult<Vec<ClientSessionRecord>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let mut stmt = conn.prepare(
             "
             SELECT
@@ -633,7 +656,10 @@ impl LogStore {
         end: Option<&str>,
         provider_id: Option<&str>,
     ) -> AppResult<Vec<ConversationRecord>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let mut stmt = conn.prepare(
             "
             SELECT
@@ -679,7 +705,10 @@ impl LogStore {
         &self,
         session_id: &str,
     ) -> AppResult<Vec<ConversationRecord>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let mut stmt = conn.prepare(
             "
             SELECT
@@ -700,14 +729,13 @@ impl LogStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
     }
 
-    pub fn latest_log_for_session(
-        &self,
-        session_id: &str,
-    ) -> AppResult<Option<RequestLogEntry>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let sql = format!(
-            "{LOG_SELECT} WHERE client_session_id = ?1 ORDER BY timestamp DESC LIMIT 1"
-        );
+    pub fn latest_log_for_session(&self, session_id: &str) -> AppResult<Option<RequestLogEntry>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let sql =
+            format!("{LOG_SELECT} WHERE client_session_id = ?1 ORDER BY timestamp DESC LIMIT 1");
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query_map([session_id], row_to_entry)?;
         Ok(rows.next().transpose()?)
@@ -717,10 +745,12 @@ impl LogStore {
         &self,
         conversation_key: &str,
     ) -> AppResult<Option<RequestLogEntry>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let sql = format!(
-            "{LOG_SELECT} WHERE conversation_key = ?1 ORDER BY timestamp ASC LIMIT 1"
-        );
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let sql =
+            format!("{LOG_SELECT} WHERE conversation_key = ?1 ORDER BY timestamp ASC LIMIT 1");
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query_map([conversation_key], row_to_entry)?;
         Ok(rows.next().transpose()?)
@@ -730,17 +760,22 @@ impl LogStore {
         &self,
         conversation_key: &str,
     ) -> AppResult<Option<RequestLogEntry>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let sql = format!(
-            "{LOG_SELECT} WHERE conversation_key = ?1 ORDER BY timestamp DESC LIMIT 1"
-        );
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let sql =
+            format!("{LOG_SELECT} WHERE conversation_key = ?1 ORDER BY timestamp DESC LIMIT 1");
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query_map([conversation_key], row_to_entry)?;
         Ok(rows.next().transpose()?)
     }
 
     pub fn get(&self, id: &str) -> AppResult<Option<RequestLogEntry>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let sql = format!("{LOG_SELECT} WHERE id = ?1");
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query_map([id], row_to_entry)?;
@@ -748,8 +783,13 @@ impl LogStore {
     }
 
     pub fn get_detail(&self, id: &str) -> AppResult<Option<RequestLogDetailPayload>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let mut stmt = conn.prepare("SELECT typeof(detail_json), detail_json FROM request_log_details WHERE log_id = ?1")?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let mut stmt = conn.prepare(
+            "SELECT typeof(detail_json), detail_json FROM request_log_details WHERE log_id = ?1",
+        )?;
         let mut rows = stmt.query_map([id], |row| {
             let col_type: String = row.get(0)?;
             if col_type == "text" {
@@ -775,21 +815,29 @@ impl LogStore {
         exclude_id: &str,
         limit: usize,
     ) -> AppResult<Vec<RequestLogEntry>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let sql = format!(
             "{LOG_SELECT} WHERE conversation_key = ?1 AND id != ?2 ORDER BY timestamp ASC LIMIT ?3"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![conversation_key, exclude_id, limit as i64], row_to_entry)?;
+        let rows = stmt.query_map(
+            params![conversation_key, exclude_id, limit as i64],
+            row_to_entry,
+        )?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
     }
 
     /// Return recent test probe logs (client = "provider-test"), ordered by timestamp DESC.
     pub fn latest_test_logs(&self) -> AppResult<Vec<RequestLogEntry>> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let sql = format!(
-            "{LOG_SELECT} WHERE client = 'provider-test' ORDER BY timestamp DESC LIMIT 50"
-        );
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let sql =
+            format!("{LOG_SELECT} WHERE client = 'provider-test' ORDER BY timestamp DESC LIMIT 50");
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], row_to_entry)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
@@ -863,8 +911,12 @@ fn migrate(conn: &Connection) -> AppResult<()> {
         ",
     )?;
     add_column("ALTER TABLE client_sessions ADD COLUMN provider_id TEXT")?;
-    add_column("ALTER TABLE client_sessions ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0")?;
-    add_column("ALTER TABLE client_sessions ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0")?;
+    add_column(
+        "ALTER TABLE client_sessions ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column(
+        "ALTER TABLE client_sessions ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0",
+    )?;
     conn.execute_batch(
         "
         CREATE INDEX IF NOT EXISTS idx_client_sessions_provider
@@ -952,19 +1004,27 @@ fn ensure_columns(conn: &Connection) -> AppResult<()> {
     };
 
     if !has_column("client_sessions", "cache_read_tokens") {
-        add_column("ALTER TABLE client_sessions ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0")?;
+        add_column(
+            "ALTER TABLE client_sessions ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0",
+        )?;
     }
     if !has_column("client_sessions", "cache_write_tokens") {
-        add_column("ALTER TABLE client_sessions ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0")?;
+        add_column(
+            "ALTER TABLE client_sessions ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0",
+        )?;
     }
     if !has_column("conversations", "turn_count") {
         add_column("ALTER TABLE conversations ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 0")?;
     }
     if !has_column("conversations", "cache_read_tokens") {
-        add_column("ALTER TABLE conversations ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0")?;
+        add_column(
+            "ALTER TABLE conversations ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0",
+        )?;
     }
     if !has_column("conversations", "cache_write_tokens") {
-        add_column("ALTER TABLE conversations ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0")?;
+        add_column(
+            "ALTER TABLE conversations ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0",
+        )?;
     }
     if !has_column("request_logs", "upstream_connect_ms") {
         add_column("ALTER TABLE request_logs ADD COLUMN upstream_connect_ms INTEGER")?;
@@ -1011,7 +1071,10 @@ fn ensure_columns(conn: &Connection) -> AppResult<()> {
 impl LogStore {
     /// 执行 VACUUM 回收已删除/压缩数据占用的物理空间。
     pub fn vacuum(&self) -> AppResult<()> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         conn.execute_batch("VACUUM;")?;
         tracing::info!("database VACUUM completed");
@@ -1020,9 +1083,12 @@ impl LogStore {
 
     /// 压缩最多 `batch_size` 条未压缩的 detail_json 行，返回本次压缩的行数。
     pub fn compress_batch(&self, batch_size: usize) -> AppResult<usize> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let mut stmt = conn.prepare(
-            "SELECT log_id, typeof(detail_json), detail_json FROM request_log_details LIMIT ?1"
+            "SELECT log_id, typeof(detail_json), detail_json FROM request_log_details LIMIT ?1",
         )?;
         let rows: Vec<(String, Vec<u8>)> = stmt
             .query_map(params![batch_size as i64], |row| {
@@ -1038,7 +1104,8 @@ impl LogStore {
             .collect::<Result<_, _>>()?;
 
         let mut count = 0usize;
-        let mut update = conn.prepare("UPDATE request_log_details SET detail_json = ?1 WHERE log_id = ?2")?;
+        let mut update =
+            conn.prepare("UPDATE request_log_details SET detail_json = ?1 WHERE log_id = ?2")?;
         for (log_id, raw) in &rows {
             if raw.len() >= 4 && raw[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
                 continue;
@@ -1056,8 +1123,12 @@ impl LogStore {
 
     /// 压缩所有未压缩的 detail_json 行，返回压缩的行数。
     pub fn compress_all_uncompressed(&self) -> AppResult<usize> {
-        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let mut stmt = conn.prepare("SELECT log_id, typeof(detail_json), detail_json FROM request_log_details")?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let mut stmt = conn
+            .prepare("SELECT log_id, typeof(detail_json), detail_json FROM request_log_details")?;
         let rows: Vec<(String, Vec<u8>)> = stmt
             .query_map([], |row| {
                 let log_id: String = row.get(0)?;
@@ -1076,7 +1147,8 @@ impl LogStore {
         }
 
         let mut count = 0usize;
-        let mut update = conn.prepare("UPDATE request_log_details SET detail_json = ?1 WHERE log_id = ?2")?;
+        let mut update =
+            conn.prepare("UPDATE request_log_details SET detail_json = ?1 WHERE log_id = ?2")?;
         for (log_id, raw) in &rows {
             if raw.len() >= 4 && raw[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
                 continue;
@@ -1167,7 +1239,9 @@ fn parse_outcome(raw: Option<&str>) -> crate::models::RequestOutcome {
     }
 }
 
-fn error_detail_json(detail: Option<&crate::models::RequestErrorDetail>) -> AppResult<Option<String>> {
+fn error_detail_json(
+    detail: Option<&crate::models::RequestErrorDetail>,
+) -> AppResult<Option<String>> {
     match detail {
         Some(d) => Ok(Some(serde_json::to_string(d)?)),
         None => Ok(None),
@@ -1242,7 +1316,8 @@ mod tests {
 
     #[test]
     fn list_filtered_by_timestamp_range() {
-        let dir = std::env::temp_dir().join(format!("prism-flow-log-filter-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("prism-flow-log-filter-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = LogStore::open(dir.join("test.db")).unwrap();
         let detail = sample_detail();
@@ -1255,11 +1330,7 @@ mod tests {
             )
             .unwrap();
         store
-            .append(
-                &sample_entry("mid", "2026-05-22T12:00:00Z"),
-                &detail,
-                false,
-            )
+            .append(&sample_entry("mid", "2026-05-22T12:00:00Z"), &detail, false)
             .unwrap();
         store
             .append(
@@ -1284,7 +1355,8 @@ mod tests {
 
     #[test]
     fn list_filtered_by_provider_id() {
-        let dir = std::env::temp_dir().join(format!("prism-flow-log-provider-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("prism-flow-log-provider-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = LogStore::open(dir.join("test.db")).unwrap();
         let detail = sample_detail();
@@ -1344,10 +1416,8 @@ mod tests {
 
     #[test]
     fn list_client_sessions_filters_by_last_seen_and_provider() {
-        let dir = std::env::temp_dir().join(format!(
-            "prism-flow-session-list-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("prism-flow-session-list-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = LogStore::open(dir.join("test.db")).unwrap();
         let detail = sample_detail();
@@ -1384,10 +1454,8 @@ mod tests {
 
     #[test]
     fn upserts_conversation_stats_on_append() {
-        let dir = std::env::temp_dir().join(format!(
-            "prism-flow-conversation-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("prism-flow-conversation-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = LogStore::open(dir.join("test.db")).unwrap();
         let detail = sample_detail();
@@ -1467,10 +1535,8 @@ mod tests {
 
     #[test]
     fn migrates_v4_database_without_client_session_provider_id() {
-        let dir = std::env::temp_dir().join(format!(
-            "prism-flow-migrate-v4-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("prism-flow-migrate-v4-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("test.db");
         {
@@ -1570,10 +1636,8 @@ mod tests {
             return;
         }
 
-        let dir = std::env::temp_dir().join(format!(
-            "prism-flow-migrate-user-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("prism-flow-migrate-user-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("test.db");
         std::fs::copy(&src, &db_path).unwrap();
@@ -1592,24 +1656,17 @@ mod tests {
 
     #[test]
     fn archive_removes_details_but_keeps_request_logs() {
-        let dir = std::env::temp_dir().join(format!("prism-flow-log-archive-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("prism-flow-log-archive-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = LogStore::open(dir.join("test.db")).unwrap();
         let detail = sample_detail();
 
         store
-            .append(
-                &sample_entry("old", "2026-05-10T08:00:00Z"),
-                &detail,
-                false,
-            )
+            .append(&sample_entry("old", "2026-05-10T08:00:00Z"), &detail, false)
             .unwrap();
         store
-            .append(
-                &sample_entry("new", "2026-05-25T12:00:00Z"),
-                &detail,
-                false,
-            )
+            .append(&sample_entry("new", "2026-05-25T12:00:00Z"), &detail, false)
             .unwrap();
 
         let deleted = store.archive_old_logs("2026-05-20T00:00:00Z").unwrap();
@@ -1629,7 +1686,10 @@ mod tests {
         let usage_logs = store.list_filtered(None, None, None).unwrap();
         assert_eq!(usage_logs.len(), 2);
         assert_eq!(
-            usage_logs.iter().map(|l| l.total_tokens.unwrap_or(0)).sum::<u64>(),
+            usage_logs
+                .iter()
+                .map(|l| l.total_tokens.unwrap_or(0))
+                .sum::<u64>(),
             30
         );
 
@@ -1638,7 +1698,8 @@ mod tests {
 
     #[test]
     fn append_list_detail_and_trim() {
-        let dir = std::env::temp_dir().join(format!("prism-flow-log-test-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("prism-flow-log-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("test.db");
         let store = LogStore::open(&db_path).unwrap();
@@ -1647,10 +1708,7 @@ mod tests {
         for i in 0..3 {
             store
                 .append(
-                    &sample_entry(
-                        &format!("log-{i}"),
-                        &format!("2026-05-25T10:0{i}:00Z"),
-                    ),
+                    &sample_entry(&format!("log-{i}"), &format!("2026-05-25T10:0{i}:00Z")),
                     &detail,
                     false,
                 )

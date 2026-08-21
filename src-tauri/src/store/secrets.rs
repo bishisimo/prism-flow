@@ -72,7 +72,9 @@ impl SecretStore {
             .get()
             .map(|vault| match &*vault.lock() {
                 VaultSlot::Locked => (true, false),
-                VaultSlot::Uninitialized | VaultSlot::Failed(_) => (meta.uses_master_password, false),
+                VaultSlot::Uninitialized | VaultSlot::Failed(_) => {
+                    (meta.uses_master_password, false)
+                }
                 VaultSlot::Unlocked(_) => (false, true),
             })
             .unwrap_or((true, false));
@@ -98,7 +100,9 @@ impl SecretStore {
         let data_dir = data_dir()?;
         let meta = meta_snapshot();
         if !meta.uses_master_password {
-            return Err(AppError::Message("当前未启用主密码，凭证库已自动解锁".into()));
+            return Err(AppError::Message(
+                "当前未启用主密码，凭证库已自动解锁".into(),
+            ));
         }
 
         let vault = open_vault(
@@ -243,7 +247,9 @@ impl SecretStore {
                 .store()
                 .get(&key)
                 .map_err(map_client_error)?
-                .ok_or_else(|| AppError::Message("尚未配置 API Key，请编辑该 Provider 填写密钥并保存".into()))?;
+                .ok_or_else(|| {
+                    AppError::Message("尚未配置 API Key，请编辑该 Provider 填写密钥并保存".into())
+                })?;
             String::from_utf8(bytes).map_err(|_| AppError::Message("密钥数据无效".into()))
         })
     }
@@ -299,12 +305,10 @@ impl SecretStore {
             VaultSlot::Locked => Err(AppError::Message(
                 "凭证库已锁定，请前往「设置 → 安全与凭证」输入主密码解锁".into(),
             )),
-            VaultSlot::Uninitialized => Err(AppError::Message(
-                "凭证库正在加载，请稍后再试".into(),
-            )),
-            VaultSlot::Failed(message) => Err(AppError::Message(format!(
-                "凭证库不可用：{message}"
-            ))),
+            VaultSlot::Uninitialized => Err(AppError::Message("凭证库正在加载，请稍后再试".into())),
+            VaultSlot::Failed(message) => {
+                Err(AppError::Message(format!("凭证库不可用：{message}")))
+            }
         }
     }
 
@@ -342,9 +346,7 @@ fn open_device_vault_slot(slot: &mut VaultSlot) -> AppResult<()> {
 fn ensure_vault_ready(slot: &mut VaultSlot) -> AppResult<()> {
     match slot {
         VaultSlot::Uninitialized => open_device_vault_slot(slot),
-        VaultSlot::Failed(message) => Err(AppError::Message(format!(
-            "凭证库不可用：{message}"
-        ))),
+        VaultSlot::Failed(message) => Err(AppError::Message(format!("凭证库不可用：{message}"))),
         _ => Ok(()),
     }
 }
@@ -366,8 +368,12 @@ fn open_with_master_password(
         std::fs::remove_file(&vault_path).map_err(AppError::from)?;
     }
 
-    let vault = StrongholdVault::open(&vault_path, &salt_path, VaultKeyMode::MasterPassword(master_password))
-        .map_err(map_vault_error)?;
+    let vault = StrongholdVault::open(
+        &vault_path,
+        &salt_path,
+        VaultKeyMode::MasterPassword(master_password),
+    )
+    .map_err(map_vault_error)?;
     let client = vault.client().map_err(map_vault_error)?;
     for (provider_id, api_key) in records {
         let key = SecretStore::record_key(provider_id);
@@ -406,8 +412,7 @@ fn data_dir() -> AppResult<PathBuf> {
 }
 
 fn meta_snapshot() -> VaultMeta {
-    META
-        .get()
+    META.get()
         .map(|meta| meta.read().clone())
         .unwrap_or_default()
 }

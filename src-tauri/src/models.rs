@@ -33,10 +33,7 @@ mod protocol_serde_tests {
         let p: ProviderProtocol =
             serde_json::from_str(r#""openai_responses""#).expect("frontend wire");
         assert_eq!(p, ProviderProtocol::OpenAiResponses);
-        assert_eq!(
-            serde_json::to_string(&p).unwrap(),
-            r#""openai_responses""#
-        );
+        assert_eq!(serde_json::to_string(&p).unwrap(), r#""openai_responses""#);
     }
 
     #[test]
@@ -193,10 +190,7 @@ impl ModelRegistry {
         for provider in providers {
             for alias in &provider.models {
                 if self.get(&alias.registry_id).is_none() {
-                    invalid.push(format!(
-                        "{}: {}",
-                        provider.name, alias.registry_id
-                    ));
+                    invalid.push(format!("{}: {}", provider.name, alias.registry_id));
                 }
             }
         }
@@ -360,6 +354,20 @@ impl ModelAlias {
             .unwrap_or(&self.registry_id)
     }
 
+    /// 判断请求模型名是否命中该 alias（上游名、model_ref、tier 发现名或短名）。
+    pub fn matches_name(&self, requested: &str, registry: &ModelRegistry) -> bool {
+        if let Some(def) = registry.get(&self.registry_id) {
+            if def.name == requested || def.model_ref == requested {
+                return true;
+            }
+        } else if self.registry_id == requested {
+            return true;
+        }
+        self.tier
+            .as_ref()
+            .is_some_and(|tier| requested == tier.discovery_id() || requested == tier.as_str())
+    }
+
     /// 获取该 alias 的所有可匹配名称（用于匹配入站请求）。
     /// 返回上游名称、model_ref（如果与 name 不同）、tier 发现名。
     pub fn matchable_names(&self, registry: &ModelRegistry) -> Vec<String> {
@@ -520,7 +528,12 @@ pub struct RequestErrorDetail {
 
 impl RequestErrorDetail {
     pub fn log_message(&self) -> String {
-        format!("{}/{}: {}", layer_slug(self.layer), kind_slug(self.kind), self.message)
+        format!(
+            "{}/{}: {}",
+            layer_slug(self.layer),
+            kind_slug(self.kind),
+            self.message
+        )
     }
 }
 
@@ -934,7 +947,8 @@ fn ensure_client_model_maps(config: &mut AppConfig) {
 }
 
 const CODEX_DEFAULT_MODELS: &[&str] = &["gpt-5", "gpt-5-mini", "o4-mini"];
-const CLAUDE_CODE_DEFAULT_MODELS: &[&str] = &["claude", "claude-sonnet", "claude-opus", "claude-haiku"];
+const CLAUDE_CODE_DEFAULT_MODELS: &[&str] =
+    &["claude", "claude-sonnet", "claude-opus", "claude-haiku"];
 
 /// 旧逻辑把全部启用代理 ID 直接当作 Codex 可选模型。
 fn looks_like_legacy_codex_proxy_seed(map: &ClientModelMap, proxies: &[ModelProxy]) -> bool {
@@ -1010,7 +1024,10 @@ pub fn find_model_proxy<'a>(config: &'a AppConfig, proxy_id: &str) -> Option<&'a
 }
 
 /// 查找某客户端门面映射表。
-pub fn find_client_model_map<'a>(config: &'a AppConfig, client: &str) -> Option<&'a ClientModelMap> {
+pub fn find_client_model_map<'a>(
+    config: &'a AppConfig,
+    client: &str,
+) -> Option<&'a ClientModelMap> {
     config.client_model_maps.iter().find(|m| m.client == client)
 }
 
@@ -1096,7 +1113,10 @@ pub fn migrate_config_v1_to_v2(raw: &str) -> Option<String> {
             if let Some(models) = provider.get_mut("models").and_then(|m| m.as_array_mut()) {
                 for alias in models {
                     // 提取 upstream_id
-                    let upstream = alias.get("upstream_id").and_then(|u| u.as_str()).map(String::from);
+                    let upstream = alias
+                        .get("upstream_id")
+                        .and_then(|u| u.as_str())
+                        .map(String::from);
                     let registry_id = alias
                         .get("registry_id")
                         .and_then(|r| r.as_str())
@@ -1137,10 +1157,13 @@ pub fn migrate_config_v1_to_v2(raw: &str) -> Option<String> {
             }
             // 追加从 upstream_id 提取的额外定义（去重）
             for extra in &extra_defs {
-                let ref_key = extra.get("model_ref").and_then(|r| r.as_str()).unwrap_or("");
-                let already_exists = models.iter().any(|m| {
-                    m.get("model_ref").and_then(|r| r.as_str()) == Some(ref_key)
-                });
+                let ref_key = extra
+                    .get("model_ref")
+                    .and_then(|r| r.as_str())
+                    .unwrap_or("");
+                let already_exists = models
+                    .iter()
+                    .any(|m| m.get("model_ref").and_then(|r| r.as_str()) == Some(ref_key));
                 if !already_exists {
                     models.push(extra.clone());
                 }
@@ -1154,12 +1177,6 @@ pub fn migrate_config_v1_to_v2(raw: &str) -> Option<String> {
     }
 
     serde_json::to_string_pretty(&v).ok()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BindSessionPayload {
-    pub session_id: String,
-    pub project_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1218,15 +1235,15 @@ pub struct UsageTotals {
     // S 级分析扩展字段
     /// 缓存分析
     #[serde(default)]
-    pub cache_hit_rate: f64,          // cache_read / (cache_read + non_cache_input)
+    pub cache_hit_rate: f64, // cache_read / (cache_read + non_cache_input)
     #[serde(default)]
-    pub cache_input_tokens: u64,       // raw_input_tokens (non_cache portion, 去重后)
+    pub cache_input_tokens: u64, // raw_input_tokens (non_cache portion, 去重后)
     #[serde(default)]
-    pub error_count: u64,              // outcome == Failed
+    pub error_count: u64, // outcome == Failed
     #[serde(default)]
-    pub partial_count: u64,            // outcome == Partial
+    pub partial_count: u64, // outcome == Partial
     #[serde(default)]
-    pub ok_count: u64,                 // outcome == Ok
+    pub ok_count: u64, // outcome == Ok
 }
 
 /// 缓存命中率分析（按维度分组的缓存表现）

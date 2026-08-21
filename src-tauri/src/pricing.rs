@@ -129,14 +129,10 @@ pub fn estimate_cost(usage: &TokenUsage, pricing: &ModelPricing) -> f64 {
     let input_cost = tokens_to_cost(regular_input, pricing.input_per_million);
     let output_cost = tokens_to_cost(usage.output_tokens, pricing.output_per_million);
 
-    let cache_read_rate = effective_cache_rate(
-        pricing.cache_read_per_million,
-        pricing.input_per_million,
-    );
-    let cache_write_rate = effective_cache_rate(
-        pricing.cache_write_per_million,
-        pricing.input_per_million,
-    );
+    let cache_read_rate =
+        effective_cache_rate(pricing.cache_read_per_million, pricing.input_per_million);
+    let cache_write_rate =
+        effective_cache_rate(pricing.cache_write_per_million, pricing.input_per_million);
 
     let cache_read_cost = tokens_to_cost(usage.cache_read_tokens, cache_read_rate);
     let cache_write_cost = tokens_to_cost(usage.cache_write_tokens, cache_write_rate);
@@ -179,9 +175,7 @@ fn tokens_to_cost(tokens: u64, per_million: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{
-        ModelDefinition, ProviderCapabilities, ProviderProtocol,
-    };
+    use crate::models::{ModelDefinition, ProviderCapabilities, ProviderProtocol};
 
     fn make_alias(
         registry_id: &str,
@@ -233,8 +227,8 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
-                channel_kind: None,
-                allow_passthrough: false,
+            channel_kind: None,
+            allow_passthrough: false,
             openai_upstream_api: None,
         };
         // 匹配 registry_id
@@ -261,8 +255,8 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
-                channel_kind: None,
-                allow_passthrough: false,
+            channel_kind: None,
+            allow_passthrough: false,
             openai_upstream_api: None,
         };
         let pricing = resolve_pricing(&provider, "gpt-4o", &registry).unwrap();
@@ -296,8 +290,8 @@ mod tests {
             enabled: true,
             has_api_key: true,
             proxy_url: None,
-                channel_kind: None,
-                allow_passthrough: false,
+            channel_kind: None,
+            allow_passthrough: false,
             openai_upstream_api: None,
         };
         let pricing = resolve_pricing(&provider, "gpt-4o", &registry).unwrap();

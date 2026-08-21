@@ -130,9 +130,17 @@ const MAX_TEXT_LEN: usize = 100_000;
 
 #[derive(Debug, Clone)]
 enum CapturedBlock {
-    Text { text: String },
-    ToolUse { id: String, name: String, arguments: String },
-    Thinking { text: String },
+    Text {
+        text: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        arguments: String,
+    },
+    Thinking {
+        text: String,
+    },
 }
 
 /// Combined usage tracker + content capture with a single SseBuffer.
@@ -193,15 +201,17 @@ impl StreamLogCapture {
                         text: truncate_opt(text),
                         children: Vec::new(),
                     },
-                    CapturedBlock::ToolUse { id: _, name, arguments } => {
-                        LogContentNode {
-                            role: None,
-                            kind: "tool_use".into(),
-                            label: Some(name.clone()),
-                            text: truncate_opt(arguments),
-                            children: Vec::new(),
-                        }
-                    }
+                    CapturedBlock::ToolUse {
+                        id: _,
+                        name,
+                        arguments,
+                    } => LogContentNode {
+                        role: None,
+                        kind: "tool_use".into(),
+                        label: Some(name.clone()),
+                        text: truncate_opt(arguments),
+                        children: Vec::new(),
+                    },
                     CapturedBlock::Thinking { text } => LogContentNode {
                         role: None,
                         kind: "thinking".into(),
@@ -271,17 +281,13 @@ impl StreamLogCapture {
         if let Some(event_type) = value.get("type").and_then(|v| v.as_str()) {
             match event_type {
                 "content_block_start" => {
-                    let index = value
-                        .get("index")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0) as u32;
+                    let index = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                     if let Some(cb) = value.get("content_block") {
                         let pos = self.content_blocks.len();
                         match cb.get("type").and_then(|v| v.as_str()) {
                             Some("tool_use") => {
                                 let id = cb.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                                let name =
-                                    cb.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                                let name = cb.get("name").and_then(|v| v.as_str()).unwrap_or("");
                                 self.content_blocks.push(CapturedBlock::ToolUse {
                                     id: id.to_string(),
                                     name: name.to_string(),
@@ -306,16 +312,11 @@ impl StreamLogCapture {
                     }
                 }
                 "content_block_delta" => {
-                    let index = value
-                        .get("index")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0) as u32;
+                    let index = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                     if let Some(delta) = value.get("delta") {
                         match delta.get("type").and_then(|v| v.as_str()) {
                             Some("text_delta") => {
-                                if let Some(text) =
-                                    delta.get("text").and_then(|v| v.as_str())
-                                {
+                                if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
                                     if let Some(&pos) = self.block_by_index.get(&index) {
                                         if let Some(CapturedBlock::Text { text: t }) =
                                             self.content_blocks.get_mut(pos)
@@ -332,9 +333,8 @@ impl StreamLogCapture {
                                     delta.get("partial_json").and_then(|v| v.as_str())
                                 {
                                     if let Some(&pos) = self.block_by_index.get(&index) {
-                                        if let Some(CapturedBlock::ToolUse {
-                                            arguments, ..
-                                        }) = self.content_blocks.get_mut(pos)
+                                        if let Some(CapturedBlock::ToolUse { arguments, .. }) =
+                                            self.content_blocks.get_mut(pos)
                                         {
                                             arguments.push_str(partial);
                                         }
@@ -342,9 +342,7 @@ impl StreamLogCapture {
                                 }
                             }
                             Some("thinking_delta") => {
-                                if let Some(text) =
-                                    delta.get("thinking").and_then(|v| v.as_str())
-                                {
+                                if let Some(text) = delta.get("thinking").and_then(|v| v.as_str()) {
                                     if let Some(&pos) = self.block_by_index.get(&index) {
                                         if let Some(CapturedBlock::Thinking { text: t }) =
                                             self.content_blocks.get_mut(pos)
@@ -369,21 +367,21 @@ impl StreamLogCapture {
         {
             for tc in tool_calls {
                 let oai_idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                let pos = *self
-                    .oai_tool_by_index
-                    .entry(oai_idx)
-                    .or_insert_with(|| {
-                        let p = self.content_blocks.len();
-                        self.content_blocks.push(CapturedBlock::ToolUse {
-                            id: String::new(),
-                            name: String::new(),
-                            arguments: String::new(),
-                        });
-                        p
+                let pos = *self.oai_tool_by_index.entry(oai_idx).or_insert_with(|| {
+                    let p = self.content_blocks.len();
+                    self.content_blocks.push(CapturedBlock::ToolUse {
+                        id: String::new(),
+                        name: String::new(),
+                        arguments: String::new(),
                     });
+                    p
+                });
 
-                if let Some(CapturedBlock::ToolUse { id, name, arguments }) =
-                    self.content_blocks.get_mut(pos)
+                if let Some(CapturedBlock::ToolUse {
+                    id,
+                    name,
+                    arguments,
+                }) = self.content_blocks.get_mut(pos)
                 {
                     if let Some(new_id) = tc.get("id").and_then(|v| v.as_str()) {
                         if !new_id.is_empty() {
@@ -417,18 +415,12 @@ impl StreamLogCapture {
             self.text.push_str(delta);
         }
 
-        if let Some(delta) = value
-            .pointer("/delta/text")
-            .and_then(|v| v.as_str())
-        {
+        if let Some(delta) = value.pointer("/delta/text").and_then(|v| v.as_str()) {
             self.text.push_str(delta);
         }
 
         if value.get("type").and_then(|v| v.as_str()) == Some("content_block_delta") {
-            if let Some(text) = value
-                .pointer("/delta/text")
-                .and_then(|v| v.as_str())
-            {
+            if let Some(text) = value.pointer("/delta/text").and_then(|v| v.as_str()) {
                 self.text.push_str(text);
             }
         }
@@ -443,14 +435,21 @@ impl StreamLogCapture {
 }
 
 fn truncate_opt(text: &str) -> Option<String> {
-    if text.is_empty() { None } else { Some(truncate(text)) }
+    if text.is_empty() {
+        None
+    } else {
+        Some(truncate(text))
+    }
 }
 
 fn truncate(text: &str) -> String {
-    if text.chars().count() <= MAX_TEXT_LEN {
+    if text.len() <= MAX_TEXT_LEN {
         return text.to_string();
     }
-    text.chars().take(MAX_TEXT_LEN).collect::<String>() + "…"
+    match text.char_indices().nth(MAX_TEXT_LEN) {
+        None => text.to_string(),
+        Some((idx, _)) => format!("{}…", &text[..idx]),
+    }
 }
 
 #[cfg(test)]

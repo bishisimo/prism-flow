@@ -1,14 +1,10 @@
 use serde_json::{json, Value};
 
 use crate::error::AppResult;
-use crate::gateway::adapter::ir::{
-    ContentIr, RequestIr, ResponseIr, Role, UpstreamRequest,
-};
+use crate::gateway::adapter::ir::{ContentIr, RequestIr, ResponseIr, Role, UpstreamRequest};
 use crate::gateway::adapter::stream::ResponsesStreamDecoder;
 use crate::gateway::adapter::url::openai_responses_url;
-use crate::gateway::adapter::{
-    apply_upstream_extras, OutboundAdapter, StreamDecoder,
-};
+use crate::gateway::adapter::{apply_upstream_extras, OutboundAdapter, StreamDecoder};
 
 /// OpenAI Responses 上游：`POST {base}/v1/responses`。
 pub struct OpenAiResponsesOutbound;

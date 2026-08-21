@@ -24,7 +24,9 @@ pub fn list_client_session_overviews(
     let mut overviews = Vec::with_capacity(sessions.len().min(limit));
 
     for session in sessions.into_iter().take(limit) {
-        overviews.push(build_session_overview(logs, providers, registry, &session, now)?);
+        overviews.push(build_session_overview(
+            logs, providers, registry, &session, now,
+        )?);
     }
 
     Ok(overviews)
@@ -60,11 +62,7 @@ fn build_session_overview(
         session_id: session.session_id.clone(),
         client: session.client.clone(),
         workspace: session.workspace.clone(),
-        project_label: Some(session_display_label(
-            session,
-            provider,
-            model.as_deref(),
-        )),
+        project_label: Some(session_display_label(session, provider, model.as_deref())),
         profile_id: session.profile_id.clone(),
         provider_id: session.provider_id.clone(),
         provider_name: provider.map(|p| p.name.clone()),
@@ -97,7 +95,9 @@ fn build_conversation_overview(
         .as_ref()
         .and_then(|log| context_usage_for_log(log, provider, registry));
 
-    let summary = if let Some(earliest) = logs.earliest_log_for_conversation(&conversation.conversation_key)? {
+    let summary = if let Some(earliest) =
+        logs.earliest_log_for_conversation(&conversation.conversation_key)?
+    {
         logs.get_detail(&earliest.id)?
             .map(|detail| summarize_conversation(&detail, &conversation.conversation_key))
             .unwrap_or_else(|| fallback_conversation_summary(conversation))
@@ -127,7 +127,10 @@ fn summarize_conversation(detail: &RequestLogDetailPayload, conversation_key: &s
 
 fn fallback_conversation_summary(conversation: &crate::models::ConversationRecord) -> String {
     if conversation.conversation_key.starts_with("fp_") {
-        format!("{} · 对话", conversation.client.as_deref().unwrap_or("unknown"))
+        format!(
+            "{} · 对话",
+            conversation.client.as_deref().unwrap_or("unknown")
+        )
     } else {
         util::truncate_str(&conversation.conversation_key, 120)
     }
@@ -195,7 +198,10 @@ fn session_display_label(
     model: Option<&str>,
 ) -> String {
     let client = non_empty_text(session.client.as_deref()).unwrap_or("client");
-    if let Some(name) = provider.map(|p| p.name.as_str()).and_then(|s| non_empty_text(Some(s))) {
+    if let Some(name) = provider
+        .map(|p| p.name.as_str())
+        .and_then(|s| non_empty_text(Some(s)))
+    {
         return format!("{client} · {name}");
     }
     if let Some(model) = non_empty_text(model) {

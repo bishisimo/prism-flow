@@ -23,7 +23,10 @@ impl InboundAdapter for AnthropicInbound {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let stream = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
+        let stream = body
+            .get("stream")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let max_tokens = body.get("max_tokens").and_then(|v| v.as_u64());
 
         let mut messages = Vec::new();
@@ -45,7 +48,17 @@ impl InboundAdapter for AnthropicInbound {
         }
 
         let tools = decode_anthropic_tools(body.get("tools"));
-        let extras = collect_extras(body, &["model", "messages", "system", "tools", "stream", "max_tokens"]);
+        let extras = collect_extras(
+            body,
+            &[
+                "model",
+                "messages",
+                "system",
+                "tools",
+                "stream",
+                "max_tokens",
+            ],
+        );
 
         Ok(RequestIr {
             model,

@@ -8,15 +8,17 @@ use axum::response::Response;
 use bytes::Bytes;
 use futures::StreamExt;
 use reqwest::Client;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::error::AppError;
 use crate::gateway::adapter::ir::ClientShape;
+use crate::gateway::adapter::url::{
+    anthropic_messages_url, openai_chat_completions_url, openai_responses_url,
+};
 use crate::gateway::adapter::{
     inbound_for_shape, outbound_for_protocol, same_protocol_passthrough, InboundAdapter,
     OutboundAdapter,
 };
-use crate::gateway::adapter::url::openai_responses_url;
 use crate::gateway::proxy::ProxyMetrics;
 use crate::gateway::stream_error::{
     attach_tracker, build_upstream_error_json_response, classify_upstream_error,
@@ -56,12 +58,11 @@ pub async fn forward(
         .await;
     }
 
-    // 同协议透传：仍归一 Instruction 角色（Chat 侧 developer→system）
+    // Chat / Anthropic 同协议：只改 model、stream，以及 Chat 的 developer→system。
     if same_protocol_passthrough(shape, protocol) {
-        return passthrough_with_role_normalize(
+        return passthrough_same_protocol(
             client,
             shape,
-            protocol,
             base_url,
             api_key,
             body,
@@ -117,9 +118,11 @@ pub async fn forward(
     let bytes = upstream.bytes().await?;
     if !status.is_success() {
         return Ok(Response::builder()
-            .status(StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
+            .status(
+                StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            )
             .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(bytes.to_vec()))
+            .body(Body::from(bytes))
             .map_err(|e| AppError::Gateway(e.to_string()))?);
     }
 
@@ -181,10 +184,9 @@ async fn responses_openai_responses_passthrough(
     .await
 }
 
-async fn passthrough_with_role_normalize(
+async fn passthrough_same_protocol(
     client: &Client,
     shape: ClientShape,
-    protocol: &ProviderProtocol,
     base_url: &str,
     api_key: &str,
     body: &Value,
@@ -193,20 +195,19 @@ async fn passthrough_with_role_normalize(
     error_format: StreamErrorFormat,
     metrics: Option<&mut ProxyMetrics>,
 ) -> Result<Response, AppError> {
-    // 经 IR 再编码，确保 developer→Instruction→上游正确落位
-    let inbound = inbound_for_shape(shape);
-    let outbound = outbound_for_protocol(protocol);
-    let mut req = inbound.decode_request(body)?;
-    req.model = mapped_model.to_string();
-    req.stream = stream;
-    let upstream_req = outbound.encode_request(&req, base_url, api_key)?;
+    let upstream_body = prepare_same_protocol_body(shape, body, mapped_model, stream);
+    let (url, headers) = same_protocol_upstream(shape, base_url, api_key);
 
     let connect_start = Instant::now();
-    let mut builder = client.post(&upstream_req.url);
-    for (k, v) in &upstream_req.headers {
-        builder = builder.header(k, v);
+    let mut builder = client.post(&url);
+    for (k, v) in &headers {
+        builder = builder.header(*k, v);
     }
-    let upstream = match builder.body(upstream_req.body).send().await {
+    let upstream = match builder
+        .body(serde_json::to_vec(&upstream_body)?)
+        .send()
+        .await
+    {
         Ok(resp) => resp,
         Err(err) => {
             let detail = classify_upstream_error(&err.to_string(), Some(base_url));
@@ -218,8 +219,85 @@ async fn passthrough_with_role_normalize(
         m.upstream_connect_ms = connect_ms;
     }
 
-    // 同协议响应可透传（请求已按 IR 归一）
-    passthrough_response(upstream, stream, error_format, base_url, connect_start, shape).await
+    passthrough_response(
+        upstream,
+        stream,
+        error_format,
+        base_url,
+        connect_start,
+        shape,
+    )
+    .await
+}
+
+/// 同协议转发：改写 model / stream，Chat 侧把 developer 归一为 system。
+pub(crate) fn prepare_same_protocol_body(
+    shape: ClientShape,
+    body: &Value,
+    mapped_model: &str,
+    stream: bool,
+) -> Value {
+    let mut upstream = body.clone();
+    let Some(obj) = upstream.as_object_mut() else {
+        return upstream;
+    };
+    obj.insert("model".into(), Value::String(mapped_model.to_string()));
+    obj.insert("stream".into(), Value::Bool(stream));
+
+    if shape == ClientShape::ChatCompletions {
+        if let Some(messages) = obj.get_mut("messages").and_then(|v| v.as_array_mut()) {
+            for msg in messages {
+                if msg.get("role").and_then(|v| v.as_str()) == Some("developer") {
+                    if let Some(msg_obj) = msg.as_object_mut() {
+                        msg_obj.insert("role".into(), Value::String("system".into()));
+                    }
+                }
+            }
+        }
+        if stream {
+            let mut options = obj
+                .get("stream_options")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            if let Some(options_obj) = options.as_object_mut() {
+                options_obj.entry("include_usage").or_insert(json!(true));
+                obj.insert("stream_options".into(), options);
+            }
+        }
+    }
+
+    upstream
+}
+
+fn same_protocol_upstream(
+    shape: ClientShape,
+    base_url: &str,
+    api_key: &str,
+) -> (String, Vec<(&'static str, String)>) {
+    match shape {
+        ClientShape::ChatCompletions => (
+            openai_chat_completions_url(base_url),
+            vec![
+                ("Authorization", format!("Bearer {api_key}")),
+                ("Content-Type", "application/json".into()),
+            ],
+        ),
+        ClientShape::AnthropicMessages => (
+            anthropic_messages_url(base_url),
+            vec![
+                ("x-api-key", api_key.to_string()),
+                ("anthropic-version", "2023-06-01".into()),
+                ("Content-Type", "application/json".into()),
+            ],
+        ),
+        ClientShape::Responses => (
+            openai_responses_url(base_url),
+            vec![
+                ("Authorization", format!("Bearer {api_key}")),
+                ("Content-Type", "application/json".into()),
+            ],
+        ),
+    }
 }
 
 async fn passthrough_response(
@@ -248,27 +326,28 @@ async fn passthrough_response(
         let ttft = Arc::new(AtomicU64::new(0));
         let ttft_stream = ttft.clone();
 
-        let byte_stream = upstream.bytes_stream().flat_map(move |chunk_result| {
-            match chunk_result {
-                Ok(chunk) => {
-                    tracker_chunk.record_bytes(chunk.len());
-                    if ttft_stream.load(Ordering::Relaxed) == 0 {
-                        ttft_stream.store(
-                            connect_start.elapsed().as_millis() as u64,
-                            Ordering::Relaxed,
-                        );
+        let byte_stream =
+            upstream
+                .bytes_stream()
+                .flat_map(move |chunk_result| match chunk_result {
+                    Ok(chunk) => {
+                        tracker_chunk.record_bytes(chunk.len());
+                        if ttft_stream.load(Ordering::Relaxed) == 0 {
+                            ttft_stream.store(
+                                connect_start.elapsed().as_millis() as u64,
+                                Ordering::Relaxed,
+                            );
+                        }
+                        futures::stream::once(async move { Ok(chunk) }).boxed()
                     }
-                    futures::stream::once(async move { Ok(chunk) }).boxed()
-                }
-                Err(err) => graceful_upstream_error_stream(
-                    error_format,
-                    &tracker_err,
-                    &err.to_string(),
-                    Some(&url),
-                )
-                .boxed(),
-            }
-        });
+                    Err(err) => graceful_upstream_error_stream(
+                        error_format,
+                        &tracker_err,
+                        &err.to_string(),
+                        Some(&url),
+                    )
+                    .boxed(),
+                });
 
         let mut response = Response::new(Body::from_stream(byte_stream));
         *response.status_mut() = status;
@@ -280,10 +359,9 @@ async fn passthrough_response(
             );
         }
         if shape == ClientShape::AnthropicMessages {
-            response.headers_mut().insert(
-                "anthropic-version",
-                HeaderValue::from_static("2023-06-01"),
-            );
+            response
+                .headers_mut()
+                .insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
         }
         attach_tracker(&mut response, tracker);
         response.extensions_mut().insert(ttft);
@@ -324,7 +402,7 @@ async fn stream_via_ir(
         return Ok(Response::builder()
             .status(status)
             .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(bytes.to_vec()))
+            .body(Body::from(bytes))
             .map_err(|e| AppError::Gateway(e.to_string()))?);
     }
 
@@ -341,8 +419,9 @@ async fn stream_via_ir(
     let decoder_done = decoder;
     let encoder_done = encoder;
 
-    let byte_stream = upstream.bytes_stream().flat_map(move |chunk_result| {
-        match chunk_result {
+    let byte_stream = upstream
+        .bytes_stream()
+        .flat_map(move |chunk_result| match chunk_result {
             Ok(chunk) => {
                 tracker_chunk.record_bytes(chunk.len());
                 if ttft_stream.load(Ordering::Relaxed) == 0 {
@@ -372,8 +451,7 @@ async fn stream_via_ir(
                 Some(&url),
             )
             .boxed(),
-        }
-    });
+        });
 
     let tracker_finish = tracker.clone();
     let finish_stream = futures::stream::once(async move {
@@ -398,13 +476,13 @@ async fn stream_via_ir(
 
     let combined = byte_stream.chain(finish_stream);
     let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     if shape == ClientShape::AnthropicMessages {
-        headers.insert(
-            "anthropic-version",
-            HeaderValue::from_static("2023-06-01"),
-        );
+        headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
     }
 
     let mut response = Response::new(Body::from_stream(combined));
@@ -417,8 +495,14 @@ async fn stream_via_ir(
 
 fn is_hop_by_hop(name: &str) -> bool {
     matches!(
-        name.to_ascii_lowercase().as_str(),
-        "connection" | "keep-alive" | "proxy-authenticate" | "proxy-authorization"
-            | "te" | "trailers" | "transfer-encoding" | "upgrade"
+        name,
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailers"
+            | "transfer-encoding"
+            | "upgrade"
     )
 }

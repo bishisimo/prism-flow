@@ -46,8 +46,7 @@ impl OutboundAdapter for AnthropicOutbound {
                         blocks.push(json!({"type": "text", "text": text}));
                     }
                     for tc in &msg.tool_calls {
-                        let input: Value =
-                            serde_json::from_str(&tc.arguments).unwrap_or(json!({}));
+                        let input: Value = serde_json::from_str(&tc.arguments).unwrap_or(json!({}));
                         blocks.push(json!({
                             "type": "tool_use",
                             "id": anthropic_tool_id(&tc.id),

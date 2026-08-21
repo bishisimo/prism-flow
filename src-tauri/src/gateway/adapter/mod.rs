@@ -3,8 +3,8 @@ use serde_json::{json, Map, Value};
 use crate::error::AppResult;
 use crate::models::ProviderProtocol;
 
-pub mod ir;
 pub mod inbound;
+pub mod ir;
 pub mod outbound;
 pub mod pipeline;
 pub mod sse;
@@ -67,7 +67,7 @@ pub fn outbound_for_protocol(protocol: &ProviderProtocol) -> Box<dyn OutboundAda
     }
 }
 
-/// 同协议透传：入站形状与上游协议匹配时可跳过 IR 响应转换。
+/// 同协议透传：入站形状与上游协议匹配时可跳过 IR 编解码，只改 model / stream / Chat developer 角色。
 pub fn same_protocol_passthrough(shape: ClientShape, protocol: &ProviderProtocol) -> bool {
     matches!(
         (shape, protocol),

@@ -8,7 +8,9 @@ use bytes::Bytes;
 use futures::Stream;
 use serde_json::json;
 
-use crate::gateway::adapter::sse::{format_anthropic_event, format_openai_data, format_openai_done};
+use crate::gateway::adapter::sse::{
+    format_anthropic_event, format_openai_data, format_openai_done,
+};
 use crate::models::{ErrorKind, ErrorLayer, RequestErrorDetail};
 
 /// SSE 错误收尾格式，与下游客户端协议对齐。
@@ -28,8 +30,7 @@ pub struct UpstreamErrorTracker {
 impl UpstreamErrorTracker {
     pub fn record_bytes(&self, n: usize) {
         if n > 0 {
-            self.bytes_forwarded
-                .fetch_add(n as u64, Ordering::Relaxed);
+            self.bytes_forwarded.fetch_add(n as u64, Ordering::Relaxed);
         }
     }
 
@@ -38,7 +39,10 @@ impl UpstreamErrorTracker {
     }
 
     pub fn has_error(&self) -> bool {
-        self.error.lock().expect("upstream error tracker lock").is_some()
+        self.error
+            .lock()
+            .expect("upstream error tracker lock")
+            .is_some()
     }
 }
 
@@ -46,7 +50,9 @@ pub fn classify_upstream_error(raw: &str, upstream_url: Option<&str>) -> Request
     let lower = raw.to_ascii_lowercase();
     let kind = if lower.contains("timed out") || lower.contains("timeout") {
         ErrorKind::UpstreamTimeout
-    } else if lower.contains("connect") || lower.contains("dns") || lower.contains("connection refused")
+    } else if lower.contains("connect")
+        || lower.contains("dns")
+        || lower.contains("connection refused")
     {
         ErrorKind::UpstreamConnectFailed
     } else if lower.contains("closed unexpectedly")
@@ -70,13 +76,19 @@ pub fn classify_upstream_error(raw: &str, upstream_url: Option<&str>) -> Request
     }
 }
 
-pub fn format_stream_error_and_finish(format: StreamErrorFormat, detail: &RequestErrorDetail) -> String {
+pub fn format_stream_error_and_finish(
+    format: StreamErrorFormat,
+    detail: &RequestErrorDetail,
+) -> String {
     let mut out = format_stream_error_events(format, detail);
     out.extend(format_stream_finish_events(format));
     out.join("")
 }
 
-fn format_stream_error_events(format: StreamErrorFormat, detail: &RequestErrorDetail) -> Vec<String> {
+fn format_stream_error_events(
+    format: StreamErrorFormat,
+    detail: &RequestErrorDetail,
+) -> Vec<String> {
     let code = kind_code(detail.kind);
     match format {
         StreamErrorFormat::OpenAiChat => vec![format_openai_data(&json!({
@@ -118,9 +130,10 @@ fn format_stream_error_events(format: StreamErrorFormat, detail: &RequestErrorDe
 fn format_stream_finish_events(format: StreamErrorFormat) -> Vec<String> {
     match format {
         StreamErrorFormat::OpenAiChat => vec![format_openai_done()],
-        StreamErrorFormat::AnthropicMessages => vec![
-            format_anthropic_event("message_stop", &json!({"type": "message_stop"})),
-        ],
+        StreamErrorFormat::AnthropicMessages => vec![format_anthropic_event(
+            "message_stop",
+            &json!({"type": "message_stop"}),
+        )],
         StreamErrorFormat::OpenAiResponses => vec![],
     }
 }

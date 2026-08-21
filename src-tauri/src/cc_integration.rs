@@ -213,9 +213,10 @@ fn compute_diff(existing: &Map<String, Value>, proposed: &Map<String, Value>) ->
 
         if MANAGED_OBJECT_KEYS.contains(&key.as_str()) {
             // managed 对象：逐子键比较
-            if let (Some(proposed_obj), Some(existing_obj)) =
-                (proposed_val.as_object(), existing_val.and_then(|v| v.as_object()))
-            {
+            if let (Some(proposed_obj), Some(existing_obj)) = (
+                proposed_val.as_object(),
+                existing_val.and_then(|v| v.as_object()),
+            ) {
                 // 子键：existing 有但 proposed 没有 → overwritten（会被覆盖丢失）
                 for ek in existing_obj.keys() {
                     if !proposed_obj.contains_key(ek) {
@@ -295,9 +296,10 @@ fn compute_diff(existing: &Map<String, Value>, proposed: &Map<String, Value>) ->
             diffs.push(SettingsDiff {
                 kind: "preserved".into(),
                 key: key.clone(),
-                current: existing[key].as_str().map(|s| s.to_string()).or_else(|| {
-                    Some(truncate_json(&existing[key]))
-                }),
+                current: existing[key]
+                    .as_str()
+                    .map(|s| s.to_string())
+                    .or_else(|| Some(truncate_json(&existing[key]))),
                 incoming: None,
                 note: format!("{key} 将被保留，不受影响"),
             });
@@ -381,9 +383,10 @@ fn read_settings_root(settings_path: &PathBuf) -> AppResult<Map<String, Value>> 
         return Ok(Map::new());
     }
     let value: Value = serde_json::from_str(trimmed)?;
-    value.as_object().cloned().ok_or_else(|| {
-        AppError::Message(format!("{} 必须是 JSON 对象", settings_path.display()))
-    })
+    value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| AppError::Message(format!("{} 必须是 JSON 对象", settings_path.display())))
 }
 
 #[cfg(test)]
@@ -458,7 +461,10 @@ mod tests {
     fn diff_detects_overwritten_env_subkey() {
         let mut existing = Map::new();
         let mut env = Map::new();
-        env.insert("ANTHROPIC_BASE_URL".into(), json!("https://old.example/anthropic"));
+        env.insert(
+            "ANTHROPIC_BASE_URL".into(),
+            json!("https://old.example/anthropic"),
+        );
         env.insert("CUSTOM_FLAG".into(), json!("1"));
         existing.insert("env".into(), Value::Object(env));
 

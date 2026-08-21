@@ -65,11 +65,11 @@ fn read_config_root(path: &PathBuf) -> AppResult<toml::map::Map<String, toml::Va
     if trimmed.is_empty() {
         return Ok(toml::map::Map::new());
     }
-    let value: toml::Value =
-        toml::from_str(trimmed).map_err(|e| AppError::Toml(e.to_string()))?;
-    value.as_table().cloned().ok_or_else(|| {
-        AppError::Message(format!("{} 必须是 TOML table", path.display()))
-    })
+    let value: toml::Value = toml::from_str(trimmed).map_err(|e| AppError::Toml(e.to_string()))?;
+    value
+        .as_table()
+        .cloned()
+        .ok_or_else(|| AppError::Message(format!("{} 必须是 TOML table", path.display())))
 }
 
 fn write_config(path: &PathBuf, root: &toml::map::Map<String, toml::Value>) -> AppResult<()> {
@@ -89,7 +89,9 @@ fn truncate_toml(value: &toml::Value) -> String {
         toml::Value::Float(n) => n.to_string(),
         toml::Value::Boolean(b) => b.to_string(),
         toml::Value::Datetime(d) => d.to_string(),
-        _ => toml::to_string(value).unwrap_or_default().replace('\n', " "),
+        _ => toml::to_string(value)
+            .unwrap_or_default()
+            .replace('\n', " "),
     };
     if raw.len() > 120 {
         format!("{}…", &raw[..117])
@@ -162,10 +164,7 @@ fn compute_diff(
 }
 
 /// 将 Prism Flow managed 键合并进现有配置，保留用户其它字段与其它 model_providers。
-fn apply_integration(
-    root: &mut toml::map::Map<String, toml::Value>,
-    target_base_url: &str,
-) {
+fn apply_integration(root: &mut toml::map::Map<String, toml::Value>, target_base_url: &str) {
     root.insert(
         "model_provider".into(),
         toml::Value::String(PROVIDER_ID.into()),
@@ -175,13 +174,20 @@ fn apply_integration(
         .entry("model_providers".to_string())
         .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
     if let Some(table) = providers.as_table_mut() {
-        table.insert(PROVIDER_ID.to_string(), build_provider_table(target_base_url));
+        table.insert(
+            PROVIDER_ID.to_string(),
+            build_provider_table(target_base_url),
+        );
     }
 
     root.remove("base_url");
 }
 
-fn install_at_path(config_path: &PathBuf, gateway_url: &str, force: bool) -> AppResult<CodexIntegrationResult> {
+fn install_at_path(
+    config_path: &PathBuf,
+    gateway_url: &str,
+    force: bool,
+) -> AppResult<CodexIntegrationResult> {
     let target_base_url = gateway_v1_url(gateway_url);
     let existing = read_config_root(config_path)?;
     let differences = compute_diff(&existing, &target_base_url);
@@ -289,7 +295,10 @@ mod tests {
     fn provider_table_uses_responses_and_client_header() {
         let table = build_provider_table("http://127.0.0.1:8787/v1");
         let t = table.as_table().unwrap();
-        assert_eq!(t.get("wire_api").and_then(|v| v.as_str()), Some("responses"));
+        assert_eq!(
+            t.get("wire_api").and_then(|v| v.as_str()),
+            Some("responses")
+        );
         assert_eq!(
             t.get("experimental_bearer_token").and_then(|v| v.as_str()),
             Some("prism-flow-local")

@@ -2,9 +2,7 @@ use serde_json::{json, Value};
 
 use crate::error::AppResult;
 use crate::gateway::adapter::inbound::chat::response_ir_from_openai;
-use crate::gateway::adapter::ir::{
-    ContentIr, RequestIr, ResponseIr, Role, UpstreamRequest,
-};
+use crate::gateway::adapter::ir::{ContentIr, RequestIr, ResponseIr, Role, UpstreamRequest};
 use crate::gateway::adapter::stream::OpenAiStreamDecoder;
 use crate::gateway::adapter::url::openai_chat_completions_url;
 use crate::gateway::adapter::{

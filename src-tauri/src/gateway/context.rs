@@ -17,7 +17,10 @@ fn header_value(headers: &HeaderMap, names: &[&str]) -> Option<String> {
     None
 }
 
-pub fn route_context_from_headers(headers: &HeaderMap, inferred_client: Option<&str>) -> RouteContext {
+pub fn route_context_from_headers(
+    headers: &HeaderMap,
+    inferred_client: Option<&str>,
+) -> RouteContext {
     let client = headers
         .get("x-prism-flow-client")
         .and_then(|v| v.to_str().ok())
@@ -55,10 +58,7 @@ mod tests {
     #[test]
     fn parses_claude_code_session_header() {
         let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-claude-code-session-id",
-            "cc-sess-1".parse().unwrap(),
-        );
+        headers.insert("x-claude-code-session-id", "cc-sess-1".parse().unwrap());
         let ctx = route_context_from_headers(&headers, Some("claude-code"));
         assert_eq!(ctx.session_id.as_deref(), Some("cc-sess-1"));
         assert!(ctx.thread_id.is_none());
@@ -77,10 +77,7 @@ mod tests {
     #[test]
     fn codex_client_prefers_codex_session_over_cc_header() {
         let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-claude-code-session-id",
-            "cc-sess".parse().unwrap(),
-        );
+        headers.insert("x-claude-code-session-id", "cc-sess".parse().unwrap());
         headers.insert("session_id", "codex-sess".parse().unwrap());
         let ctx = route_context_from_headers(&headers, Some("codex"));
         assert_eq!(ctx.session_id.as_deref(), Some("codex-sess"));

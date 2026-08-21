@@ -3,12 +3,12 @@ use uuid::Uuid;
 use crate::diagnostics;
 use crate::error::AppResult;
 use crate::models::{
-    AppSettings, BootstrapSnapshot, ChangeVaultMasterPasswordPayload, ClientModelMap, GatewayStatus,
-    ModelDefinition, ModelProxy, ModelRegistry, PagedRequestLogs, Provider, ProviderTestResult,
+    AppSettings, BootstrapSnapshot, ChangeVaultMasterPasswordPayload, ClientModelMap,
+    ClientSessionOverview, DisableVaultMasterPasswordPayload, GatewayStatus, ModelDefinition,
+    ModelProxy, ModelRegistry, PagedRequestLogs, Provider, ProviderTestResult,
     RequestLogDetailView, RequestLogEntry, SelfCheckCommand, SelfCheckReport,
-    SetVaultMasterPasswordPayload, UnlockVaultPayload, DisableVaultMasterPasswordPayload,
-    UpsertModelDefinitionPayload, UpsertModelProxyPayload, UpsertProviderPayload, UsageSummary,
-    UsageSummaryQuery, VaultStatus, ClientSessionOverview,
+    SetVaultMasterPasswordPayload, UnlockVaultPayload, UpsertModelDefinitionPayload,
+    UpsertModelProxyPayload, UpsertProviderPayload, UsageSummary, UsageSummaryQuery, VaultStatus,
 };
 use crate::state::SharedState;
 use crate::store::SecretStore;
@@ -64,7 +64,9 @@ pub fn update_settings(
 }
 
 #[tauri::command]
-pub fn get_debug_logs(state: tauri::State<'_, SharedState>) -> Vec<crate::debug_log::DebugLogEntry> {
+pub fn get_debug_logs(
+    state: tauri::State<'_, SharedState>,
+) -> Vec<crate::debug_log::DebugLogEntry> {
     state.debug_log_buffer.list()
 }
 
@@ -83,7 +85,10 @@ pub async fn upsert_provider(
     state: tauri::State<'_, SharedState>,
     payload: UpsertProviderPayload,
 ) -> AppResult<Provider> {
-    let provider_id = payload.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+    let provider_id = payload
+        .id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
 
     let wrote_api_key = payload
         .api_key
@@ -95,9 +100,14 @@ pub async fn upsert_provider(
     if let Some(api_key) = payload.api_key.as_ref().filter(|k| !k.is_empty()) {
         let id = provider_id.clone();
         let key = api_key.trim().to_string();
-        tauri::async_runtime::spawn_blocking(move || SecretStore::set_api_key(&id, &key))
-            .await
-            .map_err(|err| crate::error::AppError::Message(format!("保存 API Key 失败: {err}")))??;
+        tauri::async_runtime::spawn_blocking({
+            let id = id.clone();
+            let key = key.clone();
+            move || SecretStore::set_api_key(&id, &key)
+        })
+        .await
+        .map_err(|err| crate::error::AppError::Message(format!("保存 API Key 失败: {err}")))??;
+        state.remember_api_key(&id, &key);
     }
 
     let has_stored_key = if wrote_api_key {
@@ -161,6 +171,7 @@ pub async fn delete_provider(state: tauri::State<'_, SharedState>, id: String) -
     tauri::async_runtime::spawn_blocking(move || SecretStore::delete_api_key(&provider_id))
         .await
         .map_err(|err| crate::error::AppError::Message(format!("删除 API Key 失败: {err}")))??;
+    state.forget_api_key(&id);
 
     state.config.write(|config| {
         config.providers.retain(|p| p.id != id);
@@ -175,10 +186,7 @@ pub async fn delete_provider(state: tauri::State<'_, SharedState>, id: String) -
 }
 
 #[tauri::command]
-pub fn set_default_provider(
-    state: tauri::State<'_, SharedState>,
-    id: String,
-) -> AppResult<()> {
+pub fn set_default_provider(state: tauri::State<'_, SharedState>, id: String) -> AppResult<()> {
     state.set_default_provider_id(&id)
 }
 
@@ -193,8 +201,13 @@ pub async fn test_provider(
         Ok(key) => key,
         Err(err) => return Ok(failed_provider_test(err.to_string())),
     };
-    let outcome =
-        diagnostics::probe_provider_upstream(&provider, &api_key, false, state.http_client_for_provider(&provider).as_ref()).await;
+    let outcome = diagnostics::probe_provider_upstream(
+        &provider,
+        &api_key,
+        false,
+        state.http_client_for_provider(&provider).as_ref(),
+    )
+    .await;
     if let Some((log, detail)) = outcome.log {
         state.append_log(log, detail);
     }
@@ -207,18 +220,13 @@ pub async fn test_provider_draft(
     payload: UpsertProviderPayload,
 ) -> AppResult<ProviderTestResult> {
     // 使用表单当前协议/地址探测，而不是已落盘配置（避免改协议未保存时仍测旧线缆）。
-    let provider_id = payload
-        .id
-        .clone()
-        .unwrap_or_else(|| "draft".into());
+    let provider_id = payload.id.clone().unwrap_or_else(|| "draft".into());
     let api_key = match resolve_provider_api_key(&provider_id, payload.api_key.clone(), &state) {
         Ok(key) => key,
         Err(err) => {
             // 新建草稿没有 Stronghold 密钥时，给出更明确的提示
             if payload.id.is_none() {
-                return Ok(failed_provider_test(
-                    "请填写 API Key 后再测试".into(),
-                ));
+                return Ok(failed_provider_test("请填写 API Key 后再测试".into()));
             }
             return Ok(failed_provider_test(err.to_string()));
         }
@@ -239,8 +247,13 @@ pub async fn test_provider_draft(
         openai_upstream_api: None,
     };
 
-    let outcome =
-        diagnostics::probe_provider_upstream(&provider, &api_key, true, state.http_client_for_provider(&provider).as_ref()).await;
+    let outcome = diagnostics::probe_provider_upstream(
+        &provider,
+        &api_key,
+        true,
+        state.http_client_for_provider(&provider).as_ref(),
+    )
+    .await;
     Ok(outcome.result)
 }
 
@@ -285,18 +298,21 @@ pub async fn sync_provider_models(
                 continue;
             }
             if config.model_registry.get(&remote_model.id).is_none() {
-                config.model_registry.models.push(crate::models::ModelDefinition {
-                    model_ref: remote_model.id.clone(),
-                    name: remote_model.id.clone(),
-                    group: None,
-                    tags: vec![],
-                    pricing: None,
-                    max_context: None,
-                    max_output: None,
-                    supports_streaming: None,
-                    supports_tools: None,
-                    supports_vision: None,
-                });
+                config
+                    .model_registry
+                    .models
+                    .push(crate::models::ModelDefinition {
+                        model_ref: remote_model.id.clone(),
+                        name: remote_model.id.clone(),
+                        group: None,
+                        tags: vec![],
+                        pricing: None,
+                        max_context: None,
+                        max_output: None,
+                        supports_streaming: None,
+                        supports_tools: None,
+                        supports_vision: None,
+                    });
             }
             new_aliases.push(crate::models::ModelAlias {
                 registry_id: remote_model.id.clone(),
@@ -309,9 +325,7 @@ pub async fn sync_provider_models(
             imported += 1;
         }
 
-        config.providers[provider_index]
-            .models
-            .extend(new_aliases);
+        config.providers[provider_index].models.extend(new_aliases);
         let published = config.providers[provider_index]
             .models
             .iter()
@@ -399,7 +413,9 @@ pub fn provider_supports_balance(
     id: String,
 ) -> AppResult<bool> {
     let provider = state.get_provider(&id)?;
-    Ok(crate::channel::supports_balance(provider.channel_kind.as_ref()))
+    Ok(crate::channel::supports_balance(
+        provider.channel_kind.as_ref(),
+    ))
 }
 
 /// 返回内置渠道默认 Base URL（供前端预设使用）。
@@ -484,7 +500,8 @@ pub fn get_request_logs_grouped(
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> PagedRequestLogs {
-    let (data, total) = state.request_logs_by_conversation(limit.unwrap_or(50), offset.unwrap_or(0));
+    let (data, total) =
+        state.request_logs_by_conversation(limit.unwrap_or(50), offset.unwrap_or(0));
     PagedRequestLogs { data, total }
 }
 
@@ -592,9 +609,7 @@ pub fn confirm_claude_code_integration(
 }
 
 #[tauri::command]
-pub fn get_claude_code_integration_installed(
-    state: tauri::State<'_, SharedState>,
-) -> bool {
+pub fn get_claude_code_integration_installed(state: tauri::State<'_, SharedState>) -> bool {
     state.claude_code_integration_installed()
 }
 
@@ -613,9 +628,7 @@ pub fn confirm_codex_integration(
 }
 
 #[tauri::command]
-pub fn get_codex_integration_installed(
-    state: tauri::State<'_, SharedState>,
-) -> bool {
+pub fn get_codex_integration_installed(state: tauri::State<'_, SharedState>) -> bool {
     state.codex_integration_installed()
 }
 
@@ -710,7 +723,9 @@ pub fn recalculate_costs(state: tauri::State<'_, SharedState>) -> AppResult<u64>
 }
 
 #[tauri::command]
-pub fn get_recalculate_preview(state: tauri::State<'_, SharedState>) -> AppResult<Vec<crate::models::CostRecalcPreviewItem>> {
+pub fn get_recalculate_preview(
+    state: tauri::State<'_, SharedState>,
+) -> AppResult<Vec<crate::models::CostRecalcPreviewItem>> {
     let mut items = state.recalculate_preview()?;
     let providers = state.list_providers();
     for item in &mut items {
@@ -770,7 +785,12 @@ pub fn upsert_model_definition(
             supports_vision: payload.supports_vision,
         };
 
-        if let Some(index) = config.model_registry.models.iter().position(|m| m.model_ref == model_ref) {
+        if let Some(index) = config
+            .model_registry
+            .models
+            .iter()
+            .position(|m| m.model_ref == model_ref)
+        {
             config.model_registry.models[index] = def.clone();
         } else {
             config.model_registry.models.push(def.clone());
@@ -781,10 +801,7 @@ pub fn upsert_model_definition(
 }
 
 #[tauri::command]
-pub fn delete_model_definition(
-    state: tauri::State<'_, SharedState>,
-    id: String,
-) -> AppResult<()> {
+pub fn delete_model_definition(state: tauri::State<'_, SharedState>, id: String) -> AppResult<()> {
     state.config.write(|config| {
         config.model_registry.models.retain(|m| m.model_ref != id);
         Ok(())
@@ -814,10 +831,7 @@ pub fn run_log_archive(state: tauri::State<'_, SharedState>) -> usize {
 }
 
 #[tauri::command]
-pub fn run_log_archive_before(
-    state: tauri::State<'_, SharedState>,
-    before: String,
-) -> usize {
+pub fn run_log_archive_before(state: tauri::State<'_, SharedState>, before: String) -> usize {
     state.archive_before(&before)
 }
 
@@ -830,7 +844,9 @@ pub fn get_db_size(state: tauri::State<'_, SharedState>) -> u64 {
 pub fn get_db_size_breakdown(
     state: tauri::State<'_, SharedState>,
 ) -> Result<crate::store::DbSizeBreakdown, String> {
-    state.db_size_breakdown().map_err(|e: crate::error::AppError| e.to_string())
+    state
+        .db_size_breakdown()
+        .map_err(|e: crate::error::AppError| e.to_string())
 }
 
 #[tauri::command]
@@ -838,19 +854,21 @@ pub fn compress_existing_details_batch(
     state: tauri::State<'_, SharedState>,
     batch_size: Option<usize>,
 ) -> Result<usize, String> {
-    state.compress_batch(batch_size.unwrap_or(200)).map_err(|e: crate::error::AppError| e.to_string())
+    state
+        .compress_batch(batch_size.unwrap_or(200))
+        .map_err(|e: crate::error::AppError| e.to_string())
 }
 
 #[tauri::command]
-pub fn compress_existing_details(
-    state: tauri::State<'_, SharedState>,
-) -> Result<usize, String> {
-    state.compress_all_uncompressed().map_err(|e: crate::error::AppError| e.to_string())
+pub fn compress_existing_details(state: tauri::State<'_, SharedState>) -> Result<usize, String> {
+    state
+        .compress_all_uncompressed()
+        .map_err(|e: crate::error::AppError| e.to_string())
 }
 
 #[tauri::command]
-pub fn vacuum_db(
-    state: tauri::State<'_, SharedState>,
-) -> Result<(), String> {
-    state.vacuum_db().map_err(|e: crate::error::AppError| e.to_string())
+pub fn vacuum_db(state: tauri::State<'_, SharedState>) -> Result<(), String> {
+    state
+        .vacuum_db()
+        .map_err(|e: crate::error::AppError| e.to_string())
 }

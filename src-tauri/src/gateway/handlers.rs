@@ -14,11 +14,10 @@ use crate::diagnostics;
 use crate::error::AppError;
 use crate::gateway::adapter::ir::ClientShape;
 use crate::gateway::adapter::pipeline;
-use crate::models::{BindSessionPayload, RequestLogEntry, ResolvedRoute};
+use crate::models::{RequestLogEntry, ResolvedRoute};
 use crate::state::SharedState;
 
 use super::context::route_context_from_headers;
-use super::log_capture;
 use super::models::{anthropic_discovery_model_list_from_config, openai_model_list_from_config};
 use super::proxy::ProxyMetrics;
 use super::response_log;
@@ -31,7 +30,6 @@ pub fn routes() -> Router<SharedState> {
         .route("/anthropic/v1/models", get(list_anthropic_models))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/responses", post(responses_create))
-        .route("/v1/routing/sessions", post(bind_routing_session))
         .route("/anthropic/v1/messages", post(anthropic_messages))
 }
 
@@ -58,29 +56,29 @@ struct DiagnosticsQuery {
 }
 
 async fn list_models(State(state): State<SharedState>) -> Result<impl IntoResponse, AppError> {
-    let config_snapshot = state.config.read(|c| c.clone());
-    let count = config_snapshot.providers.iter().filter(|p| p.enabled).count();
-    tracing::debug!(path = "/v1/models", providers = count, "model list requested");
-    Ok(axum::Json(openai_model_list_from_config(&config_snapshot)))
+    let list = state.config.read(|c| {
+        tracing::debug!(
+            path = "/v1/models",
+            providers = c.providers.iter().filter(|p| p.enabled).count(),
+            "model list requested"
+        );
+        openai_model_list_from_config(c)
+    });
+    Ok(axum::Json(list))
 }
 
 async fn list_anthropic_models(
     State(state): State<SharedState>,
 ) -> Result<impl IntoResponse, AppError> {
-    let config_snapshot = state.config.read(|c| c.clone());
-    let count = config_snapshot.providers.iter().filter(|p| p.enabled).count();
-    tracing::debug!(path = "/anthropic/v1/models", providers = count, "model list requested");
-    Ok(axum::Json(anthropic_discovery_model_list_from_config(
-        &config_snapshot,
-    )))
-}
-
-async fn bind_routing_session(
-    State(state): State<SharedState>,
-    axum::Json(payload): axum::Json<BindSessionPayload>,
-) -> impl IntoResponse {
-    state.bind_session_dir(&payload.session_id, &payload.project_dir);
-    axum::Json(serde_json::json!({ "ok": true }))
+    let list = state.config.read(|c| {
+        tracing::debug!(
+            path = "/anthropic/v1/models",
+            providers = c.providers.iter().filter(|p| p.enabled).count(),
+            "model list requested"
+        );
+        anthropic_discovery_model_list_from_config(c)
+    });
+    Ok(axum::Json(list))
 }
 
 async fn chat_completions(
@@ -88,67 +86,13 @@ async fn chat_completions(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Response, AppError> {
-    let started = Instant::now();
-    let ctx = route_context_from_headers(&headers, Some("codex"));
-    let (model, stream) = parse_openai_body(&body)?;
-    let (route, provider) = state.resolve_route(&ctx, &model)?;
-    let api_key = state.provider_api_key(&provider.id)?;
-    let raw_upstream = route
-        .upstream_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(route.model.as_str());
-    let mapped_model = state.resolve_upstream_model(&provider, raw_upstream);
-
-    tracing::debug!(
-        path = "/v1/chat/completions",
-        client = %ctx.client.as_deref().unwrap_or("-"),
-        session = %ctx.session_id.as_deref().unwrap_or("-"),
-        workspace = %ctx.workspace.as_deref().unwrap_or("-"),
-        provider = %provider.name,
-        public_model = %route.public_model.as_deref().unwrap_or("-"),
-        requested_model = %model,
-        mapped_model = %mapped_model,
-        stream,
-        "route resolved"
-    );
-
-    let mut parsed: Value = serde_json::from_slice(&body)?;
-    if mapped_model != model {
-        if let Some(obj) = parsed.as_object_mut() {
-            obj.insert("model".into(), Value::String(mapped_model.clone()));
-        }
-    }
-
-    let mut proxy_metrics = ProxyMetrics::default();
-    let client = state.http_client_for_provider(&provider);
-    let client = client.as_ref();
-    let result = pipeline::forward(
-        client,
+    proxy_messages(
+        state,
+        headers,
+        body,
         ClientShape::ChatCompletions,
-        &provider.protocol,
-        &provider.base_url,
-        &api_key,
-        &parsed,
-        &mapped_model,
-        stream,
-        Some(&mut proxy_metrics),
-    )
-    .await;
-
-    finish_request(
-        state.clone(),
-        started,
-        &route,
-        "POST",
+        "codex",
         "/v1/chat/completions",
-        Some(mapped_model),
-        Some(model),
-        stream,
-        &body,
-        result,
-        &proxy_metrics,
     )
     .await
 }
@@ -158,62 +102,13 @@ async fn responses_create(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Response, AppError> {
-    let started = Instant::now();
-    let ctx = route_context_from_headers(&headers, Some("codex"));
-    let (model, stream) = parse_responses_body(&body)?;
-    let (route, provider) = state.resolve_route(&ctx, &model)?;
-    let api_key = state.provider_api_key(&provider.id)?;
-    let raw_upstream = route
-        .upstream_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(route.model.as_str());
-    let mapped_model = state.resolve_upstream_model(&provider, raw_upstream);
-
-    tracing::debug!(
-        path = "/v1/responses",
-        client = %ctx.client.as_deref().unwrap_or("-"),
-        session = %ctx.session_id.as_deref().unwrap_or("-"),
-        workspace = %ctx.workspace.as_deref().unwrap_or("-"),
-        provider = %provider.name,
-        public_model = %route.public_model.as_deref().unwrap_or("-"),
-        requested_model = %model,
-        mapped_model = %mapped_model,
-        stream,
-        "route resolved"
-    );
-
-    let parsed: Value = serde_json::from_slice(&body)?;
-
-    let mut proxy_metrics = ProxyMetrics::default();
-    let client = state.http_client_for_provider(&provider);
-    let client = client.as_ref();
-    let result = pipeline::forward(
-        client,
+    proxy_messages(
+        state,
+        headers,
+        body,
         ClientShape::Responses,
-        &provider.protocol,
-        &provider.base_url,
-        &api_key,
-        &parsed,
-        &mapped_model,
-        stream,
-        Some(&mut proxy_metrics),
-    )
-    .await;
-
-    finish_request(
-        state.clone(),
-        started,
-        &route,
-        "POST",
+        "codex",
         "/v1/responses",
-        Some(mapped_model),
-        Some(model),
-        stream,
-        &body,
-        result,
-        &proxy_metrics,
     )
     .await
 }
@@ -223,45 +118,51 @@ async fn anthropic_messages(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Response, AppError> {
+    proxy_messages(
+        state,
+        headers,
+        body,
+        ClientShape::AnthropicMessages,
+        "claude-code",
+        "/anthropic/v1/messages",
+    )
+    .await
+}
+
+async fn proxy_messages(
+    state: SharedState,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+    shape: ClientShape,
+    inferred_client: &'static str,
+    path: &'static str,
+) -> Result<Response, AppError> {
     let started = Instant::now();
-    let ctx = route_context_from_headers(&headers, Some("claude-code"));
-    let (model, stream) = parse_anthropic_body(&body)?;
-    let (route, provider) = state.resolve_route(&ctx, &model)?;
+    let ctx = route_context_from_headers(&headers, Some(inferred_client));
+    let parsed: Value = serde_json::from_slice(&body)?;
+    let (requested_model, stream) = parse_request_meta(&parsed);
+    let (route, provider) = state.resolve_route(&ctx, &requested_model)?;
     let api_key = state.provider_api_key(&provider.id)?;
-    let raw_upstream = route
-        .upstream_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(route.model.as_str());
-    let mapped_model = state.resolve_upstream_model(&provider, raw_upstream);
+    let mapped_model = route.model.clone();
 
     tracing::debug!(
-        path = "/anthropic/v1/messages",
+        path,
         client = %ctx.client.as_deref().unwrap_or("-"),
         session = %ctx.session_id.as_deref().unwrap_or("-"),
         workspace = %ctx.workspace.as_deref().unwrap_or("-"),
         provider = %provider.name,
         public_model = %route.public_model.as_deref().unwrap_or("-"),
-        requested_model = %model,
+        requested_model = %requested_model,
         mapped_model = %mapped_model,
         stream,
         "route resolved"
     );
 
-    let mut parsed: Value = serde_json::from_slice(&body)?;
-    if mapped_model != model {
-        if let Some(obj) = parsed.as_object_mut() {
-            obj.insert("model".into(), Value::String(mapped_model.clone()));
-        }
-    }
-
     let mut proxy_metrics = ProxyMetrics::default();
     let client = state.http_client_for_provider(&provider);
-    let client = client.as_ref();
     let result = pipeline::forward(
-        client,
-        ClientShape::AnthropicMessages,
+        client.as_ref(),
+        shape,
         &provider.protocol,
         &provider.base_url,
         &api_key,
@@ -273,15 +174,15 @@ async fn anthropic_messages(
     .await;
 
     finish_request(
-        state.clone(),
+        state,
         started,
-        &route,
+        route,
         "POST",
-        "/anthropic/v1/messages",
+        path,
         Some(mapped_model),
-        Some(model),
+        Some(requested_model),
         stream,
-        &body,
+        parsed,
         result,
         &proxy_metrics,
     )
@@ -291,28 +192,46 @@ async fn anthropic_messages(
 async fn finish_request(
     state: SharedState,
     started: Instant,
-    route: &ResolvedRoute,
-    method: &str,
-    path: &str,
+    route: ResolvedRoute,
+    method: &'static str,
+    path: &'static str,
     model: Option<String>,
     requested_model: Option<String>,
     stream: bool,
-    request_body: &[u8],
+    request_body: Value,
     result: Result<Response, AppError>,
     proxy_metrics: &ProxyMetrics,
 ) -> Result<Response, AppError> {
     let latency_ms = started.elapsed().as_millis() as u64;
-    let mut detail = log_capture::capture_request(path, request_body, route);
 
     match result {
         Ok(response) => {
             let status = response.status().as_u16();
-            let entry = build_log_entry(route, method, path, model, requested_model, status, latency_ms, None, &detail, proxy_metrics);
-            response_log::wrap_logged_response(state, entry, &mut detail, path, stream, response).await
+            let entry = build_log_entry(
+                &route,
+                method,
+                path,
+                model,
+                requested_model,
+                status,
+                latency_ms,
+                None,
+                proxy_metrics,
+            );
+            response_log::wrap_logged_response(
+                state,
+                entry,
+                route,
+                request_body,
+                path,
+                stream,
+                response,
+            )
+            .await
         }
         Err(err) => {
             let entry = build_log_entry(
-                route,
+                &route,
                 method,
                 path,
                 model,
@@ -320,10 +239,9 @@ async fn finish_request(
                 500,
                 latency_ms,
                 Some(err.to_string()),
-                &detail,
                 proxy_metrics,
             );
-            state.append_log(entry, detail);
+            response_log::persist_failed_request(state, entry, route, request_body, path);
             Err(err)
         }
     }
@@ -338,7 +256,6 @@ fn build_log_entry(
     status: u16,
     latency_ms: u64,
     error: Option<String>,
-    detail: &crate::models::RequestLogDetailPayload,
     proxy_metrics: &ProxyMetrics,
 ) -> RequestLogEntry {
     let outcome = if error.is_some() {
@@ -368,20 +285,19 @@ fn build_log_entry(
         cache_read_tokens: None,
         cache_write_tokens: None,
         estimated_cost_usd: None,
-        conversation_key: detail.analysis.conversation_key.clone(),
+        conversation_key: None,
         client_session_id: route.client_session_id.clone(),
         thread_id: route.thread_id.clone(),
-        message_count: detail.analysis.message_count,
-        turn_number: detail.analysis.turn_number,
-        is_multi_turn: detail.analysis.is_multi_turn,
+        message_count: 0,
+        turn_number: 0,
+        is_multi_turn: false,
         upstream_connect_ms: Some(proxy_metrics.upstream_connect_ms),
-        ttft_ms: None, // set by wrap_streaming_response background task for streaming
+        ttft_ms: None,
         detail_present: true,
     }
 }
 
-fn parse_openai_body(body: &[u8]) -> Result<(String, bool), AppError> {
-    let value: Value = serde_json::from_slice(body)?;
+fn parse_request_meta(value: &Value) -> (String, bool) {
     let model = value
         .get("model")
         .and_then(|v| v.as_str())
@@ -391,33 +307,5 @@ fn parse_openai_body(body: &[u8]) -> Result<(String, bool), AppError> {
         .get("stream")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    Ok((model, stream))
-}
-
-fn parse_responses_body(body: &[u8]) -> Result<(String, bool), AppError> {
-    let value: Value = serde_json::from_slice(body)?;
-    let model = value
-        .get("model")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
-        .to_string();
-    let stream = value
-        .get("stream")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    Ok((model, stream))
-}
-
-fn parse_anthropic_body(body: &[u8]) -> Result<(String, bool), AppError> {
-    let value: Value = serde_json::from_slice(body)?;
-    let model = value
-        .get("model")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
-        .to_string();
-    let stream = value
-        .get("stream")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    Ok((model, stream))
+    (model, stream)
 }

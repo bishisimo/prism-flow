@@ -7,8 +7,8 @@ use super::sse::{
     SseBuffer, SseDataLine,
 };
 use super::{
-    finish_from_anthropic, finish_from_openai, finish_to_anthropic, finish_to_openai, StreamDecoder,
-    StreamEncoder,
+    finish_from_anthropic, finish_from_openai, finish_to_anthropic, finish_to_openai,
+    StreamDecoder, StreamEncoder,
 };
 
 /// OpenAI Chat Completions SSE → StreamEvent。
@@ -811,11 +811,15 @@ impl ResponsesStreamDecoder {
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
                             .to_string();
-                        let index = *self.tool_id_to_index.entry(call_id.clone()).or_insert_with(|| {
-                            let idx = self.next_tool_index;
-                            self.next_tool_index += 1;
-                            idx
-                        });
+                        let index =
+                            *self
+                                .tool_id_to_index
+                                .entry(call_id.clone())
+                                .or_insert_with(|| {
+                                    let idx = self.next_tool_index;
+                                    self.next_tool_index += 1;
+                                    idx
+                                });
                         out.push(StreamEvent::ToolCallStart {
                             index,
                             id: call_id,
@@ -830,14 +834,10 @@ impl ResponsesStreamDecoder {
             }
             "response.function_call_arguments.delta" => {
                 let item_id = event.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
-                let index = self
-                    .tool_id_to_index
-                    .get(item_id)
-                    .copied()
-                    .or_else(|| {
-                        // call_id 可能与 item_id 不同；用下一个索引兜底
-                        None
-                    });
+                let index = self.tool_id_to_index.get(item_id).copied().or_else(|| {
+                    // call_id 可能与 item_id 不同；用下一个索引兜底
+                    None
+                });
                 if let Some(index) = index {
                     if let Some(delta) = event.get("delta").and_then(|v| v.as_str()) {
                         out.push(StreamEvent::ToolCallArgumentsDelta {

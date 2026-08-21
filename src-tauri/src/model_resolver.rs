@@ -68,9 +68,8 @@ fn resolve_proxy_id(
     let trimmed = requested_model.trim();
 
     if trimmed.is_empty() || trimmed == "unknown" {
-        let proxy_id = facade_default_proxy(config, client).ok_or_else(|| {
-            AppError::Message("未指定模型，且无默认模型代理".into())
-        })?;
+        let proxy_id = facade_default_proxy(config, client)
+            .ok_or_else(|| AppError::Message("未指定模型，且无默认模型代理".into()))?;
         return Ok((proxy_id, None));
     }
 
@@ -113,18 +112,19 @@ fn pick_candidate(
     proxy_id: &str,
     client_model: Option<String>,
 ) -> AppResult<ModelResolution> {
-    let proxy = find_model_proxy(config, proxy_id).ok_or_else(|| {
-        AppError::Message(format!("模型代理 '{proxy_id}' 不存在或未启用"))
-    })?;
+    let proxy = find_model_proxy(config, proxy_id)
+        .ok_or_else(|| AppError::Message(format!("模型代理 '{proxy_id}' 不存在或未启用")))?;
 
     let mut candidates = proxy.candidates.clone();
     candidates.sort_by_key(|c| c.priority);
 
-    if let Some(resolution) = first_usable_candidate(config, proxy_id, &candidates, &client_model, true)
+    if let Some(resolution) =
+        first_usable_candidate(config, proxy_id, &candidates, &client_model, true)
     {
         return Ok(resolution);
     }
-    if let Some(resolution) = first_usable_candidate(config, proxy_id, &candidates, &client_model, false)
+    if let Some(resolution) =
+        first_usable_candidate(config, proxy_id, &candidates, &client_model, false)
     {
         return Ok(resolution);
     }
@@ -147,7 +147,10 @@ fn first_usable_candidate(
     require_key: bool,
 ) -> Option<ModelResolution> {
     for candidate in candidates {
-        let Some(provider) = config.providers.iter().find(|p| p.id == candidate.provider_id)
+        let Some(provider) = config
+            .providers
+            .iter()
+            .find(|p| p.id == candidate.provider_id)
         else {
             continue;
         };
@@ -187,20 +190,24 @@ fn passthrough_resolution(provider: &Provider, model: &str, upstream: &str) -> M
 }
 
 fn resolve_passthrough(config: &AppConfig, model: &str) -> AppResult<ModelResolution> {
-    let keyed: Vec<&Provider> = config.providers.iter().filter(|p| provider_usable(p)).collect();
+    let keyed: Vec<&Provider> = config
+        .providers
+        .iter()
+        .filter(|p| provider_usable(p))
+        .collect();
     let enabled: Vec<&Provider> = if keyed.is_empty() {
-        config.providers.iter().filter(|p| provider_enabled(p)).collect()
+        config
+            .providers
+            .iter()
+            .filter(|p| provider_enabled(p))
+            .collect()
     } else {
         keyed
     };
 
     for provider in &enabled {
         if let Some(alias) = provider.models.iter().find(|alias| {
-            alias.registry_id == model
-                || alias
-                    .matchable_names(&config.model_registry)
-                    .iter()
-                    .any(|name| name == model)
+            alias.registry_id == model || alias.matches_name(model, &config.model_registry)
         }) {
             return Ok(passthrough_resolution(
                 provider,

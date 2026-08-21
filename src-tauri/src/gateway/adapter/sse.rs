@@ -1,32 +1,42 @@
 /// SSE 帧解析与格式化工具。
 pub struct SseBuffer {
-    pending: String,
+    buf: Vec<u8>,
+    start: usize,
 }
 
 impl Default for SseBuffer {
     fn default() -> Self {
         Self {
-            pending: String::new(),
+            buf: Vec::new(),
+            start: 0,
         }
     }
 }
 
 impl SseBuffer {
     pub fn push(&mut self, chunk: &[u8]) -> Vec<SseDataLine> {
-        self.pending.push_str(&String::from_utf8_lossy(chunk));
+        self.buf.extend_from_slice(chunk);
         let mut lines = Vec::new();
 
-        while let Some(pos) = self.pending.find('\n') {
-            let mut line = self.pending.drain(..=pos).collect::<String>();
-            if line.ends_with('\n') {
-                line.pop();
+        loop {
+            let rest = &self.buf[self.start..];
+            let Some(pos) = rest.iter().position(|&b| b == b'\n') else {
+                break;
+            };
+            let mut line_bytes = &rest[..pos];
+            if line_bytes.ends_with(&[b'\r']) {
+                line_bytes = &line_bytes[..line_bytes.len() - 1];
             }
-            if line.ends_with('\r') {
-                line.pop();
-            }
+            let line = String::from_utf8_lossy(line_bytes);
             if let Some(data) = parse_data_line(&line) {
                 lines.push(data);
             }
+            self.start += pos + 1;
+        }
+
+        if self.start > 0 {
+            self.buf.drain(..self.start);
+            self.start = 0;
         }
 
         lines
@@ -34,10 +44,15 @@ impl SseBuffer {
 
     pub fn finish(&mut self) -> Vec<SseDataLine> {
         let mut lines = Vec::new();
-        if let Some(data) = parse_data_line(self.pending.trim()) {
-            lines.push(data);
+        if self.start < self.buf.len() {
+            let rest = &self.buf[self.start..];
+            let line = String::from_utf8_lossy(rest);
+            if let Some(data) = parse_data_line(line.trim()) {
+                lines.push(data);
+            }
         }
-        self.pending.clear();
+        self.buf.clear();
+        self.start = 0;
         lines
     }
 }

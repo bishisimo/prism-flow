@@ -4,21 +4,29 @@ use chrono::Utc;
 use reqwest::Client;
 
 use crate::error::AppResult;
-use crate::models::{
-    Provider, RouteContext, SelfCheckCommand, SelfCheckItem, SelfCheckReport,
-};
+use crate::models::{Provider, RouteContext, SelfCheckCommand, SelfCheckItem, SelfCheckReport};
 use crate::state::SharedState;
 
-pub async fn run_self_check(state: &SharedState, include_upstream: bool) -> AppResult<SelfCheckReport> {
+pub async fn run_self_check(
+    state: &SharedState,
+    include_upstream: bool,
+) -> AppResult<SelfCheckReport> {
     let gateway = state.gateway_status();
     let mut checks = Vec::new();
 
     checks.push(check_gateway_running(gateway.running));
 
     if gateway.running {
-        checks.push(check_http_get("health", "GET /health", &format!("{}/health", gateway.url)).await);
         checks.push(
-            check_http_get("models", "GET /v1/models", &format!("{}/v1/models", gateway.url)).await,
+            check_http_get("health", "GET /health", &format!("{}/health", gateway.url)).await,
+        );
+        checks.push(
+            check_http_get(
+                "models",
+                "GET /v1/models",
+                &format!("{}/v1/models", gateway.url),
+            )
+            .await,
         );
     } else {
         checks.push(SelfCheckItem {
@@ -223,7 +231,13 @@ async fn check_providers_upstream(state: &SharedState) -> Vec<SelfCheckItem> {
         let started = Instant::now();
         let item = match state.provider_api_key(&provider.id) {
             Ok(api_key) => {
-                let outcome = probe_provider_upstream(provider, &api_key, false, state.http_client_for_provider(provider).as_ref()).await;
+                let outcome = probe_provider_upstream(
+                    provider,
+                    &api_key,
+                    false,
+                    state.http_client_for_provider(provider).as_ref(),
+                )
+                .await;
                 SelfCheckItem {
                     id: format!("provider_upstream:{}", provider.id),
                     name: format!("上游连通 · {}", provider.name),

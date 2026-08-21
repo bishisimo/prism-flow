@@ -7,21 +7,6 @@ use parking_lot::RwLock;
 use reqwest::Client;
 use tauri::{AppHandle, Emitter};
 
-/// 将路径解析到最近的 git 仓库根目录。如果不在 git 仓库中，返回 None。
-pub fn resolve_git_root(path: &str) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .args(["-C", path, "rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    if output.status.success() {
-        let root = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !root.is_empty() {
-            return Some(root);
-        }
-    }
-    None
-}
-
 use crate::error::{AppError, AppResult};
 use crate::gateway::GatewayHandle;
 use crate::models::{
@@ -45,44 +30,38 @@ pub struct AppState {
     pub config: ConfigStore,
     pub logs: LogStore,
     pub gateway: GatewayHandle,
-    pub http_client: Client,
+    pub http_client: Arc<Client>,
     /// 按 proxy_url 缓存的带代理 HTTP 客户端。
     proxy_clients: RwLock<HashMap<String, Arc<Client>>>,
+    /// Provider API Key 的进程内缓存；写入/删除密钥时失效。
+    api_key_cache: RwLock<HashMap<String, String>>,
     log_writer: Sender<(RequestLogEntry, crate::models::RequestLogDetailPayload)>,
     pub app_handle: RwLock<Option<AppHandle>>,
-    /// Claude Code session_id → 当前项目目录（由 CC Hook 上报，启动时从 DB 恢复）
-    pub session_dirs: RwLock<HashMap<String, String>>,
-    /// 客户端会话 session_id → 首次命中的 provider_id（遗留，选路已不再使用）
-    #[allow(dead_code)]
-    pub session_provider_bindings: RwLock<HashMap<String, String>>,
     filter_reloader: Arc<dyn crate::FilterReloader>,
     pub debug_log_buffer: Arc<crate::debug_log::DebugLogBuffer>,
 }
 
 impl AppState {
-    pub fn new(config_path: std::path::PathBuf, db_path: std::path::PathBuf, filter_reloader: Arc<dyn crate::FilterReloader>, debug_log_buffer: Arc<crate::debug_log::DebugLogBuffer>) -> AppResult<Self> {
+    pub fn new(
+        config_path: std::path::PathBuf,
+        db_path: std::path::PathBuf,
+        filter_reloader: Arc<dyn crate::FilterReloader>,
+        debug_log_buffer: Arc<crate::debug_log::DebugLogBuffer>,
+    ) -> AppResult<Self> {
         let config = ConfigStore::load(config_path)?;
         // Log any invalid registry references
-        let invalid = config.read(|c| {
-            c.model_registry.validate_references(&c.providers)
-        });
+        let invalid = config.read(|c| c.model_registry.validate_references(&c.providers));
         if !invalid.is_empty() {
             tracing::warn!("Invalid model registry references: {invalid:?}");
         }
         let logs = LogStore::open(db_path)?;
-        let session_dirs = logs.load_session_dirs().unwrap_or_else(|err| {
-            tracing::warn!("Failed to restore session dirs from database: {err}");
-            HashMap::new()
-        });
-        let session_provider_bindings = logs.load_session_provider_bindings().unwrap_or_else(|err| {
-            tracing::warn!("Failed to restore session provider bindings from database: {err}");
-            HashMap::new()
-        });
-        let http_client = Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(600))
-            .build()
-            .expect("failed to build HTTP client");
+        let http_client = Arc::new(
+            Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(600))
+                .build()
+                .expect("failed to build HTTP client"),
+        );
         let (tx, rx) = std::sync::mpsc::channel();
         {
             let logs = logs.clone();
@@ -103,10 +82,9 @@ impl AppState {
             gateway: GatewayHandle::new(),
             http_client,
             proxy_clients: RwLock::new(HashMap::new()),
+            api_key_cache: RwLock::new(HashMap::new()),
             log_writer: tx,
             app_handle: RwLock::new(None),
-            session_dirs: RwLock::new(session_dirs),
-            session_provider_bindings: RwLock::new(session_provider_bindings),
             filter_reloader,
             debug_log_buffer,
         })
@@ -131,11 +109,11 @@ impl AppState {
     /// 根据 Provider 的 proxy_url 返回对应的 HTTP 客户端；无代理时返回全局客户端。
     pub fn http_client_for_provider(&self, provider: &crate::models::Provider) -> Arc<Client> {
         let Some(ref proxy_url) = provider.proxy_url else {
-            return Arc::new(self.http_client.clone());
+            return self.http_client.clone();
         };
         let proxy_url = proxy_url.trim();
         if proxy_url.is_empty() {
-            return Arc::new(self.http_client.clone());
+            return self.http_client.clone();
         }
         // 快速读路径：缓存命中
         {
@@ -161,13 +139,13 @@ impl AppState {
                     }
                     Err(err) => {
                         tracing::warn!("Failed to build proxy client for {proxy_url}: {err}");
-                        Arc::new(self.http_client.clone())
+                        self.http_client.clone()
                     }
                 }
             }
             Err(err) => {
                 tracing::warn!("Invalid proxy URL {proxy_url}: {err}");
-                Arc::new(self.http_client.clone())
+                self.http_client.clone()
             }
         }
     }
@@ -260,9 +238,7 @@ impl AppState {
                     continue;
                 }
                 let proxy_id = entry.proxy_id.trim().to_string();
-                if !proxy_id.is_empty()
-                    && !config.model_proxies.iter().any(|p| p.id == proxy_id)
-                {
+                if !proxy_id.is_empty() && !config.model_proxies.iter().any(|p| p.id == proxy_id) {
                     return Err(AppError::Message(format!(
                         "绑定的模型代理不存在: {proxy_id}"
                     )));
@@ -385,78 +361,83 @@ impl AppState {
         });
     }
 
-    pub fn bind_session_dir(&self, session_id: &str, project_dir: &str) {
-        let session_id = session_id.trim();
-        let project_dir = project_dir.trim();
-        if session_id.is_empty() || project_dir.is_empty() {
-            return;
-        }
-        // 解析到 git 根目录：src-tauri/ → 实际项目根目录
-        let resolved = resolve_git_root(project_dir).unwrap_or_else(|| project_dir.to_string());
-        let mut dirs = self.session_dirs.write();
-        // 已有有效路径时，不允许被覆盖为空
-        if dirs.contains_key(session_id) && resolved.is_empty() {
-            return;
-        }
-        dirs.insert(session_id.to_string(), resolved);
-    }
-
-    pub fn session_project_dir(&self, session_id: &str) -> Option<String> {
-        self.session_dirs.read().get(session_id).cloned()
-    }
-
     pub fn resolve_route(
         &self,
         ctx: &RouteContext,
         requested_model: &str,
     ) -> AppResult<(ResolvedRoute, Provider)> {
-        let mut ctx = ctx.clone();
-        // workspace 仅作观测标签：可从 session 反查，不参与选路
-        if ctx.workspace.is_none() {
-            if let Some(session_id) = ctx.session_id.as_deref() {
-                ctx.workspace = self.session_project_dir(session_id);
-            }
-        }
+        self.config.read(|c| {
+            let resolution = crate::model_resolver::resolve_model_route(
+                c,
+                ctx.client.as_deref(),
+                requested_model,
+            )?;
+            let provider = c
+                .providers
+                .iter()
+                .find(|p| p.id == resolution.provider_id)
+                .cloned()
+                .ok_or_else(|| {
+                    AppError::Message(format!("Provider not found: {}", resolution.provider_id))
+                })?;
+            let raw_upstream = {
+                let trimmed = resolution.upstream_model.trim();
+                if trimmed.is_empty() {
+                    requested_model
+                } else {
+                    trimmed
+                }
+            };
+            let mapped =
+                Self::resolve_provider_upstream_model(&provider, &c.model_registry, raw_upstream);
 
-        let resolution = self.config.read(|c| {
-            crate::model_resolver::resolve_model_route(c, ctx.client.as_deref(), requested_model)
-        })?;
+            tracing::debug!(
+                proxy_id = %resolution.proxy_id,
+                client_model = %resolution.client_model.as_deref().unwrap_or("-"),
+                provider = %resolution.provider_id,
+                upstream = %mapped,
+                candidates = resolution.candidates_considered.len(),
+                "model-proxy route resolved"
+            );
 
-        tracing::debug!(
-            proxy_id = %resolution.proxy_id,
-            client_model = %resolution.client_model.as_deref().unwrap_or("-"),
-            provider = %resolution.provider_id,
-            upstream = %resolution.upstream_model,
-            candidates = resolution.candidates_considered.len(),
-            "model-proxy route resolved"
-        );
-
-        let route = ResolvedRoute {
-            provider_id: resolution.provider_id.clone(),
-            model: resolution.upstream_model.clone(),
-            workspace: ctx.workspace.clone(),
-            client: ctx.client.clone(),
-            client_session_id: ctx.session_id.clone(),
-            thread_id: ctx.thread_id.clone(),
-            public_model: Some(resolution.public_id.clone()),
-            proxy_id: Some(resolution.proxy_id.clone()),
-            client_model: resolution.client_model.clone(),
-            upstream_model: Some(resolution.upstream_model.clone()),
-        };
-
-        let provider = self.get_provider(&route.provider_id)?;
-        Ok((route, provider))
+            let route = ResolvedRoute {
+                provider_id: resolution.provider_id.clone(),
+                model: mapped.clone(),
+                workspace: ctx.workspace.clone(),
+                client: ctx.client.clone(),
+                client_session_id: ctx.session_id.clone(),
+                thread_id: ctx.thread_id.clone(),
+                public_model: Some(resolution.public_id.clone()),
+                proxy_id: Some(resolution.proxy_id.clone()),
+                client_model: resolution.client_model.clone(),
+                upstream_model: Some(mapped),
+            };
+            Ok((route, provider))
+        })
     }
 
     pub fn provider_api_key(&self, provider_id: &str) -> AppResult<String> {
-        SecretStore::get_api_key(provider_id)
+        {
+            let cache = self.api_key_cache.read();
+            if let Some(key) = cache.get(provider_id) {
+                return Ok(key.clone());
+            }
+        }
+        let key = SecretStore::get_api_key(provider_id)?;
+        self.api_key_cache
+            .write()
+            .insert(provider_id.to_string(), key.clone());
+        Ok(key)
     }
 
-    /// 将路由候选上的型号解析为该 Provider 真正发给上游的 ID。
-    /// 库存名、Claude Code 门面名（claude-sonnet 等）会落到对应 alias；无法识别时保持原值。
-    pub fn resolve_upstream_model(&self, provider: &Provider, requested: &str) -> String {
-        let registry = self.config.read(|c| c.model_registry.clone());
-        Self::resolve_provider_upstream_model(provider, &registry, requested)
+    pub fn remember_api_key(&self, provider_id: &str, api_key: &str) {
+        self.api_key_cache
+            .write()
+            .insert(provider_id.to_string(), api_key.to_string());
+    }
+
+    pub fn forget_api_key(&self, provider_id: &str) {
+        self.api_key_cache.write().remove(provider_id);
     }
 
     fn resolve_provider_upstream_model(
@@ -485,14 +466,8 @@ impl AppState {
         registry: &crate::models::ModelRegistry,
     ) -> Option<String> {
         for alias in &provider.models {
-            let names = alias.matchable_names(registry);
-            if names.iter().any(|n| n == requested) {
+            if alias.matches_name(requested, registry) {
                 return Some(alias.effective_upstream_id(registry).to_string());
-            }
-            if let Some(tier) = &alias.tier {
-                if requested == tier.as_str() {
-                    return Some(alias.effective_upstream_id(registry).to_string());
-                }
             }
         }
         None
@@ -510,11 +485,15 @@ impl AppState {
             .map(|m| m.effective_upstream_id(registry).to_string())
     }
 
-    pub fn install_claude_code_integration(&self) -> AppResult<crate::cc_integration::CcIntegrationResult> {
+    pub fn install_claude_code_integration(
+        &self,
+    ) -> AppResult<crate::cc_integration::CcIntegrationResult> {
         crate::cc_integration::install_global_claude_code(&self.gateway_status().url)
     }
 
-    pub fn confirm_claude_code_integration(&self) -> AppResult<crate::cc_integration::CcIntegrationResult> {
+    pub fn confirm_claude_code_integration(
+        &self,
+    ) -> AppResult<crate::cc_integration::CcIntegrationResult> {
         crate::cc_integration::confirm_install_global_claude_code(&self.gateway_status().url)
     }
 
@@ -522,11 +501,15 @@ impl AppState {
         crate::cc_integration::is_global_integration_installed()
     }
 
-    pub fn install_codex_integration(&self) -> AppResult<crate::codex_integration::CodexIntegrationResult> {
+    pub fn install_codex_integration(
+        &self,
+    ) -> AppResult<crate::codex_integration::CodexIntegrationResult> {
         crate::codex_integration::install_codex_integration(&self.gateway_status().url)
     }
 
-    pub fn confirm_codex_integration(&self) -> AppResult<crate::codex_integration::CodexIntegrationResult> {
+    pub fn confirm_codex_integration(
+        &self,
+    ) -> AppResult<crate::codex_integration::CodexIntegrationResult> {
         crate::codex_integration::confirm_install_codex_integration(&self.gateway_status().url)
     }
 
@@ -534,11 +517,18 @@ impl AppState {
         crate::codex_integration::is_codex_integration_installed(&self.gateway_status().url)
     }
 
-    pub fn append_log(&self, mut entry: RequestLogEntry, detail: crate::models::RequestLogDetailPayload) {
-        let (providers, registry) = self.config.read(|config| {
-            (config.providers.clone(), config.model_registry.clone())
+    pub fn append_log(
+        &self,
+        mut entry: RequestLogEntry,
+        detail: crate::models::RequestLogDetailPayload,
+    ) {
+        self.config.read(|config| {
+            crate::pricing::apply_estimated_cost(
+                &mut entry,
+                &config.providers,
+                &config.model_registry,
+            );
         });
-        crate::pricing::apply_estimated_cost(&mut entry, &providers, &registry);
 
         if let Err(err) = self.log_writer.send((entry.clone(), detail)) {
             tracing::error!("Failed to enqueue request log: {err}");
@@ -598,22 +588,29 @@ impl AppState {
 
     /// 按对话（conversation_key）分页请求日志。
     /// count 返回的是对话数而非条目数。
-    pub fn request_logs_by_conversation(&self, limit: usize, offset: usize) -> (Vec<RequestLogEntry>, i64) {
+    pub fn request_logs_by_conversation(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> (Vec<RequestLogEntry>, i64) {
         let count = self.logs.count_conversations().unwrap_or_else(|err| {
             tracing::error!("Failed to count conversations: {err}");
             0
         });
-        let logs = self.logs.list_conversation_entries(limit, offset).unwrap_or_else(|err| {
-            tracing::error!("Failed to read conversation entries: {err}");
-            Vec::new()
-        });
+        let logs = self
+            .logs
+            .list_conversation_entries(limit, offset)
+            .unwrap_or_else(|err| {
+                tracing::error!("Failed to read conversation entries: {err}");
+                Vec::new()
+            });
         (logs, count)
     }
 
     pub fn recalculate_costs(&self) -> AppResult<u64> {
-        let (providers, registry) = self.config.read(|config| {
-            (config.providers.clone(), config.model_registry.clone())
-        });
+        let (providers, registry) = self
+            .config
+            .read(|config| (config.providers.clone(), config.model_registry.clone()));
         self.logs.recalculate_all_costs(&providers, &registry)
     }
 
@@ -637,21 +634,30 @@ impl AppState {
                 tracing::error!("Failed to read request logs for usage summary: {err}");
                 Vec::new()
             });
-        let (providers, registry) = self.config.read(|config| {
-            (config.providers.clone(), config.model_registry.clone())
-        });
-        let mut summary =
-            usage::summarize_logs_with_granularity(&logs, &providers, &registry, query.granularity, query.start.as_deref(), query.end.as_deref());
+        let (providers, registry) = self
+            .config
+            .read(|config| (config.providers.clone(), config.model_registry.clone()));
+        let mut summary = usage::summarize_logs_with_granularity(
+            &logs,
+            &providers,
+            &registry,
+            query.granularity,
+            query.start.as_deref(),
+            query.end.as_deref(),
+        );
         summary.range_start = query.start;
         summary.range_end = query.end;
         summary.filtered_provider_id = query.provider_id;
         summary
     }
 
-    pub fn list_client_session_overviews(&self, limit: usize) -> AppResult<Vec<crate::models::ClientSessionOverview>> {
-        let (providers, registry) = self.config.read(|config| {
-            (config.providers.clone(), config.model_registry.clone())
-        });
+    pub fn list_client_session_overviews(
+        &self,
+        limit: usize,
+    ) -> AppResult<Vec<crate::models::ClientSessionOverview>> {
+        let (providers, registry) = self
+            .config
+            .read(|config| (config.providers.clone(), config.model_registry.clone()));
         sessions::list_client_session_overviews(&self.logs, &providers, &registry, limit)
     }
 
