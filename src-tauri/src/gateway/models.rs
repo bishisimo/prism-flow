@@ -94,7 +94,7 @@ pub fn openai_model_list_from_config(config: &AppConfig) -> Value {
     json!({ "object": "list", "data": data })
 }
 
-/// Claude Code Gateway 模型发现：优先列出 claude-code 门面。
+/// Claude Code Gateway 模型发现：只列出已绑定的 claude-code 门面，不回退到库存。
 pub fn anthropic_discovery_model_list_from_config(config: &AppConfig) -> Value {
     let mut seen = HashSet::new();
     let mut data = Vec::new();
@@ -105,6 +105,9 @@ pub fn anthropic_discovery_model_list_from_config(config: &AppConfig) -> Value {
         .find(|m| m.client == "claude-code")
     {
         for entry in map.entries.iter().filter(|e| e.published) {
+            if entry.proxy_id.trim().is_empty() {
+                continue;
+            }
             if !seen.insert(entry.client_model.clone()) {
                 continue;
             }
@@ -130,11 +133,7 @@ pub fn anthropic_discovery_model_list_from_config(config: &AppConfig) -> Value {
         }
     }
 
-    if !data.is_empty() {
-        return json!({ "object": "list", "data": data });
-    }
-
-    anthropic_discovery_model_list(&config.providers, &config.model_registry)
+    json!({ "object": "list", "data": data })
 }
 
 /// Claude Code Gateway 模型发现：ID 须以 `claude` 或 `anthropic` 开头。
@@ -364,5 +363,46 @@ mod tests {
         let list = openai_model_list_from_config(&config);
         let data = list.get("data").and_then(|v| v.as_array()).unwrap();
         assert!(data.is_empty());
+    }
+
+    #[test]
+    fn claude_list_does_not_fallback_to_inventory() {
+        use crate::models::{AppConfig, ClientModelMap, ModelProxy};
+
+        let config = AppConfig {
+            model_proxies: vec![ModelProxy {
+                id: "deepseek-chat".into(),
+                display_name: "DeepSeek".into(),
+                enabled: true,
+                candidates: vec![],
+            }],
+            client_model_maps: vec![ClientModelMap {
+                client: "claude-code".into(),
+                entries: vec![],
+            }],
+            providers: vec![Provider {
+                id: "ds".into(),
+                name: "DS".into(),
+                protocol: ProviderProtocol::AnthropicCompatible,
+                base_url: "https://api.example.com".into(),
+                models: vec![make_alias("deepseek-chat", Some(ClaudeModelTier::Sonnet))],
+                capabilities: ProviderCapabilities::default(),
+                enabled: true,
+                has_api_key: true,
+                proxy_url: None,
+                channel_kind: None,
+                allow_passthrough: false,
+                openai_upstream_api: None,
+            }],
+            ..AppConfig::default()
+        };
+
+        let list = anthropic_discovery_model_list_from_config(&config);
+        let data = list.get("data").and_then(|v| v.as_array()).unwrap();
+        assert!(data.is_empty());
+
+        let inventory = anthropic_discovery_model_list(&config.providers, &config.model_registry);
+        let inventory_data = inventory.get("data").and_then(|v| v.as_array()).unwrap();
+        assert_eq!(inventory_data.len(), 1);
     }
 }

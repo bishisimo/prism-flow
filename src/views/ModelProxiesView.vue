@@ -147,29 +147,6 @@ async function refresh() {
       ensureMapLocal(b.id);
     }
 
-    // 内置客户端空门面时自动落盘默认槽位
-    for (const b of BUILTIN_CLIENTS) {
-      const map = maps.value.find((m) => m.client === b.id);
-      const preset = CLIENT_MODEL_PRESETS[b.id];
-      if (map && preset && map.entries.length === 0) {
-        const entries: ClientModelEntry[] = preset.map((name, i) => ({
-          client_model: name,
-          proxy_id: proxyList.some((p) => p.enabled && p.id === name) ? name : "",
-          published: true,
-          is_default: i === 0,
-        }));
-        try {
-          const saved = await api.upsertClientModelMap({ client: b.id, entries });
-          const idx = maps.value.findIndex((m) => m.client === saved.client);
-          if (idx >= 0) maps.value[idx] = saved;
-          else maps.value.push(saved);
-        } catch {
-          // 保持本地预设展示，下一次操作再落盘
-          map.entries = entries;
-        }
-      }
-    }
-
     if (!selectedClient.value || !clientList.value.includes(selectedClient.value)) {
       selectClient(clientList.value[0] ?? "codex");
     } else if (selectedModel.value) {
@@ -369,7 +346,7 @@ onMounted(refresh);
   </div>
 
   <p class="hint-text">
-    为客户端配置可见模型名，再绑定到真实路由（Provider + 上游型号）。Codex 默认只有 GPT 系名字；Claude Code 默认是 Claude 发现名。
+    默认不向客户端暴露任何模型名；未绑定的请求会把模型名原样透传到可用渠道。只有需要改名（例如把 Codex 的 gpt-5 指到真实上游）时，再添加可见名并绑定路由。
   </p>
 
   <div v-if="loading" class="empty">加载中…</div>
@@ -507,7 +484,7 @@ onMounted(refresh);
         </div>
 
         <p v-if="!enabledProxies.length" class="pane-empty">
-          还没有可用路由。Provider 发布模型后会自动生成；也可
+          还没有可用路由。Provider 库存会自动生成；也可
           <button class="linkish" type="button" @click="nav.openModelProxyCreate()">手动新建</button>。
         </p>
 

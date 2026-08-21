@@ -23,8 +23,16 @@ fn provider_usable(provider: &Provider) -> bool {
     provider.enabled && provider.has_api_key
 }
 
+fn provider_enabled(provider: &Provider) -> bool {
+    provider.enabled
+}
+
 fn client_key(client: Option<&str>) -> Option<&str> {
     client.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn entry_bound(entry: &crate::models::ClientModelEntry) -> bool {
+    !entry.proxy_id.trim().is_empty()
 }
 
 fn facade_lookup<'a>(
@@ -34,25 +42,21 @@ fn facade_lookup<'a>(
 ) -> Option<&'a crate::models::ClientModelEntry> {
     let client = client_key(client)?;
     let map = find_client_model_map(config, client)?;
-    map.entries.iter().find(|e| e.client_model == requested)
+    map.entries
+        .iter()
+        .find(|e| e.client_model == requested && entry_bound(e))
 }
 
 fn facade_default_proxy(config: &AppConfig, client: Option<&str>) -> Option<String> {
-    if let Some(client) = client_key(client) {
-        if let Some(map) = find_client_model_map(config, client) {
-            if let Some(entry) = map.entries.iter().find(|e| e.is_default) {
-                return Some(entry.proxy_id.clone());
-            }
-            if let Some(entry) = map.entries.first() {
-                return Some(entry.proxy_id.clone());
-            }
-        }
+    let client = client_key(client)?;
+    let map = find_client_model_map(config, client)?;
+    if let Some(entry) = map.entries.iter().find(|e| e.is_default && entry_bound(e)) {
+        return Some(entry.proxy_id.clone());
     }
-    config
-        .model_proxies
+    map.entries
         .iter()
-        .find(|p| p.enabled)
-        .map(|p| p.id.clone())
+        .find(|e| entry_bound(e))
+        .map(|e| e.proxy_id.clone())
 }
 
 /// 将请求模型名解析为代理 ID，并记录是否命中门面。
@@ -115,56 +119,116 @@ fn pick_candidate(
 
     let mut candidates = proxy.candidates.clone();
     candidates.sort_by_key(|c| c.priority);
-    let considered = candidates.clone();
 
-    for candidate in &candidates {
+    if let Some(resolution) = first_usable_candidate(config, proxy_id, &candidates, &client_model, true)
+    {
+        return Ok(resolution);
+    }
+    if let Some(resolution) = first_usable_candidate(config, proxy_id, &candidates, &client_model, false)
+    {
+        return Ok(resolution);
+    }
+
+    if candidates.is_empty() {
+        return Err(AppError::Message(format!(
+            "模型代理 '{proxy_id}' 没有配置上游候选"
+        )));
+    }
+    Err(AppError::Message(format!(
+        "模型代理 '{proxy_id}' 没有可用的上游渠道（需启用 Provider）"
+    )))
+}
+
+fn first_usable_candidate(
+    config: &AppConfig,
+    proxy_id: &str,
+    candidates: &[RouteCandidate],
+    client_model: &Option<String>,
+    require_key: bool,
+) -> Option<ModelResolution> {
+    for candidate in candidates {
         let Some(provider) = config.providers.iter().find(|p| p.id == candidate.provider_id)
         else {
             continue;
         };
-        if !provider_usable(provider) {
+        let usable = if require_key {
+            provider_usable(provider)
+        } else {
+            provider_enabled(provider)
+        };
+        if !usable {
             continue;
         }
-        return Ok(ModelResolution {
+        return Some(ModelResolution {
             proxy_id: proxy_id.to_string(),
-            client_model,
+            client_model: client_model.clone(),
             public_id: proxy_id.to_string(),
             provider_id: candidate.provider_id.clone(),
             upstream_model: candidate.upstream_model.clone(),
-            candidates_considered: considered,
+            candidates_considered: candidates.to_vec(),
         });
     }
-
-    Err(AppError::Message(format!(
-        "模型代理 '{proxy_id}' 没有可用的上游渠道（需启用且已配置 API Key）"
-    )))
+    None
 }
 
-fn resolve_passthrough(config: &AppConfig, model: &str) -> AppResult<ModelResolution> {
-    let providers: Vec<&Provider> = config
-        .providers
-        .iter()
-        .filter(|p| p.allow_passthrough && provider_usable(p))
-        .collect();
-
-    let Some(provider) = providers.first() else {
-        return Err(AppError::Message(format!(
-            "未登记模型代理 '{model}'，且没有开启透传的可用渠道"
-        )));
-    };
-
-    Ok(ModelResolution {
+fn passthrough_resolution(provider: &Provider, model: &str, upstream: &str) -> ModelResolution {
+    ModelResolution {
         proxy_id: model.to_string(),
         client_model: None,
         public_id: model.to_string(),
         provider_id: provider.id.clone(),
-        upstream_model: model.to_string(),
+        upstream_model: upstream.to_string(),
         candidates_considered: vec![RouteCandidate {
             provider_id: provider.id.clone(),
-            upstream_model: model.to_string(),
+            upstream_model: upstream.to_string(),
             priority: 0,
         }],
-    })
+    }
+}
+
+fn resolve_passthrough(config: &AppConfig, model: &str) -> AppResult<ModelResolution> {
+    let keyed: Vec<&Provider> = config.providers.iter().filter(|p| provider_usable(p)).collect();
+    let enabled: Vec<&Provider> = if keyed.is_empty() {
+        config.providers.iter().filter(|p| provider_enabled(p)).collect()
+    } else {
+        keyed
+    };
+
+    for provider in &enabled {
+        if let Some(alias) = provider.models.iter().find(|alias| {
+            alias.registry_id == model
+                || alias
+                    .matchable_names(&config.model_registry)
+                    .iter()
+                    .any(|name| name == model)
+        }) {
+            return Ok(passthrough_resolution(
+                provider,
+                model,
+                alias.effective_upstream_id(&config.model_registry),
+            ));
+        }
+    }
+
+    let provider = enabled
+        .iter()
+        .copied()
+        .find(|p| p.allow_passthrough)
+        .or_else(|| {
+            config
+                .default_provider_id
+                .as_deref()
+                .and_then(|id| enabled.iter().copied().find(|p| p.id == id))
+        })
+        .or_else(|| enabled.first().copied());
+
+    let Some(provider) = provider else {
+        return Err(AppError::Message(format!(
+            "未映射模型 '{model}'，且没有可用渠道可透传"
+        )));
+    };
+
+    Ok(passthrough_resolution(provider, model, model))
 }
 
 /// 按客户端门面 + 模型代理解析上游通道。
@@ -177,6 +241,9 @@ pub fn resolve_model_route(
 
     if let Some(raw) = proxy_id.strip_prefix("__passthrough__:") {
         return resolve_passthrough(config, raw);
+    }
+    if proxy_id.trim().is_empty() {
+        return resolve_passthrough(config, requested_model.trim());
     }
 
     pick_candidate(config, &proxy_id, client_model)
@@ -296,10 +363,11 @@ mod tests {
     }
 
     #[test]
-    fn unknown_without_passthrough_errors() {
+    fn unknown_model_passthroughs_to_usable_provider() {
         let config = sample_config();
-        let err = resolve_model_route(&config, Some("codex"), "no-such-model").unwrap_err();
-        assert!(err.to_string().contains("透传") || err.to_string().contains("未登记"));
+        let r = resolve_model_route(&config, Some("codex"), "no-such-model").unwrap();
+        assert_eq!(r.upstream_model, "no-such-model");
+        assert_eq!(r.provider_id, "p1");
     }
 
     #[test]
@@ -308,6 +376,47 @@ mod tests {
         config.providers[0].allow_passthrough = true;
         let r = resolve_model_route(&config, Some("codex"), "raw-upstream").unwrap();
         assert_eq!(r.upstream_model, "raw-upstream");
+        assert_eq!(r.provider_id, "p1");
+    }
+
+    #[test]
+    fn unbound_facade_passthroughs_instead_of_blocking() {
+        let mut config = sample_config();
+        config.client_model_maps[0].entries[0].proxy_id.clear();
+        let r = resolve_model_route(&config, Some("codex"), "gpt-5").unwrap();
+        assert_eq!(r.upstream_model, "gpt-5");
+        assert_eq!(r.provider_id, "p1");
+    }
+
+    #[test]
+    fn bound_facade_still_maps_after_unbound_siblings() {
+        let mut config = sample_config();
+        config.client_model_maps[0].entries.push(ClientModelEntry {
+            client_model: "gpt-5-mini".into(),
+            proxy_id: String::new(),
+            published: true,
+            is_default: false,
+        });
+        let r = resolve_model_route(&config, Some("codex"), "gpt-5").unwrap();
+        assert_eq!(r.proxy_id, "deepseek-pro");
+        assert_eq!(r.upstream_model, "deepseek-chat");
+    }
+
+    #[test]
+    fn empty_model_unbound_default_does_not_use_empty_proxy() {
+        let mut config = sample_config();
+        config.client_model_maps[0].entries[0].proxy_id.clear();
+        let err = resolve_model_route(&config, Some("codex"), "").unwrap_err();
+        assert!(err.to_string().contains("未指定模型"));
+    }
+
+    #[test]
+    fn mapped_proxy_without_key_hint_still_resolves() {
+        let mut config = sample_config();
+        config.providers[0].has_api_key = false;
+        let r = resolve_model_route(&config, Some("codex"), "gpt-5").unwrap();
+        assert_eq!(r.proxy_id, "deepseek-pro");
+        assert_eq!(r.upstream_model, "deepseek-chat");
         assert_eq!(r.provider_id, "p1");
     }
 }

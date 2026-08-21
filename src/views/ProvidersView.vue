@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
 import { BUILTIN_PROVIDER_PRESETS, providerModelDisplayItems, type ProviderPresetId } from "../providerPresets";
+import { formatDurationMs } from "../utils/formatDuration";
 import type { Provider, ProviderProtocol, ProviderTestResult, RequestLogEntry } from "../types";
 
 const nav = useNavigation();
@@ -40,24 +41,23 @@ async function makeDefault(id: string) {
 }
 
 function formatTestSummary(result: ProviderTestResult) {
-  return `${result.latency_ms}ms · ${result.message}`;
+  return `${formatDurationMs(result.latency_ms)} · ${result.message}`;
 }
 
 function formatLastTestTooltip(log: RequestLogEntry, result?: ProviderTestResult): string {
   const time = new Date(log.timestamp).toLocaleString();
   const status = log.status >= 200 && log.status < 300 ? "成功" : `失败 (HTTP ${log.status})`;
   const parts = [`状态: ${status}`, `时间: ${time}`];
-  if (log.upstream_connect_ms != null) parts.push(`连接耗时: ${log.upstream_connect_ms}ms`);
-  if (log.ttft_ms != null) parts.push(`首 Token: ${log.ttft_ms}ms`);
-  parts.push(`总延迟: ${log.latency_ms}ms`);
+  if (log.upstream_connect_ms != null) parts.push(`连接耗时: ${formatDurationMs(log.upstream_connect_ms)}`);
+  if (log.ttft_ms != null) parts.push(`首 Token: ${formatDurationMs(log.ttft_ms)}`);
+  parts.push(`总延迟: ${formatDurationMs(log.latency_ms)}`);
 
-  // Show per-model results
   if (result?.model_results?.length) {
     parts.push("--- 各模型结果 ---");
     for (const mr of result.model_results) {
       const mrStatus = mr.ok ? "✓" : "✗";
-      const latency = `${mr.latency_ms}ms`;
-      const connect = mr.upstream_connect_ms != null ? ` (连接${mr.upstream_connect_ms}ms)` : "";
+      const latency = formatDurationMs(mr.latency_ms);
+      const connect = mr.upstream_connect_ms != null ? ` (连接${formatDurationMs(mr.upstream_connect_ms)})` : "";
       parts.push(`${mrStatus} ${mr.model}: ${latency}${connect}`);
     }
   }

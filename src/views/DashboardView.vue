@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
 import { useAppStore } from "../composables/useAppStore";
 import UsageThroughputChart from "../components/usage/UsageThroughputChart.vue";
+import { formatDurationMs } from "../utils/formatDuration";
 import type {
   ClientSetup,
   RequestLogEntry,
@@ -313,7 +314,7 @@ defineExpose({ refresh });
       <li v-for="item in selfCheck.checks" :key="item.id" class="self-check-item">
         <span class="badge" :class="item.ok ? 'ok' : 'err'">{{ item.ok ? "通过" : "失败" }}</span>
         <span class="self-check-name">{{ item.name }}</span>
-        <span class="self-check-meta">{{ item.latency_ms }}ms · {{ item.message }}</span>
+        <span class="self-check-meta">{{ formatDurationMs(item.latency_ms) }} · {{ item.message }}</span>
       </li>
     </ul>
 
@@ -484,9 +485,9 @@ defineExpose({ refresh });
         <tr v-for="p in providerLatency" :key="p.providerId">
           <td>{{ p.name }}</td>
           <td>{{ p.count }}</td>
-          <td>{{ p.avgConnect }}ms</td>
-          <td>{{ p.avgTtft }}ms</td>
-          <td>{{ p.avgTotal }}ms</td>
+          <td>{{ formatDurationMs(p.avgConnect) }}</td>
+          <td>{{ formatDurationMs(p.avgTtft) }}</td>
+          <td>{{ formatDurationMs(p.avgTotal) }}</td>
         </tr>
       </tbody>
     </table>
@@ -521,7 +522,7 @@ defineExpose({ refresh });
             <span class="badge" :class="log.status < 400 ? 'ok' : 'err'">{{ log.status }}</span>
           </td>
           <td>
-            <span :title="`连接: ${log.upstream_connect_ms ?? '—'}ms / TTFT: ${log.ttft_ms ?? '—'}ms`">{{ log.latency_ms }}ms</span>
+            <span :title="`连接: ${formatDurationMs(log.upstream_connect_ms)} / TTFT: ${formatDurationMs(log.ttft_ms)}`">{{ formatDurationMs(log.latency_ms) }}</span>
           </td>
         </tr>
       </tbody>

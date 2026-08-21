@@ -159,6 +159,8 @@ pub struct AnthropicStreamDecoder {
     tool_index_map: std::collections::HashMap<u32, u32>,
     next_tool_index: u32,
     stop_reason: Option<String>,
+    thinking_text: String,
+    emitted_text: bool,
     #[allow(dead_code)]
     model: String,
 }
@@ -172,6 +174,8 @@ impl AnthropicStreamDecoder {
             tool_index_map: std::collections::HashMap::new(),
             next_tool_index: 0,
             stop_reason: None,
+            thinking_text: String::new(),
+            emitted_text: false,
             model,
         }
     }
@@ -227,8 +231,19 @@ impl AnthropicStreamDecoder {
                     "text_delta" => {
                         if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
                             if !text.is_empty() {
+                                self.emitted_text = true;
                                 out.push(StreamEvent::TextDelta(text.to_string()));
                             }
+                        }
+                    }
+                    "thinking_delta" | "reasoning_delta" => {
+                        let piece = delta
+                            .get("thinking")
+                            .or_else(|| delta.get("text"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if !piece.is_empty() {
+                            self.thinking_text.push_str(piece);
                         }
                     }
                     "input_json_delta" => {
@@ -269,12 +284,28 @@ impl AnthropicStreamDecoder {
             }
             "message_stop" => {
                 self.finished = true;
+                out.extend(self.flush_thinking_if_needed());
                 out.push(StreamEvent::MessageEnd {
                     finish_reason: finish_from_anthropic(self.stop_reason.as_deref()),
                 });
             }
             _ => {}
         }
+        out
+    }
+
+    fn flush_thinking_if_needed(&mut self) -> Vec<StreamEvent> {
+        if self.emitted_text || self.thinking_text.is_empty() {
+            return Vec::new();
+        }
+        let text = std::mem::take(&mut self.thinking_text);
+        self.emitted_text = true;
+        let mut out = Vec::new();
+        if !self.started {
+            out.push(StreamEvent::MessageStart);
+            self.started = true;
+        }
+        out.push(StreamEvent::TextDelta(text));
         out
     }
 }
@@ -295,9 +326,11 @@ impl StreamDecoder for AnthropicStreamDecoder {
                 }
                 SseDataLine::Done => {
                     self.finished = true;
-                    out.push(StreamEvent::MessageEnd {
+                    let mut done = self.flush_thinking_if_needed();
+                    done.push(StreamEvent::MessageEnd {
                         finish_reason: finish_from_anthropic(self.stop_reason.as_deref()),
                     });
+                    out.extend(done);
                 }
                 _ => {}
             }
@@ -310,9 +343,11 @@ impl StreamDecoder for AnthropicStreamDecoder {
             return Vec::new();
         }
         self.finished = true;
-        vec![StreamEvent::MessageEnd {
+        let mut out = self.flush_thinking_if_needed();
+        out.push(StreamEvent::MessageEnd {
             finish_reason: finish_from_anthropic(self.stop_reason.as_deref()),
-        }]
+        });
+        out
     }
 }
 

@@ -248,11 +248,21 @@ pub fn response_ir_from_anthropic(body: &[u8], model: &str) -> AppResult<Respons
     let mut text = String::new();
     let mut tool_calls = Vec::new();
     if let Some(blocks) = parsed.get("content").and_then(|v| v.as_array()) {
+        let mut thinking = String::new();
         for block in blocks {
             match block.get("type").and_then(|v| v.as_str()) {
                 Some("text") => {
                     if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
                         text.push_str(t);
+                    }
+                }
+                Some("thinking") | Some("reasoning") => {
+                    if let Some(t) = block
+                        .get("thinking")
+                        .or_else(|| block.get("text"))
+                        .and_then(|v| v.as_str())
+                    {
+                        thinking.push_str(t);
                     }
                 }
                 Some("tool_use") => {
@@ -275,6 +285,9 @@ pub fn response_ir_from_anthropic(body: &[u8], model: &str) -> AppResult<Respons
                 }
                 _ => {}
             }
+        }
+        if text.is_empty() && !thinking.is_empty() {
+            text = thinking;
         }
     }
     let usage = parsed.get("usage").cloned().unwrap_or(json!({}));

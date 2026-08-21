@@ -98,8 +98,17 @@ pub(crate) fn content_from_value(content: Option<&Value>) -> ContentIr {
                         "image_url" => {
                             let url = p
                                 .get("image_url")
-                                .and_then(|v| v.get("url"))
+                                .and_then(|v| v.get("url").or(Some(v)))
                                 .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            Some(ContentPart::ImageUrl(url.to_string()))
+                        }
+                        "input_image" => {
+                            let url = p
+                                .get("image_url")
+                                .and_then(|v| {
+                                    v.as_str().or_else(|| v.get("url").and_then(|u| u.as_str()))
+                                })
                                 .unwrap_or("");
                             Some(ContentPart::ImageUrl(url.to_string()))
                         }
@@ -211,6 +220,9 @@ const RESPONSES_ONLY_EXTRAS: &[&str] = &[
     "safety_identifier",
     "top_logprobs",
     "metadata",
+    "prompt_cache_retention",
+    "reasoning_effort",
+    "verbosity",
 ];
 
 /// 将客户端 extras 合并进上游 body，并跳过协议无关或已显式处理的字段。

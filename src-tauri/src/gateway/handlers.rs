@@ -93,10 +93,13 @@ async fn chat_completions(
     let (model, stream) = parse_openai_body(&body)?;
     let (route, provider) = state.resolve_route(&ctx, &model)?;
     let api_key = state.provider_api_key(&provider.id)?;
-    let mapped_model = route
+    let raw_upstream = route
         .upstream_model
-        .clone()
-        .unwrap_or_else(|| state.map_model(&provider, &route.model));
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(route.model.as_str());
+    let mapped_model = state.resolve_upstream_model(&provider, raw_upstream);
 
     tracing::debug!(
         path = "/v1/chat/completions",
@@ -160,10 +163,13 @@ async fn responses_create(
     let (model, stream) = parse_responses_body(&body)?;
     let (route, provider) = state.resolve_route(&ctx, &model)?;
     let api_key = state.provider_api_key(&provider.id)?;
-    let mapped_model = route
+    let raw_upstream = route
         .upstream_model
-        .clone()
-        .unwrap_or_else(|| state.map_model(&provider, &route.model));
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(route.model.as_str());
+    let mapped_model = state.resolve_upstream_model(&provider, raw_upstream);
 
     tracing::debug!(
         path = "/v1/responses",
@@ -222,10 +228,13 @@ async fn anthropic_messages(
     let (model, stream) = parse_anthropic_body(&body)?;
     let (route, provider) = state.resolve_route(&ctx, &model)?;
     let api_key = state.provider_api_key(&provider.id)?;
-    let mapped_model = route
+    let raw_upstream = route
         .upstream_model
-        .clone()
-        .unwrap_or_else(|| state.map_model(&provider, &route.model));
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(route.model.as_str());
+    let mapped_model = state.resolve_upstream_model(&provider, raw_upstream);
 
     tracing::debug!(
         path = "/anthropic/v1/messages",

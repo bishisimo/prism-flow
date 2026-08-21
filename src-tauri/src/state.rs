@@ -452,27 +452,31 @@ impl AppState {
         SecretStore::get_api_key(provider_id)
     }
 
-    pub fn map_model(&self, provider: &Provider, requested: &str) -> String {
+    /// 将路由候选上的型号解析为该 Provider 真正发给上游的 ID。
+    /// 库存名、Claude Code 门面名（claude-sonnet 等）会落到对应 alias；无法识别时保持原值。
+    pub fn resolve_upstream_model(&self, provider: &Provider, requested: &str) -> String {
         let registry = self.config.read(|c| c.model_registry.clone());
-        if let Some(id) = Self::match_provider_model(provider, requested, &registry) {
+        Self::resolve_provider_upstream_model(provider, &registry, requested)
+    }
+
+    fn resolve_provider_upstream_model(
+        provider: &Provider,
+        registry: &crate::models::ModelRegistry,
+        requested: &str,
+    ) -> String {
+        let trimmed = requested.trim();
+        if trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+        if let Some(id) = Self::match_provider_model(provider, trimmed, registry) {
             return id;
         }
-
-        if let Some(tier) = ClaudeModelTier::from_claude_model_name(requested) {
-            if let Some(id) = Self::provider_model_for_tier(provider, tier, &registry) {
+        if let Some(tier) = ClaudeModelTier::from_discovery_id(trimmed) {
+            if let Some(id) = Self::provider_model_for_tier(provider, tier, registry) {
                 return id;
             }
         }
-
-        if let Some(id) = Self::match_provider_model(provider, "default", &registry) {
-            return id;
-        }
-
-        provider
-            .models
-            .first()
-            .map(|m| m.effective_upstream_id(&registry).to_string())
-            .unwrap_or_else(|| requested.to_string())
+        trimmed.to_string()
     }
 
     fn match_provider_model(

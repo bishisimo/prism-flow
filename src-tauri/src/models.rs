@@ -111,6 +111,17 @@ impl ClaudeModelTier {
             Self::Haiku => "claude-haiku",
         }
     }
+
+    /// 精确匹配 Claude Code 门面名 / tier 短名（不含 `claude-sonnet-4-…` 这类完整型号）。
+    pub fn from_discovery_id(name: &str) -> Option<Self> {
+        match name.trim() {
+            "claude" | "default" => Some(Self::Default),
+            "claude-opus" | "opus" => Some(Self::Opus),
+            "claude-sonnet" | "sonnet" => Some(Self::Sonnet),
+            "claude-haiku" | "haiku" => Some(Self::Haiku),
+            _ => None,
+        }
+    }
 }
 
 /// 模型单价（USD / 1M tokens），用于预估花费。
@@ -811,7 +822,7 @@ pub struct AppConfig {
     pub client_model_maps: Vec<ClientModelMap>,
 }
 
-/// 启动时确保模型代理数据面可用：迁移旧 routes、从 published aliases 补全、同步客户端门面。
+/// 启动时确保模型代理数据面可用：迁移旧 routes、从库存补全路由、同步客户端门面。
 pub fn ensure_model_first_config(config: &mut AppConfig) {
     migrate_openai_upstream_api_to_protocol(config);
     ensure_model_proxy_config(config);
@@ -835,7 +846,7 @@ fn migrate_openai_upstream_api_to_protocol(config: &mut AppConfig) {
 /// 确保 model_proxies / client_model_maps 可用，并与遗留 model_routes 同步。
 pub fn ensure_model_proxy_config(config: &mut AppConfig) {
     migrate_model_routes_to_proxies(config);
-    merge_published_aliases_into_proxies(config);
+    merge_inventory_into_proxies(config);
     ensure_client_model_maps(config);
     sync_model_routes_from_proxies(config);
 }
@@ -859,14 +870,14 @@ fn migrate_model_routes_to_proxies(config: &mut AppConfig) {
         .collect();
 }
 
-/// 将 Provider 已发布模型合并进代理表（不删除用户已有代理）。
-fn merge_published_aliases_into_proxies(config: &mut AppConfig) {
+/// 将 Provider 库存模型合并进代理表，供绑定与按真实型号透传；不删除用户已有代理。
+fn merge_inventory_into_proxies(config: &mut AppConfig) {
     for provider in &config.providers {
         for (idx, alias) in provider.models.iter().enumerate() {
-            if !alias.published {
+            let proxy_id = alias.registry_id.clone();
+            if proxy_id.trim().is_empty() {
                 continue;
             }
-            let proxy_id = alias.registry_id.clone();
             let upstream = alias
                 .effective_upstream_id(&config.model_registry)
                 .to_string();
@@ -901,7 +912,6 @@ fn ensure_client_model_maps(config: &mut AppConfig) {
     config
         .client_model_maps
         .retain(|m| m.client != "default" || !m.entries.is_empty());
-    // 若仍有名为 default 的映射，重命名空间已废弃：清空槽位，避免出现在控制面
     config.client_model_maps.retain(|m| m.client != "default");
 
     for client in ["claude-code", "codex"] {
@@ -913,69 +923,24 @@ fn ensure_client_model_maps(config: &mut AppConfig) {
         }
     }
 
-    let mut cc_entries: Vec<(String, String)> = Vec::new();
-    for provider in &config.providers {
-        for alias in provider.models.iter().filter(|a| a.published) {
-            if let Some(tier) = &alias.tier {
-                cc_entries.push((tier.discovery_id().to_string(), alias.registry_id.clone()));
-            }
-        }
-    }
-    if let Some(cc_map) = config
-        .client_model_maps
-        .iter_mut()
-        .find(|m| m.client == "claude-code")
-    {
-        for (client_model, proxy_id) in cc_entries {
-            if !config.model_proxies.iter().any(|p| p.id == proxy_id) {
-                continue;
-            }
-            if cc_map.entries.iter().any(|e| e.client_model == client_model) {
-                continue;
-            }
-            cc_map.entries.push(ClientModelEntry {
-                client_model,
-                proxy_id,
-                published: true,
-                is_default: false,
-            });
-        }
-        if !cc_map.entries.iter().any(|e| e.is_default) {
-            let prefer_idx = cc_map
-                .entries
-                .iter()
-                .position(|e| e.client_model == "claude" || e.client_model == "claude-sonnet")
-                .or_else(|| {
-                    if cc_map.entries.is_empty() {
-                        None
-                    } else {
-                        Some(0)
-                    }
-                });
-            if let Some(idx) = prefer_idx {
-                cc_map.entries[idx].is_default = true;
-            }
-        }
-    }
-
-    // Codex：门面为空，或仍是「代理 ID 1:1 全量种子」的旧数据时，
-    // 重置为 GPT 系请求名（与 Codex UI 切换器一致）。
-    if let Some(map) = config
-        .client_model_maps
-        .iter_mut()
-        .find(|m| m.client == "codex")
-    {
-        if map.entries.is_empty() || looks_like_legacy_codex_proxy_seed(map, &config.model_proxies)
+    // 未绑定的内置占位名会拦截透传；启动时清掉，可见名改由用户按需添加并绑定。
+    for map in &mut config.client_model_maps {
+        if looks_like_legacy_codex_proxy_seed(map, &config.model_proxies)
+            || looks_like_unbound_builtin_preset(map)
         {
-            map.entries = seed_codex_default_entries(&config.model_proxies);
+            map.entries.clear();
         }
     }
 }
 
 const CODEX_DEFAULT_MODELS: &[&str] = &["gpt-5", "gpt-5-mini", "o4-mini"];
+const CLAUDE_CODE_DEFAULT_MODELS: &[&str] = &["claude", "claude-sonnet", "claude-opus", "claude-haiku"];
 
-/// 旧逻辑把全部启用代理 ID 直接当作 Codex 可选模型；识别后改回 GPT 门面。
+/// 旧逻辑把全部启用代理 ID 直接当作 Codex 可选模型。
 fn looks_like_legacy_codex_proxy_seed(map: &ClientModelMap, proxies: &[ModelProxy]) -> bool {
+    if map.client != "codex" {
+        return false;
+    }
     let enabled: Vec<&ModelProxy> = proxies.iter().filter(|p| p.enabled).collect();
     if enabled.is_empty() || map.entries.is_empty() {
         return false;
@@ -995,24 +960,23 @@ fn looks_like_legacy_codex_proxy_seed(map: &ClientModelMap, proxies: &[ModelProx
         .all(|p| map.entries.iter().any(|e| e.proxy_id == p.id))
 }
 
-fn seed_codex_default_entries(proxies: &[ModelProxy]) -> Vec<ClientModelEntry> {
-    CODEX_DEFAULT_MODELS
-        .iter()
-        .enumerate()
-        .map(|(i, name)| {
-            let proxy_id = proxies
-                .iter()
-                .find(|p| p.enabled && p.id == *name)
-                .map(|p| p.id.clone())
-                .unwrap_or_default();
-            ClientModelEntry {
-                client_model: (*name).to_string(),
-                proxy_id,
-                published: true,
-                is_default: i == 0,
-            }
-        })
-        .collect()
+fn looks_like_unbound_builtin_preset(map: &ClientModelMap) -> bool {
+    if map.entries.is_empty() || map.entries.iter().any(|e| !e.proxy_id.trim().is_empty()) {
+        return false;
+    }
+    let preset = match map.client.as_str() {
+        "codex" => CODEX_DEFAULT_MODELS,
+        "claude-code" => CLAUDE_CODE_DEFAULT_MODELS,
+        _ => return false,
+    };
+    map.entries.len() == preset.len()
+        && map
+            .entries
+            .iter()
+            .all(|e| preset.contains(&e.client_model.as_str()))
+        && preset
+            .iter()
+            .all(|name| map.entries.iter().any(|e| e.client_model == *name))
 }
 
 fn sync_model_routes_from_proxies(config: &mut AppConfig) {
@@ -1032,7 +996,7 @@ pub fn sync_model_routes_from_proxies_pub(config: &mut AppConfig) {
     sync_model_routes_from_proxies(config);
 }
 
-/// 从各 Provider 的已发布模型合并进 ModelProxy（兼容旧调用点）。
+/// 从各 Provider 库存合并进 ModelProxy（兼容旧调用点）。
 pub fn rebuild_model_routes(config: &mut AppConfig) {
     ensure_model_proxy_config(config);
 }
@@ -1616,7 +1580,7 @@ mod codex_facade_seed_tests {
     }
 
     #[test]
-    fn empty_codex_map_seeds_gpt_facade_names() {
+    fn empty_codex_map_stays_empty() {
         let mut config = AppConfig {
             model_proxies: vec![proxy("deepseek-chat"), proxy("claude-sonnet")],
             client_model_maps: vec![],
@@ -1628,14 +1592,17 @@ mod codex_facade_seed_tests {
             .iter()
             .find(|m| m.client == "codex")
             .expect("codex map");
-        let names: Vec<_> = map.entries.iter().map(|e| e.client_model.as_str()).collect();
-        assert_eq!(names, vec!["gpt-5", "gpt-5-mini", "o4-mini"]);
-        assert!(map.entries.iter().all(|e| e.proxy_id.is_empty()));
-        assert!(map.entries[0].is_default);
+        assert!(map.entries.is_empty());
+        let cc = config
+            .client_model_maps
+            .iter()
+            .find(|m| m.client == "claude-code")
+            .expect("claude-code map");
+        assert!(cc.entries.is_empty());
     }
 
     #[test]
-    fn legacy_all_proxy_seed_is_replaced_with_gpt_facades() {
+    fn legacy_all_proxy_seed_is_cleared() {
         let mut config = AppConfig {
             model_proxies: vec![proxy("deepseek-chat"), proxy("gpt-5")],
             client_model_maps: vec![ClientModelMap {
@@ -1663,12 +1630,45 @@ mod codex_facade_seed_tests {
             .iter()
             .find(|m| m.client == "codex")
             .expect("codex map");
-        let names: Vec<_> = map.entries.iter().map(|e| e.client_model.as_str()).collect();
-        assert_eq!(names, vec!["gpt-5", "gpt-5-mini", "o4-mini"]);
-        let gpt5 = map.entries.iter().find(|e| e.client_model == "gpt-5").unwrap();
-        assert_eq!(gpt5.proxy_id, "gpt-5");
-        let mini = map.entries.iter().find(|e| e.client_model == "gpt-5-mini").unwrap();
-        assert!(mini.proxy_id.is_empty());
+        assert!(map.entries.is_empty());
+    }
+
+    #[test]
+    fn unbound_builtin_preset_is_cleared() {
+        let mut config = AppConfig {
+            model_proxies: vec![proxy("deepseek-chat")],
+            client_model_maps: vec![ClientModelMap {
+                client: "codex".into(),
+                entries: vec![
+                    ClientModelEntry {
+                        client_model: "gpt-5".into(),
+                        proxy_id: String::new(),
+                        published: true,
+                        is_default: true,
+                    },
+                    ClientModelEntry {
+                        client_model: "gpt-5-mini".into(),
+                        proxy_id: String::new(),
+                        published: true,
+                        is_default: false,
+                    },
+                    ClientModelEntry {
+                        client_model: "o4-mini".into(),
+                        proxy_id: String::new(),
+                        published: true,
+                        is_default: false,
+                    },
+                ],
+            }],
+            ..AppConfig::default()
+        };
+        ensure_model_proxy_config(&mut config);
+        let map = config
+            .client_model_maps
+            .iter()
+            .find(|m| m.client == "codex")
+            .expect("codex map");
+        assert!(map.entries.is_empty());
     }
 
     #[test]

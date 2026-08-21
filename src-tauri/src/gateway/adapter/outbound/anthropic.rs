@@ -31,9 +31,10 @@ impl OutboundAdapter for AnthropicOutbound {
                     }
                 }
                 Role::Tool => {
+                    let tool_use_id = anthropic_tool_id(msg.tool_call_id.as_deref().unwrap_or(""));
                     let tool_result = json!({
                         "type": "tool_result",
-                        "tool_use_id": msg.tool_call_id.clone().unwrap_or_default(),
+                        "tool_use_id": tool_use_id,
                         "content": msg.content.as_text(),
                     });
                     push_or_merge_user_blocks(&mut messages, vec![tool_result]);
@@ -49,27 +50,29 @@ impl OutboundAdapter for AnthropicOutbound {
                             serde_json::from_str(&tc.arguments).unwrap_or(json!({}));
                         blocks.push(json!({
                             "type": "tool_use",
-                            "id": tc.id,
-                            "name": tc.name,
+                            "id": anthropic_tool_id(&tc.id),
+                            "name": anthropic_tool_name(&tc.name),
                             "input": input,
                         }));
                     }
-                    if blocks.is_empty() {
-                        blocks.push(json!({"type": "text", "text": ""}));
-                    }
-                    messages.push(json!({"role": "assistant", "content": blocks}));
+                    push_or_merge_assistant_blocks(&mut messages, blocks);
                 }
                 Role::User => {
                     let content = content_to_anthropic_value(&msg.content);
                     let blocks = match content {
                         Value::Array(arr) => arr,
-                        Value::String(s) => vec![json!({"type": "text", "text": s})],
+                        Value::String(s) if !s.is_empty() => {
+                            vec![json!({"type": "text", "text": s})]
+                        }
+                        Value::String(_) => Vec::new(),
                         other => vec![json!({"type": "text", "text": other.to_string()})],
                     };
                     push_or_merge_user_blocks(&mut messages, blocks);
                 }
             }
         }
+
+        ensure_anthropic_message_roles(&mut messages);
 
         let max_tokens = req.max_tokens.unwrap_or(4096);
         let mut body = json!({
@@ -89,9 +92,9 @@ impl OutboundAdapter for AnthropicOutbound {
                     .iter()
                     .map(|t| {
                         json!({
-                            "name": t.name,
+                            "name": anthropic_tool_name(&t.name),
                             "description": t.description,
-                            "input_schema": t.parameters,
+                            "input_schema": anthropic_input_schema(&t.parameters),
                         })
                     })
                     .collect(),
@@ -160,4 +163,116 @@ fn push_or_merge_user_blocks(messages: &mut Vec<Value>, mut blocks: Vec<Value>) 
         }
     }
     messages.push(json!({"role": "user", "content": blocks}));
+}
+
+/// 连续 assistant（Codex 多个 function_call item）合并为一条，避免角色不交替。
+fn push_or_merge_assistant_blocks(messages: &mut Vec<Value>, mut blocks: Vec<Value>) {
+    blocks.retain(non_empty_anthropic_block);
+    if blocks.is_empty() {
+        return;
+    }
+    if let Some(last) = messages.last_mut() {
+        if last.get("role").and_then(|v| v.as_str()) == Some("assistant") {
+            if let Some(Value::Array(existing)) = last.get_mut("content") {
+                existing.append(&mut blocks);
+                return;
+            }
+        }
+    }
+    messages.push(json!({"role": "assistant", "content": blocks}));
+}
+
+fn non_empty_anthropic_block(block: &Value) -> bool {
+    match block.get("type").and_then(|v| v.as_str()) {
+        Some("text") => block
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.is_empty())
+            .unwrap_or(false),
+        _ => true,
+    }
+}
+
+fn ensure_anthropic_message_roles(messages: &mut Vec<Value>) {
+    if messages.is_empty() {
+        messages.push(json!({
+            "role": "user",
+            "content": [{"type": "text", "text": "Continue"}]
+        }));
+        return;
+    }
+    if messages
+        .first()
+        .and_then(|m| m.get("role").and_then(|v| v.as_str()))
+        == Some("assistant")
+    {
+        messages.insert(
+            0,
+            json!({
+                "role": "user",
+                "content": [{"type": "text", "text": "Continue"}]
+            }),
+        );
+    }
+}
+
+fn anthropic_tool_name(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    if out.is_empty() {
+        out = "tool".into();
+    }
+    out
+}
+
+fn anthropic_tool_id(id: &str) -> String {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return format!("toolu_{}", uuid::Uuid::new_v4().simple());
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && trimmed.len() <= 64
+    {
+        return trimmed.to_string();
+    }
+    let safe: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(56)
+        .collect();
+    format!("toolu_{safe}")
+}
+
+fn anthropic_input_schema(parameters: &Value) -> Value {
+    match parameters {
+        Value::Object(map) => {
+            let mut schema = Value::Object(map.clone());
+            if schema.get("type").and_then(|v| v.as_str()) != Some("object") {
+                if let Some(obj) = schema.as_object_mut() {
+                    obj.insert("type".into(), json!("object"));
+                    obj.entry("properties".to_string())
+                        .or_insert_with(|| json!({}));
+                }
+            }
+            schema
+        }
+        _ => json!({"type": "object", "properties": {}}),
+    }
 }

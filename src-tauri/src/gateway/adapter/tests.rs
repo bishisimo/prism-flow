@@ -319,3 +319,65 @@ fn responses_stream_completed_includes_output_text() {
     assert!(!completed.contains("\"output\":[]"));
 }
 
+#[test]
+fn responses_to_anthropic_merges_consecutive_function_calls() {
+    let inbound = inbound_for_shape(ClientShape::Responses);
+    let body = json!({
+        "model": "gpt-5.6-sol",
+        "instructions": "be a coding agent",
+        "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+            {"type": "function_call", "call_id": "call_1", "name": "shell", "arguments": "{\"cmd\":\"ls\"}"},
+            {"type": "function_call", "call_id": "call_2", "name": "apply_patch", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": "ok"},
+            {"type": "function_call_output", "call_id": "call_2", "output": "ok"},
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "next"}]}
+        ],
+        "store": false,
+        "reasoning": {"effort": "medium"},
+        "parallel_tool_calls": true
+    });
+    let mut ir = inbound.decode_request(&body).unwrap();
+    ir.model = "claude-sonnet".into();
+    let outbound = outbound_for_protocol(&ProviderProtocol::AnthropicCompatible);
+    let upstream = outbound
+        .encode_request(&ir, "https://api.anthropic.com", "key")
+        .unwrap();
+    let parsed: Value = serde_json::from_slice(&upstream.body).unwrap();
+    assert!(parsed.get("store").is_none());
+    assert!(parsed.get("reasoning").is_none());
+    assert_eq!(parsed["system"], "be a coding agent");
+    let messages = parsed["messages"].as_array().unwrap();
+    assert_eq!(messages[0]["role"], "user");
+    let assistant = messages
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .expect("assistant");
+    let blocks = assistant["content"].as_array().unwrap();
+    assert_eq!(blocks.iter().filter(|b| b["type"] == "tool_use").count(), 2);
+    assert!(messages.windows(2).all(|w| w[0]["role"] != w[1]["role"]));
+}
+
+#[test]
+fn anthropic_thinking_delta_becomes_text_when_no_output() {
+    let mut decoder = AnthropicStreamDecoder::new("claude".into());
+    let mut encoder = ResponsesStreamEncoder::new("claude".into());
+    let start = br#"data: {"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[]}}
+
+"#;
+    let think = br#"data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}
+
+"#;
+    let stop = br#"data: {"type":"message_stop"}
+
+"#;
+    let mut frames = Vec::new();
+    for chunk in [start.as_slice(), think.as_slice(), stop.as_slice()] {
+        for ev in decoder.push_chunk(chunk) {
+            frames.extend(encoder.encode(&ev));
+        }
+    }
+    assert!(frames.iter().any(|e| e.contains("response.created")));
+    assert!(frames.iter().any(|e| e.contains("plan")));
+}
+

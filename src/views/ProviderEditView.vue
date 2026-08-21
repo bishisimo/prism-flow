@@ -15,6 +15,7 @@ import {
   registryModelsForProtocol,
   type ProviderPresetId,
 } from "../providerPresets";
+import { formatDurationMs } from "../utils/formatDuration";
 import { formatTokenDisplay, parseTokenInput } from "../utils/tokenInput";
 import type {
   BalanceInfo,
@@ -242,18 +243,18 @@ async function saveProvider() {
 function formatTestSummary(result: ProviderTestResult) {
   if (result.model_results?.length) {
     const okCount = result.model_results.filter((r) => r.ok).length;
-    return `${result.latency_ms}ms · ${okCount}/${result.model_results.length} 模型成功 · ${result.message}`;
+    return `${formatDurationMs(result.latency_ms)} · ${okCount}/${result.model_results.length} 模型成功 · ${result.message}`;
   }
-  return `${result.latency_ms}ms · ${result.message}`;
+  return `${formatDurationMs(result.latency_ms)} · ${result.message}`;
 }
 
 function formatLastTestInfo(log: RequestLogEntry): string {
   const time = new Date(log.timestamp).toLocaleString();
   const status = log.status >= 200 && log.status < 300 ? "成功" : `失败 (HTTP ${log.status})`;
   const parts = [`状态: ${status}`, `上次测试: ${time}`];
-  if (log.upstream_connect_ms != null) parts.push(`连接: ${log.upstream_connect_ms}ms`);
-  if (log.ttft_ms != null) parts.push(`TTFT: ${log.ttft_ms}ms`);
-  parts.push(`总计: ${log.latency_ms}ms`);
+  if (log.upstream_connect_ms != null) parts.push(`连接: ${formatDurationMs(log.upstream_connect_ms)}`);
+  if (log.ttft_ms != null) parts.push(`TTFT: ${formatDurationMs(log.ttft_ms)}`);
+  parts.push(`总计: ${formatDurationMs(log.latency_ms)}`);
   return parts.join(" · ");
 }
 
@@ -517,7 +518,7 @@ onMounted(() => {
           </label>
           <label class="span-2 checkbox-row">
             <input v-model="form.allow_passthrough" type="checkbox" />
-            允许未登记模型原样透传（默认关闭）
+            优先用此渠道接收未映射的模型名
           </label>
           <div v-if="!isEditing" class="span-2 preset-row">
             <button
@@ -798,10 +799,10 @@ onMounted(() => {
             <div v-for="mr in formTestResult.model_results" :key="`${mr.model}-${mr.probe_kind ?? 'x'}`" class="model-test-row" :class="mr.ok ? 'ok' : 'err'">
               <span class="model-test-status">{{ mr.ok ? "✓" : "✗" }}</span>
               <code class="model-test-name">{{ mr.model }}</code>
-              <span class="model-test-latency">{{ mr.latency_ms }}ms</span>
+              <span class="model-test-latency">{{ formatDurationMs(mr.latency_ms) }}</span>
               <span v-if="mr.probe_kind" class="model-test-detail">{{ mr.probe_kind }}</span>
-              <span v-if="mr.upstream_connect_ms != null" class="model-test-detail">连接 {{ mr.upstream_connect_ms }}ms</span>
-              <span v-if="mr.ttft_ms != null" class="model-test-detail">TTFT {{ mr.ttft_ms }}ms</span>
+              <span v-if="mr.upstream_connect_ms != null" class="model-test-detail">连接 {{ formatDurationMs(mr.upstream_connect_ms) }}</span>
+              <span v-if="mr.ttft_ms != null" class="model-test-detail">TTFT {{ formatDurationMs(mr.ttft_ms) }}</span>
               <code v-if="mr.probe_url" class="model-test-url" :title="mr.probe_url">{{ mr.probe_url }}</code>
               <span v-if="mr.error" class="model-test-error">{{ mr.error }}</span>
             </div>
