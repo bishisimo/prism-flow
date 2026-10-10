@@ -8,7 +8,7 @@ use crate::models::{
 };
 use crate::models::{
     DailyUsage, ErrorAnalysis, ErrorKindBreakdown, Provider, ProviderErrorStats, RequestLogEntry,
-    TimeGranularity, UsageBreakdown, UsageSummary, UsageTotals,
+    TimeGranularity, UsageBreakdown, UsageFact, UsageSummary, UsageTotals,
 };
 use crate::pricing;
 use crate::util;
@@ -37,6 +37,19 @@ pub fn summarize_logs(
 
 pub fn summarize_logs_with_granularity(
     logs: &[RequestLogEntry],
+    providers: &[Provider],
+    registry: &crate::models::ModelRegistry,
+    granularity: TimeGranularity,
+    start: Option<&str>,
+    end: Option<&str>,
+) -> UsageSummary {
+    let facts: Vec<UsageFact> = logs.iter().map(UsageFact::from).collect();
+    summarize_facts(&facts, providers, registry, granularity, start, end)
+}
+
+/// 从请求元数据列汇总用量；不读 request_log_details。
+pub fn summarize_facts(
+    logs: &[UsageFact],
     providers: &[Provider],
     registry: &crate::models::ModelRegistry,
     granularity: TimeGranularity,
@@ -673,7 +686,7 @@ fn accumulate_group(
     map: &mut HashMap<String, BreakdownBucket>,
     key: String,
     label: String,
-    log: &RequestLogEntry,
+    log: &UsageFact,
     input: u64,
     output: u64,
     total: u64,
@@ -715,7 +728,7 @@ fn accumulate_group(
     bucket.breakdown.conversation_count = bucket.conversation_keys.len() as u64;
 }
 
-fn touch_group_metadata(breakdown: &mut UsageBreakdown, log: &RequestLogEntry) {
+fn touch_group_metadata(breakdown: &mut UsageBreakdown, log: &UsageFact) {
     if is_newer_timestamp(log.timestamp.as_str(), breakdown.last_seen_at.as_deref()) {
         breakdown.last_seen_at = Some(log.timestamp.clone());
         breakdown.workspace = log.workspace.clone();
@@ -743,7 +756,7 @@ fn finalize_groups(map: HashMap<String, BreakdownBucket>) -> Vec<UsageBreakdown>
 }
 
 fn cost_for_log(
-    log: &RequestLogEntry,
+    log: &UsageFact,
     providers: &[Provider],
     registry: &crate::models::ModelRegistry,
 ) -> Option<f64> {
@@ -753,7 +766,17 @@ fn cost_for_log(
     if let Some(cost) = log.estimated_cost_usd {
         return Some(cost);
     }
-    pricing::estimate_for_log(log, providers, registry)
+    pricing::estimate_for_ids(
+        log.provider_id.as_deref(),
+        log.model.as_deref(),
+        log.input_tokens,
+        log.output_tokens,
+        log.cache_read_tokens,
+        log.cache_write_tokens,
+        log.total_tokens,
+        providers,
+        registry,
+    )
 }
 
 fn accumulate_breakdown(

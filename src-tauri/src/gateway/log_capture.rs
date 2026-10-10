@@ -31,6 +31,35 @@ pub fn capture_response(path: &str, body: &[u8]) -> Option<LogContentNode> {
     }
 }
 
+/// 从请求详情提取首条用户消息摘要，供会话列表展示。
+pub fn first_user_summary(detail: &RequestLogDetailPayload, max_chars: usize) -> Option<String> {
+    let text = first_plain_user_text(&detail.request_messages)?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(crate::util::truncate_str(trimmed, max_chars))
+}
+
+fn first_plain_user_text(nodes: &[LogContentNode]) -> Option<&str> {
+    for node in nodes {
+        if node.role.as_deref() == Some("user") {
+            if let Some(text) = node
+                .text
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(text);
+            }
+        }
+        if let Some(text) = first_plain_user_text(&node.children) {
+            return Some(text);
+        }
+    }
+    None
+}
+
 fn analyze_conversation(
     body: &Value,
     messages: &[LogContentNode],

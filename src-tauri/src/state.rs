@@ -625,7 +625,7 @@ impl AppState {
         // 用量只从 request_logs 统计元数据汇总；不依赖 request_log_details，也不用聚合表补洞。
         let logs = self
             .logs
-            .list_filtered(
+            .list_usage_facts(
                 query.start.as_deref(),
                 query.end.as_deref(),
                 query.provider_id.as_deref(),
@@ -637,7 +637,7 @@ impl AppState {
         let (providers, registry) = self
             .config
             .read(|config| (config.providers.clone(), config.model_registry.clone()));
-        let mut summary = usage::summarize_logs_with_granularity(
+        let mut summary = usage::summarize_facts(
             &logs,
             &providers,
             &registry,
@@ -649,6 +649,13 @@ impl AppState {
         summary.range_end = query.end;
         summary.filtered_provider_id = query.provider_id;
         summary
+    }
+
+    pub fn provider_latency_stats(
+        &self,
+        start: &str,
+    ) -> AppResult<Vec<crate::models::ProviderLatencyStat>> {
+        self.logs.provider_latency_stats(start)
     }
 
     pub fn list_client_session_overviews(

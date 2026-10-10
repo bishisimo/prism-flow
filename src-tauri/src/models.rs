@@ -641,6 +641,48 @@ impl RequestLogEntry {
     }
 }
 
+/// 用量聚合所需的请求元数据列，不含 method/path/详情体。
+#[derive(Debug, Clone)]
+pub struct UsageFact {
+    pub timestamp: String,
+    pub provider_id: Option<String>,
+    pub model: Option<String>,
+    pub client: Option<String>,
+    pub workspace: Option<String>,
+    pub client_session_id: Option<String>,
+    pub conversation_key: Option<String>,
+    pub outcome: RequestOutcome,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub estimated_cost_usd: Option<f64>,
+    pub error_detail: Option<RequestErrorDetail>,
+}
+
+impl From<&RequestLogEntry> for UsageFact {
+    fn from(log: &RequestLogEntry) -> Self {
+        Self {
+            timestamp: log.timestamp.clone(),
+            provider_id: log.provider_id.clone(),
+            model: log.model.clone(),
+            client: log.client.clone(),
+            workspace: log.workspace.clone(),
+            client_session_id: log.client_session_id.clone(),
+            conversation_key: log.conversation_key.clone(),
+            outcome: log.outcome,
+            input_tokens: log.input_tokens,
+            output_tokens: log.output_tokens,
+            total_tokens: log.total_tokens,
+            cache_read_tokens: log.cache_read_tokens,
+            cache_write_tokens: log.cache_write_tokens,
+            estimated_cost_usd: log.estimated_cost_usd,
+            error_detail: log.error_detail.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogContentNode {
     pub role: Option<String>,
@@ -1403,6 +1445,12 @@ pub struct ClientSessionRecord {
     pub total_tokens: u64,
     pub estimated_cost_usd: f64,
     pub conversation_count: u64,
+    /// 最近一次请求的上游模型。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_model: Option<String>,
+    /// 最近一次请求的 input tokens，用于上下文占用估算。
+    #[serde(default)]
+    pub last_input_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1424,6 +1472,14 @@ pub struct ConversationRecord {
     pub cache_write_tokens: u64,
     pub total_tokens: u64,
     pub estimated_cost_usd: f64,
+    /// 首次用户消息摘要；写入后不再覆盖。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// 最近一次请求的上游模型。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_model: Option<String>,
+    #[serde(default)]
+    pub last_input_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1520,6 +1576,15 @@ pub struct UsageSummaryQuery {
     pub provider_id: Option<String>,
     #[serde(default)]
     pub granularity: TimeGranularity,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderLatencyStat {
+    pub provider_id: String,
+    pub request_count: u64,
+    pub avg_connect_ms: u64,
+    pub avg_ttft_ms: u64,
+    pub avg_total_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
-import { listen } from "@tauri-apps/api/event";
+import { computed, ref, watch } from "vue";
 import { NDatePicker, NSelect } from "naive-ui";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
+import { useDebouncedGatewayRefresh } from "../composables/useDebouncedGatewayRefresh";
 import UsageCostBarChart from "../components/usage/UsageCostBarChart.vue";
 import UsageCostTrendChart from "../components/usage/UsageCostTrendChart.vue";
 import UsageDailyChart from "../components/usage/UsageDailyChart.vue";
@@ -411,12 +411,7 @@ watch(granularity, () => {
   void refresh();
 });
 
-onMounted(async () => {
-  await refresh();
-  await listen("gateway:request_completed", () => {
-    void refresh();
-  });
-});
+useDebouncedGatewayRefresh(() => refresh());
 
 defineExpose({ refresh });
 </script>

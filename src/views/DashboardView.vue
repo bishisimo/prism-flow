@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
 import { useAppStore } from "../composables/useAppStore";
+import { useDebouncedGatewayRefresh } from "../composables/useDebouncedGatewayRefresh";
 import UsageThroughputChart from "../components/usage/UsageThroughputChart.vue";
 import { formatDurationMs } from "../utils/formatDuration";
 import type {
@@ -21,7 +21,7 @@ type IntegrationDiffResult = {
 const store = useAppStore();
 const clientSetup = ref<ClientSetup | null>(null);
 const logs = ref<RequestLogEntry[]>([]);
-const allLogs = ref<RequestLogEntry[]>([]);
+const providerLatency = ref<ProviderLatency[]>([]);
 const providerMap = ref<Record<string, string>>({});
 const proxyCount = ref(0);
 const providerCount = ref(0);
@@ -82,43 +82,44 @@ interface ProviderLatency {
   avgTotal: number;
 }
 
-const providerLatency = computed<ProviderLatency[]>(() => {
-  const map = new Map<string, { connect: number[]; ttft: number[]; total: number[] }>();
-  for (const log of allLogs.value) {
-    const id = log.provider_id;
-    if (!id) continue;
-    if (!map.has(id)) map.set(id, { connect: [], ttft: [], total: [] });
-    const bucket = map.get(id)!;
-    if (log.upstream_connect_ms != null) bucket.connect.push(log.upstream_connect_ms);
-    if (log.ttft_ms != null) bucket.ttft.push(log.ttft_ms);
-    bucket.total.push(log.latency_ms);
-  }
-  const result: ProviderLatency[] = [];
-  for (const [id, data] of map) {
-    const avg = (arr: number[]) => arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : 0;
-    result.push({
-      providerId: id,
-      name: providerMap.value[id] ?? id,
-      count: data.total.length,
-      avgConnect: avg(data.connect),
-      avgTtft: avg(data.ttft),
-      avgTotal: avg(data.total),
-    });
-  }
-  return result.sort((a, b) => b.count - a.count);
-});
-
 function recentStart() {
   const d = new Date();
   d.setHours(d.getHours() - 2, 0, 0, 0);
   return d.toISOString();
 }
 
+async function refreshLive() {
+  logs.value = (await api.getRequestLogs(8)).data;
+  const [usage, today, latency] = await Promise.all([
+    api.getUsageSummary({
+      start: recentStart(),
+      granularity: "minute",
+    }),
+    api.getUsageSummary({
+      start: new Date(
+        new Date().getFullYear(),
+        new Date().getMonth(),
+        new Date().getDate(),
+      ).toISOString(),
+      granularity: "daily",
+    }),
+    api.getProviderLatencyStats(recentStart()),
+  ]);
+  usageSummary.value = usage;
+  todaySummary.value = today;
+  providerLatency.value = latency.map((item) => ({
+    providerId: item.provider_id,
+    name: providerMap.value[item.provider_id] ?? item.provider_id,
+    count: item.request_count,
+    avgConnect: item.avg_connect_ms,
+    avgTtft: item.avg_ttft_ms,
+    avgTotal: item.avg_total_ms,
+  }));
+}
+
 async function refresh() {
   await store.refreshGateway();
   clientSetup.value = await api.getClientSetup();
-  logs.value = (await api.getRequestLogs(8)).data;
-  allLogs.value = (await api.getRequestLogs(200)).data;
   const [proxies, providers] = await Promise.all([
     api.listModelProxies(),
     api.listProviders(),
@@ -128,17 +129,7 @@ async function refresh() {
   providerMap.value = Object.fromEntries(providers.map((p) => [p.id, p.name]));
   ccIntegrationInstalled.value = await api.getClaudeCodeIntegrationInstalled();
   codexIntegrationInstalled.value = await api.getCodexIntegrationInstalled();
-  usageSummary.value = await api.getUsageSummary({
-    start: recentStart(),
-    granularity: "minute",
-  });
-  // 加载今日分析摘要
-  const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
-  todaySummary.value = await api.getUsageSummary({
-    start: todayStart,
-    granularity: "daily",
-  });
+  await refreshLive();
 }
 
 async function installCcIntegration() {
@@ -264,10 +255,8 @@ function tokenTooltip(log: RequestLogEntry): string {
 
 onMounted(async () => {
   await refresh();
-  await listen<RequestLogEntry>("gateway:request_completed", () => {
-    void refresh();
-  });
 });
+useDebouncedGatewayRefresh(refreshLive, 400, { immediate: false });
 
 defineExpose({ refresh });
 </script>

@@ -18,6 +18,7 @@ import type {
   SelfCheckReport,
   UsageSummary,
   UsageSummaryQuery,
+  ProviderLatencyStat,
   UpsertModelDefinitionPayload,
   UpsertModelProxyPayload,
   CcIntegrationResult,
@@ -106,6 +107,8 @@ export const api = {
     backendInvoke<SelfCheckCommand[]>("get_gateway_self_check_commands"),
   getUsageSummary: (query?: UsageSummaryQuery) =>
     backendInvoke<UsageSummary>("get_usage_summary", { query: query ?? null }),
+  getProviderLatencyStats: (start: string) =>
+    backendInvoke<ProviderLatencyStat[]>("get_provider_latency_stats", { start }),
   listClientSessionOverviews: (limit?: number) =>
     backendInvoke<ClientSessionOverview[]>("list_client_session_overviews", {
       limit: limit ?? null,

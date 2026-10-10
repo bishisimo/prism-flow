@@ -88,10 +88,26 @@ fn resolve_pricing<'a>(
 }
 
 pub fn token_usage_from_entry(entry: &RequestLogEntry) -> Option<TokenUsage> {
-    let raw_input = entry.input_tokens?;
-    let output = entry.output_tokens?;
-    let cache_read = entry.cache_read_tokens.unwrap_or(0);
-    let cache_write = entry.cache_write_tokens.unwrap_or(0);
+    token_usage_from_parts(
+        entry.input_tokens,
+        entry.output_tokens,
+        entry.cache_read_tokens,
+        entry.cache_write_tokens,
+        entry.total_tokens,
+    )
+}
+
+fn token_usage_from_parts(
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_read_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+    _total_tokens: Option<u64>,
+) -> Option<TokenUsage> {
+    let raw_input = input_tokens?;
+    let output = output_tokens?;
+    let cache_read = cache_read_tokens.unwrap_or(0);
+    let cache_write = cache_write_tokens.unwrap_or(0);
 
     // 归一化 input 使其始终表示"总输入（含 cache）"
     let cache_total = cache_read + cache_write;
@@ -148,6 +164,31 @@ pub fn estimate_for_log(
     let usage = token_usage_from_entry(entry)?;
     let provider_id = entry.provider_id.as_deref()?;
     let model = entry.model.as_deref()?;
+    let provider = providers.iter().find(|p| p.id == provider_id)?;
+    let pricing = resolve_pricing(provider, model, registry)?;
+    Some(estimate_cost(&usage, pricing))
+}
+
+pub fn estimate_for_ids(
+    provider_id: Option<&str>,
+    model: Option<&str>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_read_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    providers: &[Provider],
+    registry: &ModelRegistry,
+) -> Option<f64> {
+    let usage = token_usage_from_parts(
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        total_tokens,
+    )?;
+    let provider_id = provider_id?;
+    let model = model?;
     let provider = providers.iter().find(|p| p.id == provider_id)?;
     let pricing = resolve_pricing(provider, model, registry)?;
     Some(estimate_cost(&usage, pricing))

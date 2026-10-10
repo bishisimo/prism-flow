@@ -20,12 +20,26 @@ pub fn list_client_session_overviews(
     limit: usize,
 ) -> AppResult<Vec<ClientSessionOverview>> {
     let now = Utc::now();
-    let sessions = logs.list_client_sessions(None, None, None)?;
-    let mut overviews = Vec::with_capacity(sessions.len().min(limit));
+    let sessions: Vec<_> = logs
+        .list_client_sessions(None, None, None)?
+        .into_iter()
+        .take(limit)
+        .collect();
+    let session_ids: Vec<String> = sessions.iter().map(|s| s.session_id.clone()).collect();
+    let mut conversations_by_session = logs.list_conversations_for_sessions(&session_ids)?;
 
-    for session in sessions.into_iter().take(limit) {
+    let mut overviews = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let conversations = conversations_by_session
+            .remove(&session.session_id)
+            .unwrap_or_default();
         overviews.push(build_session_overview(
-            logs, providers, registry, &session, now,
+            logs,
+            providers,
+            registry,
+            &session,
+            conversations,
+            now,
         )?);
     }
 
@@ -37,17 +51,16 @@ fn build_session_overview(
     providers: &[Provider],
     registry: &ModelRegistry,
     session: &ClientSessionRecord,
+    conversations: Vec<crate::models::ConversationRecord>,
     now: DateTime<Utc>,
 ) -> AppResult<ClientSessionOverview> {
     let provider_id = session.provider_id.as_deref();
     let provider = provider_id.and_then(|id| providers.iter().find(|p| p.id == id));
-    let latest_log = logs.latest_log_for_session(&session.session_id)?;
-    let model = latest_log.as_ref().and_then(|log| log.model.clone());
-    let context_usage_percent = latest_log
-        .as_ref()
-        .and_then(|log| context_usage_for_log(log, provider, registry));
+    let model = session.last_model.clone();
+    let context_usage_percent = model.as_deref().and_then(|name| {
+        context_usage_for_model(name, session.last_input_tokens, provider, registry)
+    });
 
-    let conversations = logs.list_conversations_for_session(&session.session_id)?;
     let mut conversation_overviews = Vec::with_capacity(conversations.len());
     for conversation in conversations {
         conversation_overviews.push(build_conversation_overview(
@@ -89,21 +102,18 @@ fn build_conversation_overview(
     registry: &ModelRegistry,
     conversation: &crate::models::ConversationRecord,
 ) -> AppResult<SessionConversationOverview> {
-    let latest_log = logs.latest_log_for_conversation(&conversation.conversation_key)?;
-    let model = latest_log.as_ref().and_then(|log| log.model.clone());
-    let context_usage_percent = latest_log
-        .as_ref()
-        .and_then(|log| context_usage_for_log(log, provider, registry));
+    let model = conversation.last_model.clone();
+    let context_usage_percent = model.as_deref().and_then(|name| {
+        context_usage_for_model(name, conversation.last_input_tokens, provider, registry)
+    });
 
-    let summary = if let Some(earliest) =
-        logs.earliest_log_for_conversation(&conversation.conversation_key)?
-    {
-        logs.get_detail(&earliest.id)?
-            .map(|detail| summarize_conversation(&detail, &conversation.conversation_key))
-            .unwrap_or_else(|| fallback_conversation_summary(conversation))
-    } else {
-        fallback_conversation_summary(conversation)
-    };
+    let summary = conversation
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| fallback_conversation_summary(logs, conversation));
 
     Ok(SessionConversationOverview {
         conversation_key: conversation.conversation_key.clone(),
@@ -125,7 +135,15 @@ fn summarize_conversation(detail: &RequestLogDetailPayload, conversation_key: &s
     fallback_summary_from_key(conversation_key)
 }
 
-fn fallback_conversation_summary(conversation: &crate::models::ConversationRecord) -> String {
+fn fallback_conversation_summary(
+    logs: &LogStore,
+    conversation: &crate::models::ConversationRecord,
+) -> String {
+    if let Ok(Some(earliest)) = logs.earliest_log_for_conversation(&conversation.conversation_key) {
+        if let Ok(Some(detail)) = logs.get_detail(&earliest.id) {
+            return summarize_conversation(&detail, &conversation.conversation_key);
+        }
+    }
     if conversation.conversation_key.starts_with("fp_") {
         format!(
             "{} · 对话",
@@ -242,16 +260,12 @@ pub fn session_status(last_seen_at: &str, now: DateTime<Utc>) -> SessionActivity
     }
 }
 
-fn context_usage_for_log(
-    log: &crate::models::RequestLogEntry,
+fn context_usage_for_model(
+    model_name: &str,
+    input: u64,
     provider: Option<&Provider>,
     registry: &ModelRegistry,
 ) -> Option<f64> {
-    let input = log.input_tokens.unwrap_or(0);
-
-    let model_name = log.model.as_deref().unwrap_or("");
-
-    // Per-model max_context resolution: ModelAlias.max_context → registry → provider fallback
     let max_context = resolve_max_context(model_name, provider, registry);
 
     if max_context == 0 {

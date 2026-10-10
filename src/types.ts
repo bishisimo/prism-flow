@@ -481,6 +481,14 @@ export interface UsageSummaryQuery {
   granularity?: TimeGranularity;
 }
 
+export interface ProviderLatencyStat {
+  provider_id: string;
+  request_count: number;
+  avg_connect_ms: number;
+  avg_ttft_ms: number;
+  avg_total_ms: number;
+}
+
 export interface ModelTestResult {
   model: string;
   ok: boolean;

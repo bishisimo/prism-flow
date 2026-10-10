@@ -189,6 +189,7 @@ pub fn run() {
             commands::run_gateway_self_check,
             commands::get_gateway_self_check_commands,
             commands::get_usage_summary,
+            commands::get_provider_latency_stats,
             commands::recalculate_costs,
             commands::get_recalculate_preview,
             commands::list_client_session_overviews,

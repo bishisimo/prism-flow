@@ -8,7 +8,8 @@ use crate::models::{
     ModelProxy, ModelRegistry, PagedRequestLogs, Provider, ProviderTestResult,
     RequestLogDetailView, RequestLogEntry, SelfCheckCommand, SelfCheckReport,
     SetVaultMasterPasswordPayload, UnlockVaultPayload, UpsertModelDefinitionPayload,
-    UpsertModelProxyPayload, UpsertProviderPayload, UsageSummary, UsageSummaryQuery, VaultStatus,
+    UpsertModelProxyPayload, UpsertProviderPayload, ProviderLatencyStat, UsageSummary,
+    UsageSummaryQuery, VaultStatus,
 };
 use crate::state::SharedState;
 use crate::store::SecretStore;
@@ -702,19 +703,35 @@ fn all_provider_ids(state: &SharedState) -> Vec<String> {
 }
 
 #[tauri::command]
-pub fn get_usage_summary(
+pub async fn get_usage_summary(
     state: tauri::State<'_, SharedState>,
     query: Option<UsageSummaryQuery>,
-) -> UsageSummary {
+) -> AppResult<UsageSummary> {
+    let state = state.inner().clone();
     let query = query.unwrap_or_default();
-    let mut summary = state.usage_summary(query);
-    let providers = state.list_providers();
-    for item in &mut summary.by_provider {
-        if let Some(provider) = providers.iter().find(|p| p.id == item.key) {
-            item.label = provider.name.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut summary = state.usage_summary(query);
+        let providers = state.config.read(|c| c.providers.clone());
+        for item in &mut summary.by_provider {
+            if let Some(provider) = providers.iter().find(|p| p.id == item.key) {
+                item.label = provider.name.clone();
+            }
         }
-    }
-    summary
+        Ok(summary)
+    })
+    .await
+    .map_err(|err| crate::error::AppError::Message(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn get_provider_latency_stats(
+    state: tauri::State<'_, SharedState>,
+    start: String,
+) -> AppResult<Vec<ProviderLatencyStat>> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.provider_latency_stats(&start))
+        .await
+        .map_err(|err| crate::error::AppError::Message(err.to_string()))?
 }
 
 #[tauri::command]
@@ -739,11 +756,15 @@ pub fn get_recalculate_preview(
 }
 
 #[tauri::command]
-pub fn list_client_session_overviews(
+pub async fn list_client_session_overviews(
     state: tauri::State<'_, SharedState>,
     limit: Option<usize>,
 ) -> AppResult<Vec<ClientSessionOverview>> {
-    state.list_client_session_overviews(limit.unwrap_or(100))
+    let state = state.inner().clone();
+    let limit = limit.unwrap_or(100);
+    tauri::async_runtime::spawn_blocking(move || state.list_client_session_overviews(limit))
+        .await
+        .map_err(|err| crate::error::AppError::Message(err.to_string()))?
 }
 
 #[tauri::command]

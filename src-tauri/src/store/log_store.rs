@@ -5,8 +5,8 @@ use rusqlite::{params, Connection};
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    ClientSessionRecord, ConversationRecord, CostRecalcPreviewItem, RequestLogDetailPayload,
-    RequestLogEntry,
+    ClientSessionRecord, ConversationRecord, CostRecalcPreviewItem, ProviderLatencyStat,
+    RequestLogDetailPayload, RequestLogEntry, UsageFact,
 };
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -17,7 +17,7 @@ pub struct DbSizeBreakdown {
     pub log_count: i64,
 }
 
-const SCHEMA_VERSION: i32 = 12;
+const SCHEMA_VERSION: i32 = 13;
 
 const LOG_SELECT: &str = "
     SELECT
@@ -214,7 +214,8 @@ impl LogStore {
         )?;
         tx.commit()?;
         Self::upsert_client_session(&conn, entry)?;
-        Self::upsert_conversation(&conn, entry)?;
+        let summary = crate::gateway::log_capture::first_user_summary(detail, 120);
+        Self::upsert_conversation(&conn, entry, summary)?;
         Ok(())
     }
 
@@ -241,8 +242,8 @@ impl LogStore {
                 session_id, client, workspace, profile_id, provider_id,
                 started_at, last_seen_at,
                 request_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                total_tokens, estimated_cost_usd
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?12)
+                total_tokens, estimated_cost_usd, last_model, last_input_tokens
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
             ON CONFLICT(session_id) DO UPDATE SET
                 client = COALESCE(excluded.client, client_sessions.client),
                 workspace = CASE
@@ -276,7 +277,17 @@ impl LogStore {
                 cache_read_tokens = client_sessions.cache_read_tokens + excluded.cache_read_tokens,
                 cache_write_tokens = client_sessions.cache_write_tokens + excluded.cache_write_tokens,
                 total_tokens = client_sessions.total_tokens + excluded.total_tokens,
-                estimated_cost_usd = client_sessions.estimated_cost_usd + excluded.estimated_cost_usd
+                estimated_cost_usd = client_sessions.estimated_cost_usd + excluded.estimated_cost_usd,
+                last_model = CASE
+                    WHEN excluded.last_seen_at >= client_sessions.last_seen_at
+                    THEN COALESCE(excluded.last_model, client_sessions.last_model)
+                    ELSE client_sessions.last_model
+                END,
+                last_input_tokens = CASE
+                    WHEN excluded.last_seen_at >= client_sessions.last_seen_at
+                    THEN excluded.last_input_tokens
+                    ELSE client_sessions.last_input_tokens
+                END
             ",
             params![
                 session_id,
@@ -291,6 +302,8 @@ impl LogStore {
                 cache_write,
                 total,
                 cost,
+                entry.model,
+                entry.input_tokens.unwrap_or(0) as i64,
             ],
         )?;
 
@@ -323,7 +336,11 @@ impl LogStore {
         Ok(())
     }
 
-    fn upsert_conversation(conn: &Connection, entry: &RequestLogEntry) -> AppResult<()> {
+    fn upsert_conversation(
+        conn: &Connection,
+        entry: &RequestLogEntry,
+        summary: Option<String>,
+    ) -> AppResult<()> {
         let Some(conversation_key) = entry
             .conversation_key
             .as_deref()
@@ -349,8 +366,9 @@ impl LogStore {
                 started_at, last_seen_at,
                 request_count, turn_count, input_tokens, output_tokens,
                 cache_read_tokens, cache_write_tokens,
-                total_tokens, estimated_cost_usd
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 1, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                total_tokens, estimated_cost_usd,
+                summary, last_model, last_input_tokens
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 1, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
             ON CONFLICT(conversation_key) DO UPDATE SET
                 client = COALESCE(excluded.client, conversations.client),
                 workspace = CASE
@@ -395,24 +413,42 @@ impl LogStore {
                 cache_read_tokens = conversations.cache_read_tokens + excluded.cache_read_tokens,
                 cache_write_tokens = conversations.cache_write_tokens + excluded.cache_write_tokens,
                 total_tokens = conversations.total_tokens + excluded.total_tokens,
-                estimated_cost_usd = conversations.estimated_cost_usd + excluded.estimated_cost_usd
+                estimated_cost_usd = conversations.estimated_cost_usd + excluded.estimated_cost_usd,
+                summary = CASE
+                    WHEN conversations.summary IS NULL OR conversations.summary = ''
+                    THEN COALESCE(excluded.summary, conversations.summary)
+                    ELSE conversations.summary
+                END,
+                last_model = CASE
+                    WHEN excluded.last_seen_at >= conversations.last_seen_at
+                    THEN COALESCE(excluded.last_model, conversations.last_model)
+                    ELSE conversations.last_model
+                END,
+                last_input_tokens = CASE
+                    WHEN excluded.last_seen_at >= conversations.last_seen_at
+                    THEN excluded.last_input_tokens
+                    ELSE conversations.last_input_tokens
+                END
             ",
             params![
-                conversation_key,        // ?1
-                entry.client,            // ?2
-                entry.workspace,         // ?3
-                entry.profile_id,        // ?4
-                entry.provider_id,       // ?5
-                entry.client_session_id, // ?6
-                entry.thread_id,         // ?7
-                entry.timestamp,         // ?8
-                turn_num,                // ?9
-                input,                   // ?10
-                output,                  // ?11
-                cache_read,              // ?12
-                cache_write,             // ?13
-                total,                   // ?14
-                cost,                    // ?15
+                conversation_key,
+                entry.client,
+                entry.workspace,
+                entry.profile_id,
+                entry.provider_id,
+                entry.client_session_id,
+                entry.thread_id,
+                entry.timestamp,
+                turn_num,
+                input,
+                output,
+                cache_read,
+                cache_write,
+                total,
+                cost,
+                summary,
+                entry.model,
+                input,
             ],
         )?;
 
@@ -470,6 +506,20 @@ impl LogStore {
             )?;
         }
 
+        let mut preserved_summaries = std::collections::HashMap::<String, Option<String>>::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT conversation_key, summary FROM conversations WHERE summary IS NOT NULL AND summary != ''",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+            for row in rows {
+                let (key, summary) = row?;
+                preserved_summaries.insert(key, summary);
+            }
+        }
+
         tx.execute_batch(
             "
             DELETE FROM client_session_conversations;
@@ -480,7 +530,12 @@ impl LogStore {
 
         for entry in &entries {
             Self::upsert_client_session(&tx, entry)?;
-            Self::upsert_conversation(&tx, entry)?;
+            let summary = entry
+                .conversation_key
+                .as_ref()
+                .and_then(|key| preserved_summaries.get(key).cloned())
+                .flatten();
+            Self::upsert_conversation(&tx, entry, summary)?;
         }
 
         tx.commit()?;
@@ -602,6 +657,67 @@ impl LogStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
     }
 
+    /// 用量聚合只读请求元数据列，不做时间排序。
+    pub fn list_usage_facts(
+        &self,
+        start: Option<&str>,
+        end: Option<&str>,
+        provider_id: Option<&str>,
+    ) -> AppResult<Vec<UsageFact>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let mut stmt = conn.prepare(
+            "
+            SELECT
+                timestamp, provider_id, model, client, workspace,
+                client_session_id, conversation_key, outcome,
+                input_tokens, output_tokens, total_tokens,
+                cache_read_tokens, cache_write_tokens, estimated_cost_usd,
+                error_detail_json
+            FROM request_logs
+            WHERE (?1 IS NULL OR timestamp >= ?1)
+              AND (?2 IS NULL OR timestamp <= ?2)
+              AND (?3 IS NULL OR provider_id = ?3)
+            ",
+        )?;
+        let rows = stmt.query_map(params![start, end, provider_id], row_to_usage_fact)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+    }
+
+    /// 按 Provider 汇总连接/首包/总耗时，供控制台延迟卡片使用。
+    pub fn provider_latency_stats(&self, start: &str) -> AppResult<Vec<ProviderLatencyStat>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let mut stmt = conn.prepare(
+            "
+            SELECT
+                provider_id,
+                COUNT(*),
+                CAST(AVG(upstream_connect_ms) AS INTEGER),
+                CAST(AVG(ttft_ms) AS INTEGER),
+                CAST(AVG(latency_ms) AS INTEGER)
+            FROM request_logs
+            WHERE timestamp >= ?1 AND provider_id IS NOT NULL AND provider_id != ''
+            GROUP BY provider_id
+            ORDER BY COUNT(*) DESC
+            ",
+        )?;
+        let rows = stmt.query_map([start], |row| {
+            Ok(ProviderLatencyStat {
+                provider_id: row.get(0)?,
+                request_count: row.get::<_, i64>(1)? as u64,
+                avg_connect_ms: row.get::<_, Option<i64>>(2)?.unwrap_or(0) as u64,
+                avg_ttft_ms: row.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
+                avg_total_ms: row.get::<_, i64>(4)? as u64,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+    }
+
     /// 按 last_seen_at 与 Provider 筛选持久化 Client Session。
     pub fn list_client_sessions(
         &self,
@@ -619,7 +735,8 @@ impl LogStore {
                 session_id, client, workspace, profile_id, provider_id,
                 started_at, last_seen_at,
                 request_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                total_tokens, estimated_cost_usd, conversation_count
+                total_tokens, estimated_cost_usd, conversation_count,
+                last_model, last_input_tokens
             FROM client_sessions
             WHERE (?1 IS NULL OR last_seen_at >= ?1)
               AND (?2 IS NULL OR last_seen_at <= ?2)
@@ -644,6 +761,8 @@ impl LogStore {
                 total_tokens: row.get::<_, i64>(12)? as u64,
                 estimated_cost_usd: row.get(13)?,
                 conversation_count: row.get::<_, i64>(14)? as u64,
+                last_model: row.get(15)?,
+                last_input_tokens: row.get::<_, Option<i64>>(16)?.unwrap_or(0) as u64,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
@@ -668,8 +787,8 @@ impl LogStore {
                 started_at, last_seen_at,
                 request_count, turn_count, input_tokens, output_tokens,
                 cache_read_tokens, cache_write_tokens,
-                total_tokens,
-                estimated_cost_usd
+                total_tokens, estimated_cost_usd,
+                summary, last_model, last_input_tokens
             FROM conversations
             WHERE (?1 IS NULL OR last_seen_at >= ?1)
               AND (?2 IS NULL OR last_seen_at <= ?2)
@@ -677,68 +796,51 @@ impl LogStore {
             ORDER BY last_seen_at DESC
             ",
         )?;
-        let rows = stmt.query_map(params![start, end, provider_id], |row| {
-            Ok(ConversationRecord {
-                conversation_key: row.get(0)?,
-                client: row.get(1)?,
-                workspace: row.get(2)?,
-                profile_id: row.get(3)?,
-                provider_id: row.get(4)?,
-                client_session_id: row.get(5)?,
-                thread_id: row.get(6)?,
-                started_at: row.get(7)?,
-                last_seen_at: row.get(8)?,
-                request_count: row.get::<_, i64>(9)? as u64,
-                turn_count: row.get::<_, i64>(10)? as u64,
-                input_tokens: row.get::<_, i64>(11)? as u64,
-                output_tokens: row.get::<_, i64>(12)? as u64,
-                cache_read_tokens: row.get::<_, i64>(13)? as u64,
-                cache_write_tokens: row.get::<_, i64>(14)? as u64,
-                total_tokens: row.get::<_, i64>(15)? as u64,
-                estimated_cost_usd: row.get(16)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![start, end, provider_id], conversation_row_mapper)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
     }
 
-    pub fn list_conversations_for_session(
+    /// 一次查出多个 session 下的 conversations，按 session_id 分组。
+    pub fn list_conversations_for_sessions(
         &self,
-        session_id: &str,
-    ) -> AppResult<Vec<ConversationRecord>> {
+        session_ids: &[String],
+    ) -> AppResult<std::collections::HashMap<String, Vec<ConversationRecord>>> {
+        let mut grouped = std::collections::HashMap::<String, Vec<ConversationRecord>>::new();
+        if session_ids.is_empty() {
+            return Ok(grouped);
+        }
         let conn = self
             .conn
             .lock()
             .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let mut stmt = conn.prepare(
+        let placeholders = session_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
             "
             SELECT
+                j.session_id,
                 c.conversation_key, c.client, c.workspace, c.profile_id, c.provider_id,
                 c.client_session_id, c.thread_id,
                 c.started_at, c.last_seen_at,
                 c.request_count, c.turn_count, c.input_tokens, c.output_tokens,
                 c.cache_read_tokens, c.cache_write_tokens,
-                c.total_tokens,
-                c.estimated_cost_usd
+                c.total_tokens, c.estimated_cost_usd,
+                c.summary, c.last_model, c.last_input_tokens
             FROM client_session_conversations j
             JOIN conversations c ON c.conversation_key = j.conversation_key
-            WHERE j.session_id = ?1
+            WHERE j.session_id IN ({placeholders})
             ORDER BY c.last_seen_at DESC
-            ",
-        )?;
-        let rows = stmt.query_map([session_id], conversation_row_mapper)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
-    }
-
-    pub fn latest_log_for_session(&self, session_id: &str) -> AppResult<Option<RequestLogEntry>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let sql =
-            format!("{LOG_SELECT} WHERE client_session_id = ?1 ORDER BY timestamp DESC LIMIT 1");
+            "
+        );
         let mut stmt = conn.prepare(&sql)?;
-        let mut rows = stmt.query_map([session_id], row_to_entry)?;
-        Ok(rows.next().transpose()?)
+        let rows = stmt.query_map(rusqlite::params_from_iter(session_ids.iter()), |row| {
+            let session_id: String = row.get(0)?;
+            Ok((session_id, conversation_row_from(row, 1)?))
+        })?;
+        for row in rows {
+            let (session_id, record) = row?;
+            grouped.entry(session_id).or_default().push(record);
+        }
+        Ok(grouped)
     }
 
     pub fn earliest_log_for_conversation(
@@ -751,21 +853,6 @@ impl LogStore {
             .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
         let sql =
             format!("{LOG_SELECT} WHERE conversation_key = ?1 ORDER BY timestamp ASC LIMIT 1");
-        let mut stmt = conn.prepare(&sql)?;
-        let mut rows = stmt.query_map([conversation_key], row_to_entry)?;
-        Ok(rows.next().transpose()?)
-    }
-
-    pub fn latest_log_for_conversation(
-        &self,
-        conversation_key: &str,
-    ) -> AppResult<Option<RequestLogEntry>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let sql =
-            format!("{LOG_SELECT} WHERE conversation_key = ?1 ORDER BY timestamp DESC LIMIT 1");
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query_map([conversation_key], row_to_entry)?;
         Ok(rows.next().transpose()?)
@@ -981,6 +1068,23 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     add_column("ALTER TABLE request_logs ADD COLUMN error_detail_json TEXT")?;
     add_column("ALTER TABLE request_logs ADD COLUMN requested_model TEXT")?;
 
+    // v13: 会话列表摘要与最近模型，避免按对话读详情
+    add_column("ALTER TABLE conversations ADD COLUMN summary TEXT")?;
+    add_column("ALTER TABLE conversations ADD COLUMN last_model TEXT")?;
+    add_column(
+        "ALTER TABLE conversations ADD COLUMN last_input_tokens INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column("ALTER TABLE client_sessions ADD COLUMN last_model TEXT")?;
+    add_column(
+        "ALTER TABLE client_sessions ADD COLUMN last_input_tokens INTEGER NOT NULL DEFAULT 0",
+    )?;
+    conn.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_request_logs_ts_provider
+            ON request_logs(timestamp, provider_id);
+        ",
+    )?;
+
     ensure_columns(conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
@@ -1040,6 +1144,25 @@ fn ensure_columns(conn: &Connection) -> AppResult<()> {
     }
     if !has_column("request_logs", "error_detail_json") {
         add_column("ALTER TABLE request_logs ADD COLUMN error_detail_json TEXT")?;
+    }
+    if !has_column("conversations", "summary") {
+        add_column("ALTER TABLE conversations ADD COLUMN summary TEXT")?;
+    }
+    if !has_column("conversations", "last_model") {
+        add_column("ALTER TABLE conversations ADD COLUMN last_model TEXT")?;
+    }
+    if !has_column("conversations", "last_input_tokens") {
+        add_column(
+            "ALTER TABLE conversations ADD COLUMN last_input_tokens INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+    if !has_column("client_sessions", "last_model") {
+        add_column("ALTER TABLE client_sessions ADD COLUMN last_model TEXT")?;
+    }
+    if !has_column("client_sessions", "last_input_tokens") {
+        add_column(
+            "ALTER TABLE client_sessions ADD COLUMN last_input_tokens INTEGER NOT NULL DEFAULT 0",
+        )?;
     }
 
     // One-time recompute: fix total_tokens that was missing cache_read + cache_write
@@ -1166,24 +1289,34 @@ impl LogStore {
 }
 
 fn conversation_row_mapper(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRecord> {
+    conversation_row_from(row, 0)
+}
+
+fn conversation_row_from(
+    row: &rusqlite::Row<'_>,
+    offset: usize,
+) -> rusqlite::Result<ConversationRecord> {
     Ok(ConversationRecord {
-        conversation_key: row.get(0)?,
-        client: row.get(1)?,
-        workspace: row.get(2)?,
-        profile_id: row.get(3)?,
-        provider_id: row.get(4)?,
-        client_session_id: row.get(5)?,
-        thread_id: row.get(6)?,
-        started_at: row.get(7)?,
-        last_seen_at: row.get(8)?,
-        request_count: row.get::<_, i64>(9)? as u64,
-        turn_count: row.get::<_, i64>(10)? as u64,
-        input_tokens: row.get::<_, i64>(11)? as u64,
-        output_tokens: row.get::<_, i64>(12)? as u64,
-        cache_read_tokens: row.get::<_, i64>(13)? as u64,
-        cache_write_tokens: row.get::<_, i64>(14)? as u64,
-        total_tokens: row.get::<_, i64>(15)? as u64,
-        estimated_cost_usd: row.get(16)?,
+        conversation_key: row.get(offset)?,
+        client: row.get(offset + 1)?,
+        workspace: row.get(offset + 2)?,
+        profile_id: row.get(offset + 3)?,
+        provider_id: row.get(offset + 4)?,
+        client_session_id: row.get(offset + 5)?,
+        thread_id: row.get(offset + 6)?,
+        started_at: row.get(offset + 7)?,
+        last_seen_at: row.get(offset + 8)?,
+        request_count: row.get::<_, i64>(offset + 9)? as u64,
+        turn_count: row.get::<_, i64>(offset + 10)? as u64,
+        input_tokens: row.get::<_, i64>(offset + 11)? as u64,
+        output_tokens: row.get::<_, i64>(offset + 12)? as u64,
+        cache_read_tokens: row.get::<_, i64>(offset + 13)? as u64,
+        cache_write_tokens: row.get::<_, i64>(offset + 14)? as u64,
+        total_tokens: row.get::<_, i64>(offset + 15)? as u64,
+        estimated_cost_usd: row.get(offset + 16)?,
+        summary: row.get(offset + 17)?,
+        last_model: row.get(offset + 18)?,
+        last_input_tokens: row.get::<_, Option<i64>>(offset + 19)?.unwrap_or(0) as u64,
     })
 }
 
@@ -1250,6 +1383,27 @@ fn error_detail_json(
 
 fn parse_error_detail(raw: Option<&str>) -> Option<crate::models::RequestErrorDetail> {
     raw.and_then(|json| serde_json::from_str(json).ok())
+}
+
+fn row_to_usage_fact(row: &rusqlite::Row<'_>) -> rusqlite::Result<UsageFact> {
+    let error_detail_json: Option<String> = row.get(14)?;
+    Ok(UsageFact {
+        timestamp: row.get(0)?,
+        provider_id: row.get(1)?,
+        model: row.get(2)?,
+        client: row.get(3)?,
+        workspace: row.get(4)?,
+        client_session_id: row.get(5)?,
+        conversation_key: row.get(6)?,
+        outcome: parse_outcome(row.get::<_, Option<String>>(7)?.as_deref()),
+        input_tokens: row.get(8)?,
+        output_tokens: row.get(9)?,
+        total_tokens: row.get(10)?,
+        cache_read_tokens: row.get(11)?,
+        cache_write_tokens: row.get(12)?,
+        estimated_cost_usd: row.get(13)?,
+        error_detail: parse_error_detail(error_detail_json.as_deref()),
+    })
 }
 
 #[cfg(test)]
@@ -1529,6 +1683,71 @@ mod tests {
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].conversation_key, "conv-openai-new");
         assert_eq!(filtered[0].provider_id.as_deref(), Some("openai"));
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn persists_conversation_summary_once_and_updates_last_model() {
+        let dir = std::env::temp_dir().join(format!(
+            "prism-flow-conversation-summary-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = LogStore::open(dir.join("test.db")).unwrap();
+        let detail = sample_detail();
+
+        let mut first = sample_entry("turn-1", "2026-05-25T10:00:00Z");
+        first.conversation_key = Some("conv-summary".into());
+        first.client_session_id = Some("sess-summary".into());
+        first.model = Some("claude-sonnet".into());
+        first.input_tokens = Some(42);
+        store.append(&first, &detail, false).unwrap();
+
+        let mut later_detail = sample_detail();
+        later_detail.request_messages[0].text = Some("second turn".into());
+        let mut second = sample_entry("turn-2", "2026-05-25T11:00:00Z");
+        second.conversation_key = Some("conv-summary".into());
+        second.client_session_id = Some("sess-summary".into());
+        second.model = Some("gpt-4o".into());
+        second.input_tokens = Some(99);
+        store.append(&second, &later_detail, false).unwrap();
+
+        let conversations = store.list_conversations(None, None, None).unwrap();
+        assert_eq!(conversations.len(), 1);
+        assert_eq!(conversations[0].summary.as_deref(), Some("hello"));
+        assert_eq!(conversations[0].last_model.as_deref(), Some("gpt-4o"));
+        assert_eq!(conversations[0].last_input_tokens, 99);
+
+        let grouped = store
+            .list_conversations_for_sessions(&["sess-summary".into()])
+            .unwrap();
+        assert_eq!(grouped["sess-summary"].len(), 1);
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn list_usage_facts_does_not_require_sort() {
+        let dir =
+            std::env::temp_dir().join(format!("prism-flow-usage-facts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = LogStore::open(dir.join("test.db")).unwrap();
+        let detail = sample_detail();
+        store
+            .append(&sample_entry("a", "2026-05-20T08:00:00Z"), &detail, false)
+            .unwrap();
+        store
+            .append(&sample_entry("b", "2026-05-22T12:00:00Z"), &detail, false)
+            .unwrap();
+
+        let facts = store.list_usage_facts(None, None, None).unwrap();
+        let logs = store.list_filtered(None, None, None).unwrap();
+        assert_eq!(facts.len(), logs.len());
+        assert_eq!(
+            facts.iter().map(|f| f.total_tokens.unwrap_or(0)).sum::<u64>(),
+            logs.iter().map(|l| l.total_tokens.unwrap_or(0)).sum::<u64>()
+        );
 
         std::fs::remove_dir_all(dir).ok();
     }

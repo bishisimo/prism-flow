@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
-import { listen } from "@tauri-apps/api/event";
+import { computed, ref, watch } from "vue";
 import { NSelect } from "naive-ui";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
+import { useDebouncedGatewayRefresh } from "../composables/useDebouncedGatewayRefresh";
 import LogConversationListItem from "../components/logs/LogConversationListItem.vue";
 import LogConversationPanel from "../components/logs/LogConversationPanel.vue";
 import {
@@ -280,12 +280,7 @@ watch(filteredConversations, () => {
   syncSelectionToScopeFilter();
 });
 
-onMounted(async () => {
-  await refresh();
-  await listen("gateway:request_completed", () => {
-    void refresh();
-  });
-});
+useDebouncedGatewayRefresh(() => refresh());
 
 defineExpose({ refresh });
 </script>

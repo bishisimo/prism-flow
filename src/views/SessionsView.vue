@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
-import { listen } from "@tauri-apps/api/event";
+import { computed, ref, watch } from "vue";
 import { api } from "../api";
 import { formatCost, formatTokens } from "../components/usage/chartUtils";
 import { useNavigation } from "../composables/useNavigation";
+import { useDebouncedGatewayRefresh } from "../composables/useDebouncedGatewayRefresh";
 import type {
   ClientSessionOverview,
   SessionActivityStatus,
@@ -145,14 +145,11 @@ watch([statusFilter, clientFilter], () => {
   }
 });
 
-onMounted(async () => {
+useDebouncedGatewayRefresh(async () => {
   await refresh();
   if (nav.sessionFocusId.value) {
     selectedId.value = nav.sessionFocusId.value;
   }
-  await listen("gateway:request_completed", () => {
-    void refresh();
-  });
 });
 </script>
 
