@@ -10,7 +10,8 @@ name = "prism_flow_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+# Windows test executables also need the Common Controls v6 manifest.
+tauri-build = "2.8"
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
@@ -20,24 +21,23 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls", "socks"] }
+reqwest = { version = "0.13", features = ["json", "stream", "socks"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde", "clock"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tower-http = { version = "0.6", features = ["cors", "trace"] }
+tower-http = { version = "0.7", features = ["cors", "trace"] }
 futures = "0.3"
 bytes = "1"
 iota_stronghold = "2"
-rust-argon2 = "2"
+rust-argon2 = "3"
 zeroize = { version = "1", features = ["zeroize_derive"] }
-rand_core = { version = "0.9", features = ["os_rng"] }
-rand_chacha = "0.9"
+getrandom = "0.4"
 thiserror = "2"
-dirs = "6"
-parking_lot = "0.12"
+dirs = "7"
+parking_lot = "0.13"
 regex = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
-zstd = "0.13"
-keyring = "3"
-toml = "0.8"
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+zstd = "0.14"
+keyring = "4"
+toml = "1"

@@ -10,13 +10,13 @@ export default defineConfig(async () => ({
 
   build: {
     chunkSizeWarningLimit: 750,
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         app: "index.html",
       },
       output: {
-        manualChunks: {
-          "naive-ui": ["naive-ui"],
+        codeSplitting: {
+          groups: [{ name: "naive-ui", test: /node_modules[\\/]naive-ui[\\/]/ }],
         },
       },
     },

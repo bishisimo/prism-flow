@@ -108,6 +108,7 @@ fn vault_kdf_config() -> argon2::Config<'static> {
         lanes: if cfg!(test) { 1 } else { 2 },
         mem_cost: if cfg!(test) { 512 } else { 4_096 },
         secret: &[],
+        thread_mode: argon2::ThreadMode::Sequential,
         time_cost: if cfg!(test) { 1 } else { 2 },
         variant: argon2::Variant::Argon2id,
         version: argon2::Version::Version13,
@@ -123,9 +124,7 @@ fn load_or_create_salt(salt_path: &Path) -> [u8; HASH_LENGTH] {
         if let Some(parent) = salt_path.parent() {
             std::fs::create_dir_all(parent).expect("failed to create stronghold salt directory");
         }
-        use rand_chacha::ChaCha20Rng;
-        use rand_core::{RngCore, SeedableRng};
-        ChaCha20Rng::from_os_rng().fill_bytes(&mut salt);
+        getrandom::fill(&mut salt).expect("failed to generate stronghold salt");
         std::fs::write(salt_path, salt).expect("failed to write stronghold salt");
     }
     salt

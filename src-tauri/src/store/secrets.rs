@@ -10,6 +10,9 @@ use crate::models::VaultStatus;
 use crate::store::stronghold_vault::{self, StrongholdVault, VaultError, VaultKeyMode};
 use crate::store::vault_meta::VaultMeta;
 
+#[cfg(test)]
+const KEYCHAIN_SERVICE: &str = "com.aiden.prism-flow.tests";
+#[cfg(not(test))]
 const KEYCHAIN_SERVICE: &str = "com.aiden.prism-flow";
 const KEYCHAIN_ACCOUNT: &str = "vault-master-password";
 
