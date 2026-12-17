@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./app-icon.png" width="96" alt="Prism Flow">
+  <img src="./src-tauri/icons/128x128@2x.png" width="96" alt="Prism Flow">
 </p>
 
 # Prism Flow
