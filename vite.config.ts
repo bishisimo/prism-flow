@@ -13,7 +13,6 @@ export default defineConfig(async () => ({
     rollupOptions: {
       input: {
         app: "index.html",
-        prototype: "prototype.html",
       },
       output: {
         manualChunks: {
