@@ -1,11 +1,15 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+use axum::http::HeaderMap;
 use serde_json::Value;
 
-use crate::models::{ConversationAnalysis, LogContentNode, RequestLogDetailPayload, ResolvedRoute};
+use crate::models::{
+    CapturedHeader, ConversationAnalysis, LogContentNode, RequestLogDetailPayload, ResolvedRoute,
+};
 
 const MAX_TEXT_LEN: usize = 100_000;
+const WIRE_TEXT_CAP: usize = 100_000;
 
 pub fn capture_request(path: &str, body: &Value, route: &ResolvedRoute) -> RequestLogDetailPayload {
     let request_messages = match path {
@@ -19,7 +23,63 @@ pub fn capture_request(path: &str, body: &Value, route: &ResolvedRoute) -> Reque
         request_messages,
         response: None,
         analysis,
+        request_headers: Vec::new(),
+        request_body: Some(format_json_body(body)),
+        response_headers: Vec::new(),
+        response_body: None,
     }
+}
+
+pub fn capture_http_headers(headers: &HeaderMap) -> Vec<CapturedHeader> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let name = name.as_str().to_string();
+            let raw = value.to_str().unwrap_or("").to_string();
+            CapturedHeader {
+                value: if sensitive_header(&name) {
+                    "••••".into()
+                } else {
+                    raw
+                },
+                name,
+            }
+        })
+        .collect()
+}
+
+pub fn format_json_body(body: &Value) -> String {
+    let pretty = serde_json::to_string_pretty(body).unwrap_or_else(|_| body.to_string());
+    bounded_text(&pretty)
+}
+
+pub fn format_bytes_body(bytes: &[u8], truncated: bool) -> String {
+    let mut text = bounded_text(&String::from_utf8_lossy(bytes));
+    if truncated && !text.ends_with("（已截断）") {
+        text.push_str("\n…（已截断）");
+    }
+    text
+}
+
+fn bounded_text(text: &str) -> String {
+    if text.chars().count() <= WIRE_TEXT_CAP {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(WIRE_TEXT_CAP).collect();
+    out.push_str("\n…（已截断）");
+    out
+}
+
+fn sensitive_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
+            | "x-api-key"
+            | "api-key"
+    )
 }
 
 pub fn capture_response(path: &str, body: &[u8]) -> Option<LogContentNode> {
@@ -29,6 +89,67 @@ pub fn capture_response(path: &str, body: &[u8]) -> Option<LogContentNode> {
         "/v1/responses" => Some(parse_responses_output(&value)),
         _ => Some(parse_openai_chat_response(&value)),
     }
+}
+
+/// 把上游非 2xx 的响应体收成可展示的错误节点，并抽出一句摘要。
+pub fn capture_error_body(status: u16, body: &[u8]) -> (String, LogContentNode) {
+    let summary = extract_error_summary(body);
+    let text = error_body_text(body);
+    let node = LogContentNode {
+        role: None,
+        kind: "error".into(),
+        label: Some(format!("HTTP {status}")),
+        text: Some(truncate(&text)),
+        children: Vec::new(),
+    };
+    (summary, node)
+}
+
+pub fn extract_error_summary(body: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(body);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        for key in ["message", "error", "detail"] {
+            if let Some(message) = value.get(key).and_then(Value::as_str) {
+                return truncate_chars(message, 500);
+            }
+            if let Some(error) = value.get(key) {
+                if let Some(message) = error.get("message").and_then(Value::as_str) {
+                    return truncate_chars(message, 500);
+                }
+                if let Some(message) = error.as_str() {
+                    return truncate_chars(message, 500);
+                }
+            }
+        }
+    }
+    truncate_chars(trimmed, 500)
+}
+
+fn error_body_text(body: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(body);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "(空响应体)".into();
+    }
+    if body.len() <= 64 * 1024 {
+        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+            if let Ok(pretty) = serde_json::to_string_pretty(&value) {
+                return pretty;
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn truncate_chars(input: &str, max: usize) -> String {
+    if input.chars().count() <= max {
+        return input.to_string();
+    }
+    input.chars().take(max).collect::<String>() + "…"
 }
 
 /// 从请求详情提取首条用户消息摘要，供会话列表展示。
@@ -613,5 +734,22 @@ mod tests {
             .text
             .or_else(|| node.children.first().and_then(|c| c.text.clone()));
         assert_eq!(text.as_deref(), Some("pong"));
+    }
+
+    #[test]
+    fn captures_upstream_error_body() {
+        let body = br#"{"error":{"message":"model is overloaded","type":"server_error"}}"#;
+        let (summary, node) = capture_error_body(500, body);
+        assert_eq!(summary, "model is overloaded");
+        assert_eq!(node.kind, "error");
+        assert_eq!(node.label.as_deref(), Some("HTTP 500"));
+        assert!(node.text.unwrap().contains("model is overloaded"));
+    }
+
+    #[test]
+    fn captures_plain_text_error_body() {
+        let (summary, node) = capture_error_body(502, b"bad gateway from edge");
+        assert_eq!(summary, "bad gateway from edge");
+        assert_eq!(node.text.as_deref(), Some("bad gateway from edge"));
     }
 }

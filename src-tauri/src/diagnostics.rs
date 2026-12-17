@@ -45,7 +45,6 @@ pub async fn run_self_check(
         });
     }
 
-    checks.push(check_default_provider(state));
     checks.extend(check_provider_keys(state));
 
     if include_upstream {
@@ -102,8 +101,10 @@ pub async fn probe_provider_upstream(
     api_key: &str,
     is_draft: bool,
     client: &Client,
+    probe_models: &[String],
 ) -> crate::provider_test::ProviderProbeOutcome {
-    crate::provider_test::test_provider_upstream(provider, api_key, is_draft, client).await
+    crate::provider_test::test_provider_upstream(provider, api_key, is_draft, client, probe_models)
+        .await
 }
 
 fn check_gateway_running(running: bool) -> SelfCheckItem {
@@ -149,42 +150,6 @@ async fn check_http_get(id: &str, name: &str, url: &str) -> SelfCheckItem {
     }
 }
 
-fn check_default_provider(state: &SharedState) -> SelfCheckItem {
-    let started = Instant::now();
-    match state.config.read(|c| c.default_provider_id.clone()) {
-        Some(id) => match state.get_provider(&id) {
-            Ok(provider) if provider.enabled => SelfCheckItem {
-                id: "default_provider".into(),
-                name: "默认 Provider".into(),
-                ok: true,
-                latency_ms: started.elapsed().as_millis() as u64,
-                message: format!("{} ({})", provider.name, id),
-            },
-            Ok(_) => SelfCheckItem {
-                id: "default_provider".into(),
-                name: "默认 Provider".into(),
-                ok: false,
-                latency_ms: started.elapsed().as_millis() as u64,
-                message: format!("默认 Provider {id} 已禁用"),
-            },
-            Err(err) => SelfCheckItem {
-                id: "default_provider".into(),
-                name: "默认 Provider".into(),
-                ok: false,
-                latency_ms: started.elapsed().as_millis() as u64,
-                message: err.to_string(),
-            },
-        },
-        None => SelfCheckItem {
-            id: "default_provider".into(),
-            name: "默认 Provider".into(),
-            ok: false,
-            latency_ms: started.elapsed().as_millis() as u64,
-            message: "未配置默认 Provider".into(),
-        },
-    }
-}
-
 fn check_provider_keys(state: &SharedState) -> Vec<SelfCheckItem> {
     let providers = state.list_providers();
     let enabled: Vec<_> = providers.iter().filter(|p| p.enabled).collect();
@@ -225,17 +190,20 @@ fn check_provider_keys(state: &SharedState) -> Vec<SelfCheckItem> {
 
 async fn check_providers_upstream(state: &SharedState) -> Vec<SelfCheckItem> {
     let providers = state.list_providers();
+    let registry = state.model_registry();
     let mut items = Vec::new();
 
     for provider in providers.iter().filter(|p| p.enabled) {
         let started = Instant::now();
         let item = match state.provider_api_key(&provider.id) {
             Ok(api_key) => {
+                let probe_models = registry.current_probe_models(&provider.id);
                 let outcome = probe_provider_upstream(
                     provider,
                     &api_key,
                     false,
                     state.http_client_for_provider(provider).as_ref(),
+                    &probe_models,
                 )
                 .await;
                 SelfCheckItem {

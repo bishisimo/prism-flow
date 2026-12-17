@@ -1,6 +1,7 @@
 import { createApp } from "vue";
 import App from "./App.vue";
 import "./styles/global.css";
+import "./styles/workbench.css";
 
 function showFatalBootError(message: string) {
   const root = document.getElementById("app");

@@ -1,829 +1,579 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, onBeforeUnmount, reactive, ref } from "vue";
+import { NSelect } from "naive-ui";
+import AppIcon from "../components/AppIcon.vue";
 import { api } from "../api";
 import { useNavigation } from "../composables/useNavigation";
-import type { ClientModelEntry, ClientModelMap, ModelProxy, Provider } from "../types";
-
-const BUILTIN_CLIENTS = [
-  { id: "codex", label: "Codex" },
-  { id: "claude-code", label: "Claude Code" },
-] as const;
-
-const CLIENT_MODEL_PRESETS: Record<string, string[]> = {
-  codex: ["gpt-5", "gpt-5-mini", "o4-mini"],
-  "claude-code": ["claude", "claude-sonnet", "claude-opus", "claude-haiku"],
-};
-
+import { registerLeaveGuard } from "../composables/useLeaveGuard";
+import type {
+  ClientModelEntry,
+  ClientModelMap,
+  ModelDefinition,
+  ModelProxy,
+  Provider,
+} from "../types";
 const nav = useNavigation();
-const proxies = ref<ModelProxy[]>([]);
-const providers = ref<Provider[]>([]);
-const maps = ref<ClientModelMap[]>([]);
-const loading = ref(false);
-const saving = ref(false);
-const saveError = ref("");
-const saveOk = ref("");
-
-const selectedClient = ref("");
-const selectedModel = ref("");
-const showAddClient = ref(false);
-const newClientId = ref("");
-const newModelName = ref("");
-const proxyFilter = ref("");
-
-const binding = reactive({
-  proxy_id: "",
-  published: true,
+const maps = ref<ClientModelMap[]>([]),
+  models = ref<ModelDefinition[]>([]),
+  proxies = ref<ModelProxy[]>([]),
+  providers = ref<Provider[]>([]);
+const client = ref("codex"),
+  selected = ref<string | null>(null),
+  isNew = ref(false);
+const loading = ref(false),
+  saving = ref(false),
+  error = ref(""),
+  notice = ref("");
+const addClientOpen = ref(false),
+  newClient = ref("");
+const draft = reactive({
+  name: "",
+  targets: [""],
   is_default: false,
 });
-
-const clientLabel = (id: string) =>
-  BUILTIN_CLIENTS.find((c) => c.id === id)?.label ?? id;
-
-const clientList = computed(() => {
-  const ids = new Set(
-    maps.value.map((m) => m.client).filter((id) => id !== "default"),
-  );
-  for (const b of BUILTIN_CLIENTS) ids.add(b.id);
-  return [...ids].sort((a, b) => {
-    const ai = BUILTIN_CLIENTS.findIndex((c) => c.id === a);
-    const bi = BUILTIN_CLIENTS.findIndex((c) => c.id === b);
-    if (ai >= 0 || bi >= 0) return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
-    return a.localeCompare(b);
-  });
-});
-
-const modelEntries = computed(
-  () => maps.value.find((m) => m.client === selectedClient.value)?.entries ?? [],
+const firstLabel = computed(() => draft.targets.length === 1 ? "目标模型" : "主模型");
+function moveUp(index: number) {
+  const [model] = draft.targets.splice(index, 1);
+  draft.targets.splice(index - 1, 0, model);
+}
+const saved = ref("");
+const dirty = computed(
+  () => saved.value !== "" && JSON.stringify(draft) !== saved.value,
 );
-
-const enabledProxies = computed(() => proxies.value.filter((p) => p.enabled));
-
-const providerName = (id: string) =>
-  providers.value.find((p) => p.id === id)?.name ?? id;
-
-function primaryRoute(proxy: ModelProxy): string {
-  const sorted = [...proxy.candidates].sort(
-    (a, b) => (a.priority ?? 0) - (b.priority ?? 0),
+const clients = computed(() => [
+  ...new Set(["codex", "claude-code", ...maps.value.map((m) => m.client)]),
+]);
+const entries = computed(
+  () => maps.value.find((m) => m.client === client.value)?.entries ?? [],
+);
+const current = computed(() =>
+  entries.value.find((e) => e.client_model === selected.value),
+);
+const label = (id: string) =>
+  id === "codex" ? "Codex" : id === "claude-code" ? "Claude Code" : id;
+const modelName = (id: string) =>
+  models.value.find((m) => m.model_ref === id)?.name ?? id;
+const options = computed(() =>
+  models.value.map((m) => ({
+    value: m.model_ref,
+    label: `${m.name} · ${(m.upstreams ?? []).map((u) => providers.value.find((p) => p.id === u.provider_id)?.name ?? u.provider_id).join(" / ") || "未绑定渠道"}`,
+  })),
+);
+function targets(e?: ClientModelEntry) {
+  if (!e) return [];
+  if (e.model_ref) return [e.model_ref];
+  return [...(proxies.value.find((p) => p.id === e.proxy_id)?.targets ?? [])]
+    .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
+    .map((t) => t.model_ref);
+}
+const routeRows = computed(() => entries.value.map(entry => ({
+  entry,
+  models: targets(entry).map(modelName),
+})));
+function load(e?: ClientModelEntry) {
+  selected.value = e?.client_model ?? null;
+  isNew.value = !e;
+  const values = targets(e);
+  Object.assign(draft, {
+    name: e?.client_model ?? "",
+    targets: values.length ? values : [""],
+    is_default: e?.is_default ?? false,
+  });
+  saved.value = JSON.stringify(draft);
+  error.value = "";
+  notice.value = "";
+}
+function canLeave() {
+  return (
+    !saving.value &&
+    (!dirty.value || window.confirm("当前路由尚未保存，放弃修改？"))
   );
-  const top = sorted[0];
-  if (!top) return "无上游候选";
-  return `${providerName(top.provider_id)} · ${top.upstream_model}`;
 }
-
-function proxySearchBlob(proxy: ModelProxy): string {
-  const parts = [
-    proxy.id,
-    proxy.display_name,
-    ...proxy.candidates.flatMap((c) => [
-      c.upstream_model,
-      c.provider_id,
-      providerName(c.provider_id),
-    ]),
-  ];
-  return parts.join(" ").toLowerCase();
-}
-
-const filteredProxies = computed(() => {
-  const q = proxyFilter.value.trim().toLowerCase();
-  const list = enabledProxies.value;
-  if (!q) return list;
-  return list.filter((p) => proxySearchBlob(p).includes(q));
-});
-
-const proxyLabel = (id: string) => {
-  if (!id) return "未绑定";
-  const p = proxies.value.find((x) => x.id === id);
-  return p ? p.display_name || p.id : id;
-};
-
-function ensureMapLocal(client: string): ClientModelMap {
-  let map = maps.value.find((m) => m.client === client);
-  if (!map) {
-    map = { client, entries: [] };
-    maps.value = [...maps.value, map];
-  }
-  return map;
-}
-
-function selectClient(client: string) {
-  selectedClient.value = client;
-  selectedModel.value = "";
-  saveError.value = "";
-  saveOk.value = "";
-  proxyFilter.value = "";
-  ensureMapLocal(client);
-  const entries = maps.value.find((m) => m.client === client)?.entries ?? [];
-  if (entries.length) {
-    selectModel(entries[0].client_model);
+registerLeaveGuard(canLeave);
+function beforeUnload(e: BeforeUnloadEvent) {
+  if (dirty.value) {
+    e.preventDefault();
+    e.returnValue = "";
   }
 }
-
-function selectModel(name: string) {
-  selectedModel.value = name;
-  saveError.value = "";
-  saveOk.value = "";
-  const entry = maps.value
-    .find((m) => m.client === selectedClient.value)
-    ?.entries.find((e) => e.client_model === name);
-  binding.proxy_id = entry?.proxy_id ?? "";
-  binding.published = entry?.published ?? true;
-  binding.is_default = entry?.is_default ?? false;
+onMounted(() => window.addEventListener("beforeunload", beforeUnload));
+onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
+function choose(e?: ClientModelEntry) {
+  if (canLeave()) load(e);
 }
-
+function chooseClient(id: string) {
+  if (!canLeave()) return;
+  client.value = id;
+  load(entries.value[0]);
+}
 async function refresh() {
   loading.value = true;
-  saveError.value = "";
+  error.value = "";
   try {
-    const [proxyList, mapList, providerList] = await Promise.all([
-      api.listModelProxies(),
-      api.listClientModelMaps(),
-      api.listProviders(),
-    ]);
-    proxies.value = proxyList;
-    maps.value = mapList;
-    providers.value = providerList;
-
-    for (const b of BUILTIN_CLIENTS) {
-      ensureMapLocal(b.id);
-    }
-
-    if (!selectedClient.value || !clientList.value.includes(selectedClient.value)) {
-      selectClient(clientList.value[0] ?? "codex");
-    } else if (selectedModel.value) {
-      selectModel(selectedModel.value);
-    } else {
-      selectClient(selectedClient.value);
-    }
+    [maps.value, models.value, proxies.value, providers.value] =
+      await Promise.all([
+        api.listClientModelMaps(),
+        api.listModelDefinitions(),
+        api.listModelProxies(),
+        api.listProviders(),
+      ]);
+    load(
+      entries.value.find((e) => e.client_model === selected.value) ??
+        entries.value[0],
+    );
+  } catch (e) {
+    error.value = String(e);
   } finally {
     loading.value = false;
   }
 }
-
-async function persistCurrentMap(entries: ClientModelEntry[]) {
-  if (!selectedClient.value) return;
+async function save() {
+  const name = draft.name.trim(),
+    selectedTargets = draft.targets.filter(Boolean);
+  if (!name || !draft.targets[0]) {
+    error.value = `请填写可见名称并选择${firstLabel.value}。`;
+    return;
+  }
+  if (new Set(selectedTargets).size !== selectedTargets.length) {
+    error.value = "主模型和备用模型不能重复。";
+    return;
+  }
+  if (
+    entries.value.some(
+      (e) => e.client_model === name && e.client_model !== selected.value,
+    )
+  ) {
+    error.value = "该客户端已有同名路由。";
+    return;
+  }
   saving.value = true;
-  saveError.value = "";
-  saveOk.value = "";
+  error.value = "";
   try {
-    const saved = await api.upsertClientModelMap({
-      client: selectedClient.value,
-      entries,
+    const map = await api.saveClientRoute({
+      client: client.value,
+      original_name: selected.value,
+      name,
+      targets: selectedTargets,
+      is_default: draft.is_default,
     });
-    const idx = maps.value.findIndex((m) => m.client === saved.client);
-    if (idx >= 0) maps.value[idx] = saved;
-    else maps.value.push(saved);
-    saveOk.value = "已保存";
-  } catch (err) {
-    saveError.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function addClient() {
-  const id = newClientId.value.trim().toLowerCase();
-  if (!id) {
-    saveError.value = "请填写客户端 ID";
-    return;
-  }
-  if (!/^[a-z0-9_-]+$/.test(id)) {
-    saveError.value = "客户端 ID 仅支持小写字母、数字、下划线和连字符";
-    return;
-  }
-  if (clientList.value.includes(id)) {
-    saveError.value = "客户端已存在";
-    return;
-  }
-
-  const preset = CLIENT_MODEL_PRESETS[id] ?? [];
-  const entries: ClientModelEntry[] = preset.map((name, i) => ({
-    client_model: name,
-    proxy_id: "",
-    published: true,
-    is_default: i === 0,
-  }));
-
-  try {
-    saving.value = true;
-    const saved = await api.upsertClientModelMap({ client: id, entries });
-    maps.value = [...maps.value.filter((m) => m.client !== id), saved];
-    showAddClient.value = false;
-    newClientId.value = "";
-    selectClient(id);
-  } catch (err) {
-    saveError.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function seedBuiltinModels() {
-  const client = selectedClient.value;
-  const preset = CLIENT_MODEL_PRESETS[client];
-  if (!preset?.length) return;
-  const map = ensureMapLocal(client);
-  const existing = new Set(map.entries.map((e) => e.client_model));
-  const next = [...map.entries];
-  for (const name of preset) {
-    if (existing.has(name)) continue;
-    next.push({
-      client_model: name,
-      proxy_id: enabledProxies.value.some((p) => p.id === name) ? name : "",
-      published: true,
-      is_default: next.length === 0,
-    });
-  }
-  await persistCurrentMap(next);
-  if (!selectedModel.value && next.length) selectModel(next[0].client_model);
-}
-
-async function addModel() {
-  const name = newModelName.value.trim();
-  if (!name) {
-    saveError.value = "请填写客户端可见名";
-    return;
-  }
-  const map = ensureMapLocal(selectedClient.value);
-  if (map.entries.some((e) => e.client_model === name)) {
-    saveError.value = "该可见名已存在";
-    return;
-  }
-  const next = [
-    ...map.entries,
-    {
-      client_model: name,
-      proxy_id: "",
-      published: true,
-      is_default: map.entries.length === 0,
-    },
-  ];
-  newModelName.value = "";
-  await persistCurrentMap(next);
-  selectModel(name);
-}
-
-async function removeModel(name: string) {
-  const map = ensureMapLocal(selectedClient.value);
-  const next = map.entries.filter((e) => e.client_model !== name);
-  if (selectedModel.value === name) selectedModel.value = "";
-  await persistCurrentMap(next);
-  if (next.length) selectModel(next[0].client_model);
-}
-
-async function removeClient(client: string) {
-  if (BUILTIN_CLIENTS.some((b) => b.id === client)) {
+    maps.value = maps.value.filter((m) => m.client !== map.client).concat(map);
+    selected.value = name;
+    isNew.value = false;
+    draft.targets = selectedTargets;
+    saved.value = JSON.stringify(draft);
+    notice.value = "已保存";
+    // Persist succeeded; failure to refresh the auxiliary group cache must not report a failed save.
     try {
-      saving.value = true;
-      const saved = await api.upsertClientModelMap({ client, entries: [] });
-      const idx = maps.value.findIndex((m) => m.client === client);
-      if (idx >= 0) maps.value[idx] = saved;
-      else maps.value.push(saved);
-      if (selectedClient.value === client) {
-        selectedModel.value = "";
-      }
-    } catch (err) {
-      saveError.value = err instanceof Error ? err.message : String(err);
-    } finally {
-      saving.value = false;
+      proxies.value = await api.listModelProxies();
+    } catch {
+      notice.value = "已保存，模型信息刷新失败";
     }
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    saving.value = false;
+  }
+}
+async function remove() {
+  if (
+    !current.value ||
+    !canLeave() ||
+    !window.confirm(`删除路由 ${current.value.client_model}？`)
+  )
+    return;
+  saving.value = true;
+  try {
+    const map = await api.upsertClientModelMap({
+      client: client.value,
+      entries: entries.value.filter((e) => e.client_model !== selected.value),
+    });
+    maps.value = maps.value.filter((m) => m.client !== map.client).concat(map);
+    load(entries.value[0]);
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    saving.value = false;
+  }
+}
+async function removeClient() {
+  if (
+    !canLeave() ||
+    !window.confirm(`清除 ${label(client.value)} 的全部路由？`)
+  )
+    return;
+  saving.value = true;
+  error.value = "";
+  try {
+    await api.deleteClientModelMap(client.value);
+    maps.value = maps.value.filter((m) => m.client !== client.value);
+    client.value = "codex";
+    load(entries.value[0]);
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    saving.value = false;
+  }
+}
+function addClient() {
+  if (!canLeave()) return;
+  const id = newClient.value.trim().toLowerCase();
+  if (!/^[a-z0-9_-]+$/.test(id) || clients.value.includes(id)) {
+    error.value = "客户端 ID 无效或已存在";
     return;
   }
-  try {
-    await api.deleteClientModelMap(client);
-    maps.value = maps.value.filter((m) => m.client !== client);
-    if (selectedClient.value === client) {
-      selectClient(clientList.value[0] ?? "codex");
-    }
-  } catch (err) {
-    saveError.value = err instanceof Error ? err.message : String(err);
-  }
+  maps.value.push({ client: id, entries: [] });
+  client.value = id;
+  load();
+  addClientOpen.value = false;
+  newClient.value = "";
 }
-
-async function saveBinding() {
-  if (!selectedClient.value || !selectedModel.value) return;
-  const map = ensureMapLocal(selectedClient.value);
-  const next = map.entries.map((e) => {
-    if (e.client_model !== selectedModel.value) {
-      return binding.is_default ? { ...e, is_default: false } : e;
-    }
-    return {
-      client_model: e.client_model,
-      proxy_id: binding.proxy_id,
-      published: binding.published,
-      is_default: binding.is_default,
-    };
-  });
-  await persistCurrentMap(next);
-}
-
-async function pickProxy(proxyId: string) {
-  if (!selectedModel.value) return;
-  binding.proxy_id = proxyId;
-  await saveBinding();
-}
-
-async function clearProxy() {
-  binding.proxy_id = "";
-  await saveBinding();
-}
-
-watch(
-  () => nav.currentView.value,
-  (view) => {
-    if (view === "model-proxies") void refresh();
-  },
-);
-
 onMounted(refresh);
 </script>
-
 <template>
-  <div class="page-header">
-    <h2 class="page-title">模型代理</h2>
-    <button class="btn" type="button" style="margin-left: auto" @click="nav.openModelProxyCreate()">
-      管理路由
-    </button>
-  </div>
-
-  <p class="hint-text">
-    默认不向客户端暴露任何模型名；未绑定的请求会把模型名原样透传到可用渠道。只有需要改名（例如把 Codex 的 gpt-5 指到真实上游）时，再添加可见名并绑定路由。
-  </p>
-
-  <div v-if="loading" class="empty">加载中…</div>
-
-  <div v-else class="tri-pane">
-    <!-- 1. 客户端 -->
-    <section class="pane">
-      <div class="pane-head">
-        <span>客户端</span>
-        <button class="btn btn-sm" type="button" @click="showAddClient = !showAddClient">
-          新增
-        </button>
-      </div>
-      <div v-if="showAddClient" class="add-box">
-        <input v-model="newClientId" placeholder="client-id，如 cursor" @keyup.enter="addClient" />
-        <button class="btn btn-sm btn-primary" type="button" :disabled="saving" @click="addClient">
-          添加
-        </button>
-      </div>
-      <ul class="item-list">
-        <li
-          v-for="client in clientList"
-          :key="client"
-          class="item"
-          :class="{ active: selectedClient === client }"
-          @click="selectClient(client)"
-        >
-          <div>
-            <div class="item-title">{{ clientLabel(client) }}</div>
-            <code class="item-sub">{{ client }}</code>
-          </div>
+  <div class="route-page workbench-page">
+    <div v-if="loading" class="empty">加载中…</div>
+    <div v-else class="route-workspace workbench-surface">
+      <aside class="route-clients">
+        <div class="workbench-heading">
+          <h3>客户端</h3>
           <button
-            class="btn btn-sm ghost"
-            type="button"
-            title="清空或删除"
-            @click.stop="removeClient(client)"
+            class="btn btn-sm"
+            @click="addClientOpen = !addClientOpen"
+            :disabled="saving"
           >
-            ×
+            新增
           </button>
-        </li>
-      </ul>
-    </section>
-
-    <!-- 2. 客户端可见名 -->
-    <section class="pane">
-      <div class="pane-head">
-        <span>可见模型名</span>
-        <button
-          v-if="CLIENT_MODEL_PRESETS[selectedClient]"
-          class="btn btn-sm"
-          type="button"
-          :disabled="saving"
-          @click="seedBuiltinModels"
+        </div>
+        <form
+          v-if="addClientOpen"
+          class="client-add"
+          @submit.prevent="addClient"
         >
-          填入默认
-        </button>
-      </div>
-      <div class="add-box">
-        <input
-          v-model="newModelName"
-          :placeholder="selectedClient === 'claude-code' ? 'claude-sonnet' : 'gpt-5'"
-          @keyup.enter="addModel"
-        />
-        <button class="btn btn-sm btn-primary" type="button" :disabled="saving" @click="addModel">
-          添加
-        </button>
-      </div>
-      <ul v-if="modelEntries.length" class="item-list">
-        <li
-          v-for="entry in modelEntries"
-          :key="entry.client_model"
-          class="item"
-          :class="{ active: selectedModel === entry.client_model }"
-          @click="selectModel(entry.client_model)"
-        >
-          <div class="item-main">
-            <div class="item-title">
-              <code>{{ entry.client_model }}</code>
-              <span v-if="entry.is_default" class="tag">默认</span>
-              <span v-if="!entry.published" class="tag muted">隐藏</span>
-            </div>
-            <div class="item-sub" :class="{ unbound: !entry.proxy_id }">
-              {{ entry.proxy_id ? proxyLabel(entry.proxy_id) : "未绑定" }}
-            </div>
-          </div>
-          <button
-            class="btn btn-sm ghost"
-            type="button"
-            @click.stop="removeModel(entry.client_model)"
-          >
-            ×
-          </button>
-        </li>
-      </ul>
-      <div v-else class="pane-empty">该客户端还没有可见模型名</div>
-    </section>
-
-    <!-- 3. 绑定到模型（可筛选列表） -->
-    <section class="pane pane-bind">
-      <div class="pane-head">
-        <span>绑定到模型</span>
-        <button class="btn btn-sm" type="button" @click="nav.openModelProxyCreate()">
-          新建路由
-        </button>
-      </div>
-
-      <div v-if="!selectedModel" class="pane-empty">先在中间选择一个可见模型名</div>
-
-      <template v-else>
-        <div class="bind-toolbar">
           <input
-            v-model="proxyFilter"
-            class="filter-input"
-            placeholder="筛选：ID / 显示名 / Provider / 上游型号"
-          />
-          <div class="flag-row">
-            <label class="flag" :class="{ on: binding.published }">
-              <input v-model="binding.published" type="checkbox" @change="saveBinding" />
-              出现在 /models
-            </label>
-            <label class="flag" :class="{ on: binding.is_default }">
-              <input v-model="binding.is_default" type="checkbox" @change="saveBinding" />
-              设为默认
-            </label>
-            <button
-              v-if="binding.proxy_id"
-              class="btn btn-sm ghost-clear"
-              type="button"
-              :disabled="saving"
-              @click="clearProxy"
-            >
-              取消绑定
-            </button>
-          </div>
-        </div>
-
-        <p v-if="!enabledProxies.length" class="pane-empty">
-          还没有可用路由。Provider 库存会自动生成；也可
-          <button class="linkish" type="button" @click="nav.openModelProxyCreate()">手动新建</button>。
-        </p>
-
-        <ul v-else class="proxy-list">
-          <li
-            v-for="p in filteredProxies"
-            :key="p.id"
-            class="proxy-item"
-            :class="{ active: binding.proxy_id === p.id }"
-            @click="pickProxy(p.id)"
+            v-model="newClient"
+            aria-label="客户端 ID"
+            placeholder="客户端 ID"
+          /><button class="btn btn-sm">添加</button>
+        </form>
+        <button
+          v-for="id in clients"
+          :key="id"
+          class="client-choice" :title="id"
+          :class="{ active: client === id }"
+          :disabled="saving"
+          @click="chooseClient(id)"
+        >
+          <AppIcon :name="id === 'codex' ? 'box' : 'terminal'" /><span
+            >{{ label(id) }}</span
           >
-            <div class="proxy-top">
-              <span class="proxy-name">{{ p.display_name || p.id }}</span>
-              <span v-if="binding.proxy_id === p.id" class="bound-mark">已选</span>
-            </div>
-            <code class="proxy-id">{{ p.id }}</code>
-            <div class="proxy-route">{{ primaryRoute(p) }}</div>
-            <button
-              class="edit-link"
-              type="button"
-              title="编辑路由"
-              @click.stop="nav.openModelProxyEdit(p.id)"
-            >
-              编辑
-            </button>
-          </li>
-        </ul>
-
-        <p v-if="enabledProxies.length && !filteredProxies.length" class="pane-empty">
-          无匹配项，试试别的关键词
-        </p>
-
-        <div class="status-row">
-          <span v-if="saveOk" class="ok-text">{{ saveOk }}</span>
-          <span v-if="saveError" class="save-error">{{ saveError }}</span>
-          <span v-else-if="saving" class="dim">保存中…</span>
+        </button>
+        <button
+          v-if="!['codex', 'claude-code'].includes(client)"
+          class="workbench-link"
+          :disabled="saving || !maps.some((m) => m.client === client)"
+          @click="removeClient"
+        >
+          删除客户端
+        </button>
+      </aside>
+      <aside class="route-names">
+        <div class="workbench-heading">
+          <h3>
+            可见模型 <span>{{ entries.length }}</span>
+          </h3>
+          <button
+            class="btn btn-sm"
+            aria-label="添加路由"
+            :disabled="saving"
+            @click="choose()"
+          >
+            <AppIcon name="plus" :size="15" />
+          </button>
         </div>
-      </template>
-    </section>
+        <button
+          v-for="{ entry, models: names } in routeRows"
+          :key="entry.client_model"
+          class="route-name"
+          :class="{ active: !isNew && selected === entry.client_model }"
+          :disabled="saving"
+          @click="choose(entry)"
+        >
+          <span>
+            <strong>{{ entry.client_model }}</strong>
+            <span v-if="names.length > 1" class="badge">{{ names.length - 1 }} 个备用</span>
+          </span>
+          <small :title="names.join(' → ')">{{ names[0] || "未绑定模型" }}</small>
+        </button>
+        <p v-if="!entries.length" class="empty">还没有模型路由</p>
+      </aside>
+      <form class="route-editor" @submit.prevent="save">
+        <div class="workbench-heading">
+          <h2>{{ isNew ? "添加路由" : selected }}</h2>
+          <span
+            class="badge"
+            :class="dirty ? 'warn' : current ? 'ok' : ''"
+            >{{ dirty ? "未保存" : current ? "已保存" : "新建路由" }}</span
+          >
+        </div>
+        <p class="workbench-muted">
+          {{ label(client) }} · {{ draft.targets.length > 1 ? "按顺序选择可用模型" : "直接绑定目标模型" }}
+        </p>
+        <fieldset :disabled="saving" class="route-fields">
+          <label
+            >客户端可见名称<input
+              v-model="draft.name"
+              aria-label="客户端可见名称"
+              placeholder="例如 fast"
+          /></label>
+          <div
+            v-for="(_, index) in draft.targets"
+            :key="index"
+            class="route-target"
+          >
+            <label>
+              <span>{{ index === 0 ? firstLabel : `备用模型 ${index}` }}</span>
+              <NSelect
+                :value="draft.targets[index] || null"
+                :aria-label="index === 0 ? firstLabel : `备用模型 ${index}`"
+                :options="options"
+                filterable
+                :disabled="saving"
+                :placeholder="index === 0 ? `选择${firstLabel}` : '选择备用模型'"
+                @update:value="draft.targets[index] = $event ?? ''"
+              />
+            </label>
+            <template v-if="index > 0">
+              <button
+                type="button"
+                class="btn btn-sm"
+                :disabled="!draft.targets[index]"
+                :aria-label="`上移备用模型 ${index}`"
+                :title="index === 1 ? '设为主模型' : '上移一位'"
+                @click="moveUp(index)"
+              >上移</button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :aria-label="`移除备用模型 ${index}`"
+                @click="draft.targets.splice(index, 1)"
+              >移除</button>
+            </template>
+          </div>
+          <button
+            type="button"
+            class="workbench-link"
+            :disabled="draft.targets.slice(1).includes('')"
+            @click="draft.targets.push('')"
+          >
+            ＋ 添加备用模型
+          </button>
+          <label class="checkbox-row"
+            ><input
+              v-model="draft.is_default"
+              type="checkbox"
+            />请求未指定模型时使用</label
+          >
+        </fieldset>
+        <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+        <p v-if="notice" role="status" class="workbench-muted">{{ notice }}</p>
+        <div class="route-actions">
+          <button
+            class="btn btn-primary"
+            :disabled="saving || (!dirty && !isNew)"
+          >
+            {{ saving ? "保存中…" : "保存路由" }}</button
+          ><button
+            type="button"
+            class="btn"
+            :disabled="saving || !dirty"
+            @click="
+              Object.assign(draft, JSON.parse(saved));
+              error = '';
+            "
+          >
+            撤销修改</button
+          ><button
+            v-if="current"
+            type="button"
+            class="workbench-link danger"
+            :disabled="saving"
+            @click="remove"
+          >
+            删除路由
+          </button>
+        </div>
+      </form>
+    </div>
   </div>
 </template>
-
 <style scoped>
-.hint-text {
-  margin: 0 0 16px;
-  color: var(--text-muted);
-  font-size: 0.88rem;
-  line-height: 1.5;
-}
+ .route-workspace .workbench-heading { margin-bottom: 8px; }
+.route-clients > .workbench-link:last-child { color: var(--rose); display: flex; }
+.client-choice:hover:not(.active), .route-name:hover:not(.active) { background: var(--bg-hover); }
+.client-choice.active, .route-name.active strong { color: var(--accent); }
+.route-editor .badge { flex-shrink: 0; }
+.route-fields input { min-width: 0; }
 
-.tri-pane {
+.route-editor > * { max-width: 780px; }
+.route-workspace {
   display: grid;
-  grid-template-columns: minmax(160px, 0.9fr) minmax(200px, 1.1fr) minmax(280px, 1.5fr);
-  gap: 12px;
+  grid-template-columns: 176px minmax(200px, 23%) minmax(0, 1fr);
+  flex: 1;
   min-height: 440px;
-}
-
-.pane {
-  background: var(--bg-panel);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius);
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.pane-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  font-weight: 600;
-  font-size: 0.92rem;
-}
-
-.add-box {
-  display: flex;
-  gap: 6px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.add-box input {
-  flex: 1;
-  min-width: 0;
-}
-
-.item-list {
-  list-style: none;
-  margin: 0;
-  padding: 6px;
   overflow: auto;
-  flex: 1;
 }
-
-.item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-}
-
-.item:hover {
-  background: var(--bg-hover);
-}
-
-.item.active {
-  background: var(--accent-soft);
-}
-
-.item-main {
+.route-clients,
+.route-names {
+  padding: 16px 12px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
   min-width: 0;
-  flex: 1;
 }
-
-.item-title {
-  font-size: 0.9rem;
-  font-weight: 560;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+.route-clients {
+  background: var(--bg-elevated);
 }
-
-.item-title code {
-  font-family: var(--mono);
-  font-size: 0.86rem;
+.route-editor {
+  padding: 20px;
+  overflow-y: auto;
+  min-width: 0;
 }
-
-.item-sub {
-  font-size: 0.75rem;
-  color: var(--text-dim);
-  margin-top: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.route-editor h2 {
+  overflow-wrap: anywhere;
 }
-
-.item-sub.unbound {
-  color: var(--amber);
+.route-editor > .workbench-muted {
+  margin: 8px 0 22px;
 }
-
-.tag {
-  font-size: 0.7rem;
-  font-weight: 600;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-radius: 999px;
-  padding: 1px 7px;
-}
-
-.tag.muted {
-  color: var(--text-dim);
-  background: var(--bg-hover);
-}
-
-.ghost {
-  opacity: 0.45;
-  padding: 2px 8px;
-}
-
-.ghost:hover {
-  opacity: 1;
-}
-
-.pane-empty {
-  padding: 24px 16px;
-  color: var(--text-dim);
-  font-size: 0.88rem;
-  line-height: 1.5;
-}
-
-.bind-toolbar {
+.route-fields {
   display: grid;
-  gap: 10px;
-  padding: 12px;
-  border-bottom: 1px solid var(--border-subtle);
+  gap: 16px;
+  border: 0;
+  min-width: 0;
 }
-
-.filter-input {
-  width: 100%;
+.route-fields label {
+  min-width: 0;
 }
-
-.flag-row {
+.route-target {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
 }
-
-.flag {
-  display: inline-flex;
+.route-target label {
+  flex: 1;
+}
+.route-target button { flex: none; margin-bottom: 2px; }
+.route-fields > .workbench-link { justify-self: start; }
+@media (max-width: 500px) {
+  .route-target { flex-wrap: wrap; }
+  .route-target label { flex-basis: 100%; }
+}
+.route-actions {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 0;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg);
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  cursor: pointer;
-  user-select: none;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
 }
-
-.flag.on {
-  color: var(--green);
-  border-color: color-mix(in srgb, var(--green) 30%, var(--border));
-  background: var(--green-soft);
-}
-
-.ghost-clear {
+.route-actions .danger {
   margin-left: auto;
-  color: var(--text-dim);
+  color: var(--rose);
 }
-
-.proxy-list {
-  list-style: none;
-  margin: 0;
-  padding: 8px;
-  overflow: auto;
-  flex: 1;
-  display: grid;
-  gap: 6px;
-  align-content: start;
-}
-
-.proxy-item {
-  position: relative;
-  display: grid;
-  gap: 3px;
-  padding: 10px 12px;
-  padding-right: 52px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg);
-  cursor: pointer;
-  transition:
-    border-color var(--transition),
-    background var(--transition);
-}
-
-.proxy-item:hover {
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
-  background: var(--bg-hover);
-}
-
-.proxy-item.active {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  background: var(--accent-soft);
-}
-
-.proxy-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.proxy-name {
-  font-size: 0.9rem;
-  font-weight: 600;
+.client-choice,
+.route-name {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--text);
+  padding: 12px 10px;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
 }
-
-.bound-mark {
-  font-size: 0.7rem;
-  font-weight: 650;
-  color: var(--accent);
-}
-
-.proxy-id {
-  font-family: var(--mono);
-  font-size: 0.74rem;
-  color: var(--text-dim);
-}
-
-.proxy-route {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-}
-
-.edit-link {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  background: none;
-  border: none;
-  color: var(--text-dim);
-  font-size: 0.75rem;
-  cursor: pointer;
-  padding: 2px 4px;
-}
-
-.edit-link:hover {
-  color: var(--accent);
-}
-
-.status-row {
+.client-choice {
   display: flex;
   gap: 10px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--border-subtle);
-  min-height: 32px;
   align-items: center;
-  font-size: 0.82rem;
 }
-
-.ok-text {
-  color: var(--green);
+.route-name small {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
-
-.dim {
-  color: var(--text-dim);
+.client-choice.active,
+.route-name.active {
+  background: var(--accent-soft);
 }
-
-.linkish {
-  background: none;
-  border: none;
-  color: var(--accent);
-  cursor: pointer;
-  padding: 0;
-  font: inherit;
-  text-decoration: underline;
+.route-name > span {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
 }
-
-@media (max-width: 960px) {
-  .tri-pane {
-    grid-template-columns: 1fr;
-    min-height: 0;
+.route-name .badge {
+  flex-shrink: 0;
+  font-style: normal;
+}
+.route-name strong {
+  font-size: 13px;
+}
+.client-add {
+  display: flex;
+  gap: 4px;
+}
+.client-add input {
+  width: 100%;
+  min-width: 0;
+}
+.route-clients > .workbench-link {
+  margin: 16px 10px;
+}
+.form-error {
+  color: var(--rose);
+  margin-top: 16px;
+}
+@media (max-width: 1100px) {
+  .route-workspace {
+    grid-template-columns: 140px 190px minmax(0, 1fr);
   }
-
-  .pane {
-    max-height: 360px;
+  .route-editor { padding: 16px; }
+  .client-choice { gap: 6px; padding: 10px 6px; font-size: 13px; }
+  .client-choice svg { flex-shrink: 0; }
+}
+@media (max-width: 800px) {
+  .route-page { flex: none; }
+  .route-workspace {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    overflow: visible;
+  }
+  .route-clients,
+  .route-names {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .route-clients {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .route-clients .workbench-heading { width: 100%; }
+  .route-clients > .workbench-link { margin: 6px 8px; }
+  .client-choice {
+    flex: 1 1 116px;
+    padding: 8px;
+    width: auto;
+  }
+  .route-names {
+    max-height: 218px;
+    overflow: auto;
+  }
+  .route-editor {
+    padding: 16px;
   }
 }
 </style>

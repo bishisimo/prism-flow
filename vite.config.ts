@@ -11,6 +11,10 @@ export default defineConfig(async () => ({
   build: {
     chunkSizeWarningLimit: 750,
     rollupOptions: {
+      input: {
+        app: "index.html",
+        prototype: "prototype.html",
+      },
       output: {
         manualChunks: {
           "naive-ui": ["naive-ui"],

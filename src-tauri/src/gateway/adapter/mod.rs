@@ -3,6 +3,7 @@ use serde_json::{json, Map, Value};
 use crate::error::AppResult;
 use crate::models::ProviderProtocol;
 
+pub mod dsml;
 pub mod inbound;
 pub mod ir;
 pub mod outbound;
@@ -74,10 +75,11 @@ pub fn same_protocol_passthrough(shape: ClientShape, protocol: &ProviderProtocol
         (
             ClientShape::ChatCompletions,
             ProviderProtocol::OpenAiCompatible
-        ) | (
-            ClientShape::AnthropicMessages,
-            ProviderProtocol::AnthropicCompatible
-        )
+        ) | (ClientShape::Responses, ProviderProtocol::OpenAiResponses)
+            | (
+                ClientShape::AnthropicMessages,
+                ProviderProtocol::AnthropicCompatible
+            )
     )
 }
 

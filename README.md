@@ -28,7 +28,7 @@ bun tauri build
 ## 功能
 
 - 本地 Gateway（默认 `http://127.0.0.1:8787`）
-- Provider 增删改查、默认 Provider、连通性测试
+- Provider 增删改查、连通性测试
 - **模型代理**：公开模型 ID → 上游 Provider / 型号候选（可主备）
 - **客户端门面**：按 Codex / Claude Code 映射可见模型名
 - API Key 存于本机 Stronghold 加密快照（可选：主密码记入系统钥匙串以便自动解锁）
@@ -51,13 +51,13 @@ bun tauri build
 
 ## 模型代理选路
 
-在 UI「模型代理」页配置公开模型与上游候选；可在「模型代理」主页为 Codex / Claude Code 绑定客户端可见名。
+在 UI「模型代理」页分别为 Codex 和 Claude Code 配置可见名：指向一个注册表模型，或一个用于回退的混合组。每个客户端只列出自己已绑定并发布的名字。
 
 选路依据：
 
-1. 请求体中的 `model`（或客户端门面映射到的代理 ID）
-2. 模型代理的候选 Provider / 上游型号（按优先级）
-3. 未命中时回退到已启用代理或全局默认
+1. 请求体中的 `model` 命中该客户端的可见名
+2. 可见名绑定的注册表模型，或其混合组里的目标（按优先级）
+3. 未命中时，若设置里指定了透传渠道，则把请求模型名原样交给该 Provider
 
 客户端可通过 HTTP Header 传递观测上下文（大小写不敏感，不参与选路）：
 
@@ -93,7 +93,7 @@ curl -sS http://127.0.0.1:8787/health | jq .
 |------|------|
 | `GET /health` | 健康检查 |
 | `GET /v1/diagnostics` | 自检报告（`?upstream=true` 含上游连通性） |
-| `GET /v1/models` | 聚合已启用 Provider 的模型列表 |
+| `GET /v1/models` | Codex 门面里已发布的可见模型 |
 | `POST /v1/chat/completions` | OpenAI Chat Completions |
 | `POST /v1/responses` | OpenAI Responses API（Codex） |
 | `POST /anthropic/v1/messages` | Anthropic Messages（Claude Code） |

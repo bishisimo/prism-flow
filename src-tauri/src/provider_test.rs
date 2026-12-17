@@ -10,8 +10,8 @@ use crate::gateway::adapter::url::{
 };
 use crate::gateway::{apply_usage, extract_usage_from_json, log_capture};
 use crate::models::{
-    ClaudeModelTier, ModelTestResult, Provider, ProviderProtocol, ProviderTestResult,
-    RequestLogDetailPayload, RequestLogEntry, ResolvedRoute,
+    ModelTestResult, Provider, ProviderProtocol, ProviderTestResult, RequestLogDetailPayload,
+    RequestLogEntry, ResolvedRoute,
 };
 
 const PROBE_PROMPT: &str = "ping";
@@ -20,7 +20,7 @@ const CLIENT_PROVIDER_TEST_DRAFT: &str = "provider-test-draft";
 
 pub struct ProviderProbeOutcome {
     pub result: ProviderTestResult,
-    pub log: Option<(RequestLogEntry, RequestLogDetailPayload)>,
+    pub logs: Vec<(RequestLogEntry, RequestLogDetailPayload)>,
 }
 
 pub async fn test_provider_upstream(
@@ -28,6 +28,7 @@ pub async fn test_provider_upstream(
     api_key: &str,
     is_draft: bool,
     client: &Client,
+    probe_models: &[String],
 ) -> ProviderProbeOutcome {
     let client_label = if is_draft {
         CLIENT_PROVIDER_TEST_DRAFT
@@ -45,7 +46,7 @@ pub async fn test_provider_upstream(
                 probe: None,
                 model_results: Vec::new(),
             },
-            log: None,
+            logs: Vec::new(),
         };
     }
 
@@ -59,13 +60,21 @@ pub async fn test_provider_upstream(
                 probe: None,
                 model_results: Vec::new(),
             },
-            log: None,
+            logs: Vec::new(),
         };
     }
 
     let started = Instant::now();
 
-    probe_chat_request(client, provider, api_key, started, client_label).await
+    probe_chat_request(
+        client,
+        provider,
+        api_key,
+        started,
+        client_label,
+        probe_models,
+    )
+    .await
 }
 
 fn build_probe_record(
@@ -206,71 +215,36 @@ fn build_anthropic_chat_probe(
     Ok((url, body, headers))
 }
 
-fn should_fallback_to_responses(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    lower.contains("http 404")
-        || lower.contains("http 405")
-        || lower.contains("not found")
-        || lower.contains("unknown url")
-        || lower.contains("does not exist")
-        || lower.contains("chat/completions")
-}
-
-fn all_probe_models(provider: &Provider) -> Vec<String> {
-    let mut models = Vec::new();
-    if provider.protocol == ProviderProtocol::AnthropicCompatible {
-        for tier in [
-            ClaudeModelTier::Default,
-            ClaudeModelTier::Sonnet,
-            ClaudeModelTier::Opus,
-            ClaudeModelTier::Haiku,
-        ] {
-            if let Some(alias) = provider
-                .models
-                .iter()
-                .find(|entry| entry.tier.as_ref() == Some(&tier))
-            {
-                let id = alias.registry_id.clone();
-                if !id.is_empty() && !models.contains(&id) {
-                    models.push(id);
-                }
-            }
-        }
-    }
-    for alias in &provider.models {
-        let id = alias.registry_id.clone();
-        if !id.is_empty() && !models.contains(&id) {
-            models.push(id);
-        }
-    }
-    models
-}
-
 async fn probe_chat_request(
     client: &Client,
     provider: &Provider,
     api_key: &str,
     started: Instant,
     client_label: &'static str,
+    probe_models: &[String],
 ) -> ProviderProbeOutcome {
-    let models = all_probe_models(provider);
+    let models: Vec<String> = probe_models
+        .iter()
+        .map(|model| model.trim().to_string())
+        .filter(|model| !model.is_empty())
+        .collect();
     if models.is_empty() {
         return ProviderProbeOutcome {
             result: ProviderTestResult {
                 ok: false,
                 latency_ms: started.elapsed().as_millis() as u64,
-                message: "请至少配置一个上游模型 ID 后再测试".into(),
+                message: "没有可测的活跃模型".into(),
                 models: Vec::new(),
                 probe: None,
                 model_results: Vec::new(),
             },
-            log: None,
+            logs: Vec::new(),
         };
     }
 
     let primary_model = &models[0];
     let mut model_results: Vec<ModelTestResult> = Vec::new();
-    let mut first_log: Option<(RequestLogEntry, RequestLogDetailPayload)> = None;
+    let mut logs = Vec::new();
     let mut first_probe: Option<String> = None;
 
     for model in &models {
@@ -286,9 +260,11 @@ async fn probe_chat_request(
             }
         };
         push_probe_result(&mut model_results, model, &probe_result);
-        if first_log.is_none() && log.is_some() {
-            first_log = log;
-            first_probe = probe_result.probe.clone();
+        if let Some(entry) = log {
+            if first_probe.is_none() {
+                first_probe = probe_result.probe.clone();
+            }
+            logs.push(entry);
         }
     }
 
@@ -320,7 +296,7 @@ async fn probe_chat_request(
             probe: first_probe,
             model_results,
         },
-        log: first_log,
+        logs,
     }
 }
 
@@ -504,7 +480,25 @@ async fn send_probe(
         request = request.header(*name, value);
     }
 
-    let response = match request.send().await {
+    let extra = match crate::channel::request_headers(&provider.request_headers, None) {
+        Ok(headers) => headers,
+        Err(err) => {
+            return (
+                SingleProbeResult {
+                    ok: false,
+                    latency_ms: 0,
+                    status: 0,
+                    upstream_connect_ms: None,
+                    ttft_ms: None,
+                    message: err.to_string(),
+                    probe: Some(probe.into()),
+                    probe_url: None,
+                },
+                None,
+            )
+        }
+    };
+    let response = match request.headers(extra).send().await {
         Ok(r) => r,
         Err(err) => {
             let latency_ms = started.elapsed().as_millis() as u64;
@@ -623,45 +617,6 @@ fn truncate(input: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::ModelAlias;
-
-    fn make_test_alias(registry_id: &str, tier: Option<ClaudeModelTier>) -> ModelAlias {
-        ModelAlias {
-            registry_id: registry_id.into(),
-            tier,
-            is_customized: false,
-            pricing: None,
-            max_context: None,
-            published: true,
-        }
-    }
-
-    #[test]
-    fn picks_anthropic_default_tier_first() {
-        let provider = Provider {
-            id: "p1".into(),
-            name: "Anthropic".into(),
-            protocol: ProviderProtocol::AnthropicCompatible,
-            base_url: "https://api.anthropic.com".into(),
-            models: vec![
-                make_test_alias("claude-haiku-id", Some(ClaudeModelTier::Haiku)),
-                make_test_alias("claude-default-id", Some(ClaudeModelTier::Default)),
-            ],
-            capabilities: Default::default(),
-            enabled: true,
-            has_api_key: true,
-            proxy_url: None,
-            channel_kind: None,
-            allow_passthrough: false,
-            openai_upstream_api: None,
-        };
-
-        let models = all_probe_models(&provider);
-        assert_eq!(
-            models.first().map(|s| s.as_str()),
-            Some("claude-default-id")
-        );
-    }
 
     #[test]
     fn openai_chat_probe_matches_gateway_base_url() {
@@ -670,14 +625,12 @@ mod tests {
             name: "OpenAI".into(),
             protocol: ProviderProtocol::OpenAiCompatible,
             base_url: "https://api.example.com/v1".into(),
-            models: vec![make_test_alias("gpt-4o", None)],
             capabilities: Default::default(),
             enabled: true,
             has_api_key: true,
             proxy_url: None,
             channel_kind: None,
-            allow_passthrough: false,
-            openai_upstream_api: None,
+            request_headers: vec![],
         };
 
         let (url, body, _) =
@@ -694,14 +647,12 @@ mod tests {
             name: "new-api".into(),
             protocol: ProviderProtocol::OpenAiResponses,
             base_url: "http://127.0.0.1:3000".into(),
-            models: vec![make_test_alias("gpt-5.6-sol", None)],
             capabilities: Default::default(),
             enabled: true,
             has_api_key: true,
             proxy_url: None,
             channel_kind: None,
-            allow_passthrough: false,
-            openai_upstream_api: None,
+            request_headers: vec![],
         };
 
         let (url, body, _) =
@@ -718,17 +669,12 @@ mod tests {
             name: "Anthropic".into(),
             protocol: ProviderProtocol::AnthropicCompatible,
             base_url: "https://api.anthropic.com".into(),
-            models: vec![make_test_alias(
-                "claude-sonnet",
-                Some(ClaudeModelTier::Sonnet),
-            )],
             capabilities: Default::default(),
             enabled: true,
             has_api_key: true,
             proxy_url: None,
             channel_kind: None,
-            allow_passthrough: false,
-            openai_upstream_api: None,
+            request_headers: vec![],
         };
 
         let (url, body, _) =
@@ -738,26 +684,18 @@ mod tests {
     }
 
     #[test]
-    fn responses_fallback_triggers_on_404() {
-        assert!(should_fallback_to_responses("HTTP 404: Not Found"));
-        assert!(!should_fallback_to_responses("HTTP 401: invalid api key"));
-    }
-
-    #[test]
     fn probe_log_uses_url_path_and_client_label() {
         let provider = Provider {
             id: "p1".into(),
             name: "OpenAI".into(),
             protocol: ProviderProtocol::OpenAiCompatible,
             base_url: "https://api.example.com/v1".into(),
-            models: vec![],
             capabilities: Default::default(),
             enabled: true,
             has_api_key: true,
             proxy_url: None,
             channel_kind: None,
-            allow_passthrough: false,
-            openai_upstream_api: None,
+            request_headers: vec![],
         };
 
         let body = serde_json::json!({

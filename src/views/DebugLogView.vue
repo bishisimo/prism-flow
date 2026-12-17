@@ -85,15 +85,16 @@ onBeforeUnmount(() => {
 .debug-view {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 120px);
-  gap: 0;
+  flex: 1;
+  min-height: 0;
+  gap: 12px;
 }
 
 .debug-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 0;
+  padding: 0;
   flex-shrink: 0;
 }
 
@@ -106,33 +107,6 @@ onBeforeUnmount(() => {
 .debug-actions {
   display: flex;
   gap: 6px;
-}
-
-.btn {
-  padding: 4px 14px;
-  font-size: 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-panel);
-  color: var(--text);
-  cursor: pointer;
-  transition: all 0.15s;
-}
-
-.btn:hover {
-  background: var(--bg-hover);
-  border-color: var(--border);
-}
-
-.btn-ghost {
-  background: transparent;
-  border-color: transparent;
-  color: var(--text-dim);
-}
-
-.btn-ghost:hover {
-  background: var(--bg-hover);
-  color: var(--text);
 }
 
 .debug-log-container {
@@ -164,7 +138,7 @@ onBeforeUnmount(() => {
 .log-time {
   color: var(--text-dim);
   flex-shrink: 0;
-  opacity: 0.5;
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
 }
 
@@ -178,10 +152,10 @@ onBeforeUnmount(() => {
   letter-spacing: 0.04em;
 }
 
-.level-error { color: #f87171; background: rgba(248, 113, 113, 0.12); }
-.level-warn { color: #fbbf24; background: rgba(251, 191, 36, 0.12); }
-.level-info { color: #60a5fa; background: rgba(96, 165, 250, 0.12); }
-.level-debug { color: #a78bfa; background: rgba(167, 139, 250, 0.12); }
+.level-error { color: var(--rose); background: color-mix(in srgb, currentColor 10%, transparent); }
+.level-warn { color: var(--amber); background: color-mix(in srgb, currentColor 10%, transparent); }
+.level-info { color: var(--accent); background: color-mix(in srgb, currentColor 10%, transparent); }
+.level-debug { color: var(--violet); background: color-mix(in srgb, currentColor 10%, transparent); }
 .level-trace { color: var(--text-dim); background: rgba(128, 128, 128, 0.08); }
 
 .log-msg {
@@ -189,5 +163,9 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   word-break: break-all;
+}
+@media (max-width: 680px) {
+  .log-row { flex-wrap: wrap; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .log-msg { flex-basis: 100%; }
 }
 </style>

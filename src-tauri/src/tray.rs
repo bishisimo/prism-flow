@@ -1,9 +1,6 @@
 use chrono::{Local, TimeZone};
 use tauri::{
-    menu::{
-        CheckMenuItem, CheckMenuItemBuilder, IsMenuItem, Menu, MenuBuilder, MenuItemBuilder,
-        SubmenuBuilder,
-    },
+    menu::{Menu, MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
     AppHandle, Manager, Runtime, WebviewWindow,
 };
@@ -18,11 +15,8 @@ const ID_STATUS: &str = "tray_status";
 const ID_GATEWAY_TOGGLE: &str = "gateway_toggle";
 const ID_OPEN_APP: &str = "open_app";
 const ID_QUIT: &str = "quit";
-const ID_EMPTY_PROVIDERS: &str = "empty_providers";
 const ID_USAGE_TODAY: &str = "tray_usage_today";
 const ID_USAGE_TOTAL: &str = "tray_usage_total";
-
-const PREFIX_DEFAULT_PROVIDER: &str = "default_provider:";
 
 pub fn setup(app: &AppHandle, state: SharedState) -> AppResult<()> {
     let menu = build_menu(app, state.as_ref())?;
@@ -79,12 +73,6 @@ fn tray_tooltip(state: &AppState) -> String {
 
 fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<Menu<R>> {
     let gateway = state.gateway_status();
-    let default_provider_id = state.config.read(|c| c.default_provider_id.clone());
-    let providers: Vec<_> = state
-        .list_providers()
-        .into_iter()
-        .filter(|p| p.enabled)
-        .collect();
 
     let status_label = if gateway.running {
         format!("Gateway：运行中 · {}", gateway.url)
@@ -113,35 +101,6 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<Men
             .enabled(false)
             .build(app)?;
 
-    let mut provider_checks: Vec<CheckMenuItem<R>> = Vec::new();
-    for provider in &providers {
-        let checked = default_provider_id.as_deref() == Some(provider.id.as_str());
-        let item = CheckMenuItemBuilder::with_id(
-            format!("{PREFIX_DEFAULT_PROVIDER}{}", provider.id),
-            &provider.name,
-        )
-        .checked(checked)
-        .build(app)?;
-        provider_checks.push(item);
-    }
-
-    let provider_submenu = if provider_checks.is_empty() {
-        let empty = MenuItemBuilder::with_id(ID_EMPTY_PROVIDERS, "（无已启用 Provider）")
-            .enabled(false)
-            .build(app)?;
-        SubmenuBuilder::new(app, "默认 Provider")
-            .item(&empty)
-            .build()?
-    } else {
-        let refs: Vec<&dyn IsMenuItem<R>> = provider_checks
-            .iter()
-            .map(|item| item as &dyn IsMenuItem<R>)
-            .collect();
-        SubmenuBuilder::new(app, "默认 Provider")
-            .items(&refs)
-            .build()?
-    };
-
     let open_item = MenuItemBuilder::with_id(ID_OPEN_APP, "打开 Prism Flow").build(app)?;
     let quit_item = MenuItemBuilder::with_id(ID_QUIT, "退出").build(app)?;
 
@@ -151,8 +110,6 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<Men
         .separator()
         .item(&usage_today)
         .item(&usage_total)
-        .separator()
-        .item(&provider_submenu)
         .separator()
         .item(&open_item)
         .item(&quit_item)
@@ -179,11 +136,7 @@ fn handle_menu_event(app: &AppHandle, id: &str, state: &SharedState) -> AppResul
                 std::process::exit(0);
             });
         }
-        id if id.starts_with(PREFIX_DEFAULT_PROVIDER) => {
-            let provider_id = id.trim_start_matches(PREFIX_DEFAULT_PROVIDER);
-            state.set_default_provider_id(provider_id)?;
-        }
-        ID_STATUS | ID_USAGE_TODAY | ID_USAGE_TOTAL | ID_EMPTY_PROVIDERS => {}
+        ID_STATUS | ID_USAGE_TODAY | ID_USAGE_TOTAL => {}
         _ => tracing::debug!("unhandled tray menu id: {id}"),
     }
     Ok(())

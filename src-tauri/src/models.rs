@@ -70,19 +70,12 @@ pub enum ClaudeModelTier {
     Opus,
     Sonnet,
     Haiku,
+    Fable,
+    Mythos,
 }
 
 impl ClaudeModelTier {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::Opus => "opus",
-            Self::Sonnet => "sonnet",
-            Self::Haiku => "haiku",
-        }
-    }
-
-    /// 从 Claude Code 请求的模型名推断 tier（如 `claude-sonnet-4-…` → Sonnet）。
+    /// 从模型名推断家族。haiku / opus / sonnet / fable / mythos 优先于裸 `claude`。
     pub fn from_claude_model_name(name: &str) -> Option<Self> {
         let haystack = name.to_lowercase();
         if haystack.contains("haiku") {
@@ -94,29 +87,38 @@ impl ClaudeModelTier {
         if haystack.contains("sonnet") {
             return Some(Self::Sonnet);
         }
+        if haystack.contains("fable") {
+            return Some(Self::Fable);
+        }
+        if haystack.contains("mythos") {
+            return Some(Self::Mythos);
+        }
         if haystack == "default" || haystack == "claude" {
             return Some(Self::Default);
         }
         None
     }
 
-    pub fn discovery_id(&self) -> &'static str {
+    /// 客户端门面上的发现名。Fable / Mythos 只用于标注，不参与选路。
+    pub fn discovery_id(&self) -> Option<&'static str> {
         match self {
-            Self::Default => "claude",
-            Self::Opus => "claude-opus",
-            Self::Sonnet => "claude-sonnet",
-            Self::Haiku => "claude-haiku",
+            Self::Default => Some("claude"),
+            Self::Opus => Some("claude-opus"),
+            Self::Sonnet => Some("claude-sonnet"),
+            Self::Haiku => Some("claude-haiku"),
+            Self::Fable | Self::Mythos => None,
         }
     }
 
-    /// 精确匹配 Claude Code 门面名 / tier 短名（不含 `claude-sonnet-4-…` 这类完整型号）。
-    pub fn from_discovery_id(name: &str) -> Option<Self> {
-        match name.trim() {
-            "claude" | "default" => Some(Self::Default),
-            "claude-opus" | "opus" => Some(Self::Opus),
-            "claude-sonnet" | "sonnet" => Some(Self::Sonnet),
-            "claude-haiku" | "haiku" => Some(Self::Haiku),
-            _ => None,
+    /// Anthropic 发现列表上的家族标记。Default 不写这个字段。
+    pub fn anthropic_family_tier(&self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::Opus => Some("opus"),
+            Self::Sonnet => Some("sonnet"),
+            Self::Haiku => Some("haiku"),
+            Self::Fable => Some("fable"),
+            Self::Mythos => Some("mythos"),
         }
     }
 }
@@ -132,16 +134,50 @@ pub struct ModelPricing {
     pub cache_write_per_million: Option<f64>,
 }
 
+/// 模型是否仍参与连通性测试与日常使用。过时模型仍可被选路，直到从注册表删除。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelLifecycle {
+    #[default]
+    Current,
+    Outdated,
+}
+
+/// 注册表模型到某个 Provider 账号的一条上游绑定。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelUpstream {
+    pub provider_id: String,
+    /// 发给该账号的模型名。空则使用 [`ModelDefinition::name`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_model: Option<String>,
+    /// 越小越优先。
+    #[serde(default)]
+    pub priority: u32,
+    /// 该账号上的单价覆盖。空则使用定义上的定价。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<ModelPricing>,
+}
+
+impl ModelUpstream {
+    /// 实际发给上游的模型名。
+    pub fn effective_model<'a>(&'a self, def: &'a ModelDefinition) -> &'a str {
+        self.upstream_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(def.name.as_str())
+    }
+}
+
 /// 全局模型定义（模型注册表中的规范描述）。
 ///
-/// `model_ref` 是稳定引用键，Provider 通过 ModelAlias.registry_id 引用此键。
-/// `name` 是上游 API 的模型名称（如 `gpt-4o`、`claude-sonnet-4-20250514`），随版本迭代可变。
-/// `tags` 用于区分通用模型和渠道专属模型（如 `["channel:azure"]`）。
+/// `model_ref` 是稳定引用键。`name` 是默认发给上游的模型名称。
+/// 一条模型只绑定一个 Provider。多个账号提供同一上游模型时，各建一条模型，再用混合组排序。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelDefinition {
-    /// 稳定引用键，创建后不可变。Provider 的 ModelAlias.registry_id 指向此值。
+    /// 稳定引用键。创建后由调用方保持不变。
     pub model_ref: String,
-    /// 上游 API 认可的模型名称，发给上游的实际标识。随模型版本迭代可变。
+    /// 发给上游的默认模型名称。
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
@@ -159,6 +195,31 @@ pub struct ModelDefinition {
     pub supports_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_vision: Option<bool>,
+    /// 上游绑定。一条模型只使用一个 Provider；已有的多条绑定仍可读，直到被改成一条。
+    #[serde(default)]
+    pub upstreams: Vec<ModelUpstream>,
+    /// 活跃或过时。缺省为活跃。
+    #[serde(default)]
+    pub lifecycle: ModelLifecycle,
+}
+
+impl ModelDefinition {
+    pub fn bare(model_ref: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            model_ref: model_ref.into(),
+            name: name.into(),
+            group: None,
+            tags: Vec::new(),
+            pricing: None,
+            max_context: None,
+            max_output: None,
+            supports_streaming: None,
+            supports_tools: None,
+            supports_vision: None,
+            upstreams: Vec::new(),
+            lifecycle: ModelLifecycle::Current,
+        }
+    }
 }
 
 /// 全局模型注册表。
@@ -184,17 +245,134 @@ impl ModelRegistry {
         self.models.iter().find(|m| m.name == name)
     }
 
-    /// 验证所有 provider 引用的 registry_id 是否有效，返回无效引用列表。
-    pub fn validate_references(&self, providers: &[Provider]) -> Vec<String> {
+    /// 按引用键或上游名称查找。
+    pub fn find_by_ref_or_name(&self, name: &str) -> Option<&ModelDefinition> {
+        self.get(name).or_else(|| self.find_by_name(name))
+    }
+
+    /// 该 Provider 上生命周期为活跃的探测模型名。
+    pub fn current_probe_models(&self, provider_id: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for def in &self.models {
+            if def.lifecycle != ModelLifecycle::Current {
+                continue;
+            }
+            if let Some(binding) = def
+                .upstreams
+                .iter()
+                .find(|upstream| upstream.provider_id == provider_id)
+            {
+                let name = binding.effective_model(def).to_string();
+                if !name.is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
+    }
+
+    /// 绑定了不存在的 Provider 的模型，返回 `model_ref: provider_id`。
+    pub fn invalid_upstream_providers(&self, providers: &[Provider]) -> Vec<String> {
         let mut invalid = Vec::new();
-        for provider in providers {
-            for alias in &provider.models {
-                if self.get(&alias.registry_id).is_none() {
-                    invalid.push(format!("{}: {}", provider.name, alias.registry_id));
+        for def in &self.models {
+            for upstream in &def.upstreams {
+                if !providers
+                    .iter()
+                    .any(|provider| provider.id == upstream.provider_id)
+                {
+                    invalid.push(format!("{}: {}", def.model_ref, upstream.provider_id));
                 }
             }
         }
         invalid
+    }
+
+    /// 在绑定到该 Provider 的定义中，按请求名匹配模型与对应绑定。
+    pub fn find_binding<'a>(
+        &'a self,
+        provider_id: &str,
+        model_name: &str,
+    ) -> Option<(&'a ModelDefinition, &'a ModelUpstream)> {
+        let needle = model_name.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        for def in &self.models {
+            let Some(binding) = def
+                .upstreams
+                .iter()
+                .find(|upstream| upstream.provider_id == provider_id)
+            else {
+                continue;
+            };
+            if def.model_ref == needle
+                || def.name == needle
+                || binding.effective_model(def) == needle
+            {
+                return Some((def, binding));
+            }
+        }
+        None
+    }
+}
+
+/// 把上游模型挂到这个 Provider。已挂在本账号上则跳过；引用键被别的账号占用时另建一条，上游名保持不变。
+pub fn bind_remote_model(models: &mut Vec<ModelDefinition>, provider_id: &str, remote_id: &str) -> bool {
+    let remote_id = remote_id.trim();
+    let provider_id = provider_id.trim();
+    if remote_id.is_empty() || provider_id.is_empty() {
+        return false;
+    }
+    let already_here = models.iter().any(|model| {
+        model.upstreams.iter().any(|upstream| {
+            upstream.provider_id == provider_id && upstream.effective_model(model) == remote_id
+        }) || (model.model_ref == remote_id
+            && model
+                .upstreams
+                .iter()
+                .any(|upstream| upstream.provider_id == provider_id))
+    });
+    if already_here {
+        return false;
+    }
+    if let Some(def) = models
+        .iter_mut()
+        .find(|model| model.model_ref == remote_id && model.upstreams.is_empty())
+    {
+        def.upstreams.push(single_upstream(provider_id));
+        return true;
+    }
+    let model_ref = unique_model_ref(models, remote_id, provider_id);
+    let mut def = ModelDefinition::bare(model_ref, remote_id.to_string());
+    def.upstreams.push(single_upstream(provider_id));
+    models.push(def);
+    true
+}
+
+fn single_upstream(provider_id: &str) -> ModelUpstream {
+    ModelUpstream {
+        provider_id: provider_id.to_string(),
+        upstream_model: None,
+        priority: 0,
+        pricing: None,
+    }
+}
+
+fn unique_model_ref(models: &[ModelDefinition], remote_id: &str, provider_id: &str) -> String {
+    if !models.iter().any(|model| model.model_ref == remote_id) {
+        return remote_id.to_string();
+    }
+    let qualified = format!("{remote_id}@{provider_id}");
+    if !models.iter().any(|model| model.model_ref == qualified) {
+        return qualified;
+    }
+    let mut n = 2u32;
+    loop {
+        let candidate = format!("{qualified}-{n}");
+        if !models.iter().any(|model| model.model_ref == candidate) {
+            return candidate;
+        }
+        n += 1;
     }
 }
 
@@ -202,54 +380,33 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelAlias {
-    /// 引用 ModelDefinition.model_ref（必填）。
-    pub registry_id: String,
-    /// Anthropic tier 映射（下游约定：opus / sonnet / haiku / default）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tier: Option<ClaudeModelTier>,
-    /// false（默认）= 继承注册表的定价和上下文；true = 使用渠道自定义配置。
-    #[serde(default)]
-    pub is_customized: bool,
-    /// 仅当 is_customized = true 时生效的渠道自定义定价。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pricing: Option<ModelPricing>,
-    /// 仅当 is_customized = true 时生效的渠道自定义上下文窗口。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_context: Option<u32>,
-    /// 是否对外发布到下游 `/v1/models`（默认同步库存不自动全量对外时可关闭）。
-    #[serde(default = "default_true")]
-    pub published: bool,
-}
-
 /// 内置渠道种类；`None` 表示纯自定义 Provider。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelKind {
     DeepSeek,
+    Minimax,
+    Kimi,
+    Mimo,
+    Bailian,
+    Siliconflow,
+    OpencodeGo,
+    OpencodeZen,
+    OpenAi,
+    OpenRouter,
+    Anthropic,
 }
 
-/// 公开模型到上游通道的一条候选路由。
+/// 模型代理的一个回退目标，指向注册表中的 `model_ref`。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RouteCandidate {
-    pub provider_id: String,
-    /// 发给上游的实际模型名。
-    pub upstream_model: String,
+pub struct ProxyTarget {
+    pub model_ref: String,
     /// 越小越优先。
     #[serde(default)]
     pub priority: u32,
 }
 
-/// 公开模型 ID → 有序上游候选（旧结构；加载时迁入 ModelProxy）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelRoute {
-    pub public_id: String,
-    #[serde(default)]
-    pub candidates: Vec<RouteCandidate>,
-}
-
-/// 核心模型代理：客户端可见名最终落到的稳定 ID → 上游候选。
+/// 混合组：按优先级在多个注册表模型之间回退。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelProxy {
     pub id: String,
@@ -257,19 +414,51 @@ pub struct ModelProxy {
     pub display_name: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// 按优先级指向注册表模型。跨模型回退时有多项。
     #[serde(default)]
-    pub candidates: Vec<RouteCandidate>,
+    pub targets: Vec<ProxyTarget>,
 }
 
-/// 单个客户端的进线映射条目：客户端可见模型名 → 代理 ID。
+/// 客户端可见模型名到注册表模型或混合组的绑定。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientModelEntry {
     pub client_model: String,
+    /// 直接绑定的注册表 `model_ref`。与 `proxy_id` 同时存在时以此为准。
+    #[serde(default)]
+    pub model_ref: String,
+    /// 混合组 ID。仅在未填写 `model_ref` 时使用。
+    #[serde(default)]
     pub proxy_id: String,
+    /// 兼容旧配置；有效绑定现已自动列出，不再受此值控制。
     #[serde(default = "default_true")]
     pub published: bool,
     #[serde(default)]
     pub is_default: bool,
+}
+
+impl ClientModelEntry {
+    /// 已指定注册表模型或混合组。未绑定的名字不参与选路和模型列表。
+    pub fn is_bound(&self) -> bool {
+        !self.model_ref.trim().is_empty() || !self.proxy_id.trim().is_empty()
+    }
+
+    /// 有效绑定会自动出现在该客户端的模型列表中。保留此字段仅用于兼容旧配置。
+    pub fn is_listed(&self, config: &AppConfig) -> bool {
+        self.target_routable(config)
+    }
+
+    pub fn target_routable(&self, config: &AppConfig) -> bool {
+        let model_ref = self.model_ref.trim();
+        if !model_ref.is_empty() {
+            return config.model_registry.get(model_ref).is_some();
+        }
+        let proxy_id = self.proxy_id.trim();
+        !proxy_id.is_empty()
+            && config
+                .model_proxies
+                .iter()
+                .any(|proxy| proxy.id == proxy_id && proxy.enabled)
+    }
 }
 
 /// 按客户端的门面映射表。
@@ -289,7 +478,7 @@ pub struct UpsertModelProxyPayload {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
-    pub candidates: Vec<RouteCandidate>,
+    pub targets: Vec<ProxyTarget>,
     /// 各客户端门面暴露名；写入时会同步到对应 ClientModelMap。
     #[serde(default)]
     pub client_aliases: Vec<ClientProxyAlias>,
@@ -304,6 +493,30 @@ pub struct ClientProxyAlias {
     pub published: bool,
     #[serde(default)]
     pub is_default: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AccountInfo {
+    Balance(BalanceInfo),
+    Quota { meters: Vec<QuotaMeter> },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "unit", rename_all = "snake_case")]
+pub enum QuotaPeriod {
+    Rolling { hours: u32 },
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QuotaMeter {
+    pub period: QuotaPeriod,
+    pub used_percent: u8,
+    pub limited: bool,
+    pub resets_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// 上游账户余额（渠道 Driver 返回）。
@@ -340,70 +553,7 @@ pub struct SyncModelsResult {
     pub ok: bool,
     pub message: String,
     pub imported: usize,
-    pub published: usize,
     pub models: Vec<String>,
-}
-
-impl ModelAlias {
-    /// 获取该 alias 对应的上游模型名称（发送给 provider 的实际模型名）。
-    /// 解析链：ModelDefinition.name → registry_id 兜底。
-    pub fn effective_upstream_id<'a>(&'a self, registry: &'a ModelRegistry) -> &'a str {
-        registry
-            .get(&self.registry_id)
-            .map(|d| d.name.as_str())
-            .unwrap_or(&self.registry_id)
-    }
-
-    /// 判断请求模型名是否命中该 alias（上游名、model_ref、tier 发现名或短名）。
-    pub fn matches_name(&self, requested: &str, registry: &ModelRegistry) -> bool {
-        if let Some(def) = registry.get(&self.registry_id) {
-            if def.name == requested || def.model_ref == requested {
-                return true;
-            }
-        } else if self.registry_id == requested {
-            return true;
-        }
-        self.tier
-            .as_ref()
-            .is_some_and(|tier| requested == tier.discovery_id() || requested == tier.as_str())
-    }
-
-    /// 获取该 alias 的所有可匹配名称（用于匹配入站请求）。
-    /// 返回上游名称、model_ref（如果与 name 不同）、tier 发现名。
-    pub fn matchable_names(&self, registry: &ModelRegistry) -> Vec<String> {
-        let mut names = Vec::new();
-        if let Some(def) = registry.get(&self.registry_id) {
-            names.push(def.name.clone());
-            if def.model_ref != def.name {
-                names.push(def.model_ref.clone());
-            }
-        } else {
-            names.push(self.registry_id.clone());
-        }
-        if let Some(ref tier) = self.tier {
-            let tid = tier.discovery_id().to_string();
-            if !names.contains(&tid) {
-                names.push(tid);
-            }
-        }
-        names
-    }
-
-    /// 解析该 alias 对应的上游上下文窗口（u64），用于会话视图与用量统计。
-    /// 解析链：is_customized → alias.max_context → registry → provider.capabilities
-    pub fn resolve_max_context(&self, provider: &Provider, registry: &ModelRegistry) -> u64 {
-        if self.is_customized {
-            if let Some(ctx) = self.max_context {
-                return ctx as u64;
-            }
-        }
-        if let Some(def) = registry.get(&self.registry_id) {
-            if let Some(ctx) = def.max_context {
-                return ctx as u64;
-            }
-        }
-        provider.capabilities.max_context as u64
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -412,7 +562,6 @@ pub struct Provider {
     pub name: String,
     pub protocol: ProviderProtocol,
     pub base_url: String,
-    pub models: Vec<ModelAlias>,
     pub capabilities: ProviderCapabilities,
     pub enabled: bool,
     /// 是否已配置 API Key（持久化于 config，不存储密钥本身）。
@@ -424,29 +573,17 @@ pub struct Provider {
     /// 内置渠道种类；缺省为纯自定义。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_kind: Option<ChannelKind>,
-    /// 允许未登记模型名原样透传到该 Provider（默认关闭）。
-    #[serde(default)]
-    pub allow_passthrough: bool,
-    /// 已废弃：曾用于在 OpenAI 兼容内嵌套 Chat/Responses；加载时迁移为独立协议。
-    #[serde(default, skip_serializing)]
-    pub openai_upstream_api: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_headers: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum AppearanceMode {
-    Light,
     #[default]
+    Light,
     Dark,
     System,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderSwitchMode {
-    #[default]
-    FollowDefault,
-    SessionBind,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -456,21 +593,24 @@ pub struct AppSettings {
     pub bind_address: String,
     #[serde(default)]
     pub appearance: AppearanceMode,
+    #[serde(default = "default_appearance_palette")]
+    pub appearance_palette: String,
     /// 自动归档天数：0 表示不归档，>0 表示删除 N 天前的请求详情（消息体等），统计元数据保留。
     #[serde(default)]
     pub archive_after_days: u32,
-    /// 是否对请求日志明细启用 zstd 压缩存储。
-    #[serde(default)]
-    pub compress_details: bool,
     /// 是否启用 Gateway 调试日志（等效于 RUST_LOG=debug）。
     #[serde(default)]
     pub gateway_debug_log: bool,
     /// 关闭主窗口时隐藏到菜单栏托盘，而非退出应用。
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
-    /// 默认 Provider 变更时会话行为。
-    #[serde(default)]
-    pub provider_switch_mode: ProviderSwitchMode,
+    /// 未命中客户端门面时，把请求模型名原样发给这个 Provider。空表示关闭透传。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passthrough_provider_id: Option<String>,
+}
+
+fn default_appearance_palette() -> String {
+    "tianqing".to_string()
 }
 
 fn default_close_to_tray() -> bool {
@@ -484,11 +624,11 @@ impl Default for AppSettings {
             auto_start_gateway: true,
             bind_address: "127.0.0.1".to_string(),
             appearance: AppearanceMode::default(),
+            appearance_palette: default_appearance_palette(),
             archive_after_days: 0,
-            compress_details: false,
             gateway_debug_log: false,
             close_to_tray: true,
-            provider_switch_mode: ProviderSwitchMode::default(),
+            passthrough_provider_id: None,
         }
     }
 }
@@ -555,6 +695,28 @@ fn kind_slug(kind: ErrorKind) -> &'static str {
         ErrorKind::GatewayRouteNotFound => "gateway_route_not_found",
         ErrorKind::ClientInvalidRequest => "client_invalid_request",
     }
+}
+
+pub(crate) fn error_kind_from_slug(slug: &str) -> Option<ErrorKind> {
+    Some(match slug {
+        "upstream_connect_failed" => ErrorKind::UpstreamConnectFailed,
+        "upstream_timeout" => ErrorKind::UpstreamTimeout,
+        "upstream_stream_aborted" => ErrorKind::UpstreamStreamAborted,
+        "upstream_http_error" => ErrorKind::UpstreamHttpError,
+        "gateway_transform_failed" => ErrorKind::GatewayTransformFailed,
+        "gateway_route_not_found" => ErrorKind::GatewayRouteNotFound,
+        "client_invalid_request" => ErrorKind::ClientInvalidRequest,
+        _ => return None,
+    })
+}
+
+pub(crate) fn error_layer_from_slug(slug: &str) -> Option<ErrorLayer> {
+    Some(match slug {
+        "gateway" => ErrorLayer::Gateway,
+        "upstream" => ErrorLayer::Upstream,
+        "client" => ErrorLayer::Client,
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -708,11 +870,29 @@ pub struct ConversationAnalysis {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapturedHeader {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestLogDetailPayload {
     pub request_messages: Vec<LogContentNode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<LogContentNode>,
     pub analysis: ConversationAnalysis,
+    /// 客户端请求头。密钥类头在写入前已打码。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_headers: Vec<CapturedHeader>,
+    /// 客户端请求体，过长时截断。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body: Option<String>,
+    /// 返回给客户端的响应头。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_headers: Vec<CapturedHeader>,
+    /// 返回给客户端的响应体，过长时截断。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -723,6 +903,14 @@ pub struct RequestLogDetailView {
     pub response: Option<LogContentNode>,
     pub analysis: ConversationAnalysis,
     pub related_requests: Vec<RequestLogEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_headers: Vec<CapturedHeader>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_headers: Vec<CapturedHeader>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -789,7 +977,6 @@ pub struct UpsertProviderPayload {
     pub protocol: ProviderProtocol,
     pub base_url: String,
     pub api_key: Option<String>,
-    pub models: Vec<ModelAlias>,
     pub capabilities: Option<ProviderCapabilities>,
     pub enabled: bool,
     /// 上游请求代理地址（HTTP / SOCKS5），如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`。
@@ -797,8 +984,8 @@ pub struct UpsertProviderPayload {
     pub proxy_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_kind: Option<ChannelKind>,
-    #[serde(default)]
-    pub allow_passthrough: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_headers: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -834,6 +1021,37 @@ pub struct ProviderTestResult {
     pub model_results: Vec<ModelTestResult>,
 }
 
+/// 一条上游绑定的连通性结果。探测的是该绑定的实际上游模型名。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelUpstreamTestResult {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub upstream_model: String,
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_connect_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_kind: Option<String>,
+}
+
+/// 按模型定义草稿探测各上游绑定。不要求定义已保存。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelConnectivityResult {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub message: String,
+    #[serde(default)]
+    pub upstream_results: Vec<ModelUpstreamTestResult>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SelfCheckItem {
     pub id: String,
@@ -865,11 +1083,7 @@ pub struct AppConfig {
     #[serde(default)]
     pub model_registry: ModelRegistry,
     pub providers: Vec<Provider>,
-    pub default_provider_id: Option<String>,
-    /// 遗留公开路由表；加载后迁入 model_proxies，写入时与之同步以便兼容。
-    #[serde(default)]
-    pub model_routes: Vec<ModelRoute>,
-    /// 核心模型代理（选路真相源）。
+    /// 混合组。客户端门面可以指向它，在多个注册表模型之间回退。
     #[serde(default)]
     pub model_proxies: Vec<ModelProxy>,
     /// 按客户端的进线门面映射。
@@ -877,184 +1091,94 @@ pub struct AppConfig {
     pub client_model_maps: Vec<ClientModelMap>,
 }
 
-/// 启动时确保模型代理数据面可用：迁移旧 routes、从库存补全路由、同步客户端门面。
-pub fn ensure_model_first_config(config: &mut AppConfig) {
-    migrate_openai_upstream_api_to_protocol(config);
-    ensure_model_proxy_config(config);
-}
-
-/// 将嵌套的 `openai_upstream_api=responses` 迁移为独立协议 `openai_responses`。
-fn migrate_openai_upstream_api_to_protocol(config: &mut AppConfig) {
-    for provider in &mut config.providers {
-        let legacy = provider
-            .openai_upstream_api
-            .as_deref()
-            .map(|s| s.eq_ignore_ascii_case("responses"))
-            .unwrap_or(false);
-        if legacy && provider.protocol == ProviderProtocol::OpenAiCompatible {
-            provider.protocol = ProviderProtocol::OpenAiResponses;
+/// 两个客户端共用的绑定整形：去掉空白、同一名字只留一条、有模型引用时不再保留混合组。
+pub fn normalize_client_bindings(config: &mut AppConfig) {
+    for map in &mut config.client_model_maps {
+        let mut seen = std::collections::HashSet::new();
+        map.entries.retain(|entry| {
+            let name = entry.client_model.trim();
+            !name.is_empty() && seen.insert(name.to_string())
+        });
+        for entry in &mut map.entries {
+            entry.client_model = entry.client_model.trim().to_string();
+            entry.model_ref = entry.model_ref.trim().to_string();
+            entry.proxy_id = entry.proxy_id.trim().to_string();
+            if !entry.model_ref.is_empty() {
+                entry.proxy_id.clear();
+            }
         }
-        provider.openai_upstream_api = None;
-    }
-}
-
-/// 确保 model_proxies / client_model_maps 可用，并与遗留 model_routes 同步。
-pub fn ensure_model_proxy_config(config: &mut AppConfig) {
-    migrate_model_routes_to_proxies(config);
-    merge_inventory_into_proxies(config);
-    ensure_client_model_maps(config);
-    sync_model_routes_from_proxies(config);
-}
-
-fn migrate_model_routes_to_proxies(config: &mut AppConfig) {
-    if !config.model_proxies.is_empty() {
-        return;
-    }
-    if config.model_routes.is_empty() {
-        return;
-    }
-    config.model_proxies = config
-        .model_routes
-        .iter()
-        .map(|route| ModelProxy {
-            id: route.public_id.clone(),
-            display_name: route.public_id.clone(),
-            enabled: true,
-            candidates: route.candidates.clone(),
-        })
-        .collect();
-}
-
-/// 将 Provider 库存模型合并进代理表，供绑定与按真实型号透传；不删除用户已有代理。
-fn merge_inventory_into_proxies(config: &mut AppConfig) {
-    for provider in &config.providers {
-        for (idx, alias) in provider.models.iter().enumerate() {
-            let proxy_id = alias.registry_id.clone();
-            if proxy_id.trim().is_empty() {
+        let mut found_default = false;
+        for entry in &mut map.entries {
+            if !entry.is_default {
                 continue;
             }
-            let upstream = alias
-                .effective_upstream_id(&config.model_registry)
-                .to_string();
-            let candidate = RouteCandidate {
-                provider_id: provider.id.clone(),
-                upstream_model: upstream,
-                priority: idx as u32,
-            };
-
-            if let Some(proxy) = config.model_proxies.iter_mut().find(|p| p.id == proxy_id) {
-                if !proxy.candidates.iter().any(|c| {
-                    c.provider_id == candidate.provider_id
-                        && c.upstream_model == candidate.upstream_model
-                }) {
-                    proxy.candidates.push(candidate);
-                }
+            if found_default {
+                entry.is_default = false;
             } else {
-                config.model_proxies.push(ModelProxy {
-                    id: proxy_id.clone(),
-                    display_name: proxy_id,
-                    enabled: true,
-                    candidates: vec![candidate],
-                });
+                found_default = true;
             }
         }
     }
-    config.model_proxies.sort_by(|a, b| a.id.cmp(&b.id));
 }
 
-fn ensure_client_model_maps(config: &mut AppConfig) {
-    // 不再维护名为 default 的伪客户端；历史空槽直接去掉
+/// 删除注册表定义，并去掉指向它们的代理目标与因此悬空的客户端门面条目。
+pub fn purge_model_refs(config: &mut AppConfig, refs: &[String]) {
+    if refs.is_empty() {
+        return;
+    }
     config
-        .client_model_maps
-        .retain(|m| m.client != "default" || !m.entries.is_empty());
-    config.client_model_maps.retain(|m| m.client != "default");
-
-    for client in ["claude-code", "codex"] {
-        if !config.client_model_maps.iter().any(|m| m.client == client) {
-            config.client_model_maps.push(ClientModelMap {
-                client: client.to_string(),
-                entries: Vec::new(),
-            });
-        }
+        .model_registry
+        .models
+        .retain(|model| !refs.iter().any(|id| id == &model.model_ref));
+    for proxy in &mut config.model_proxies {
+        proxy
+            .targets
+            .retain(|target| !refs.iter().any(|id| id == &target.model_ref));
     }
-
-    // 未绑定的内置占位名会拦截透传；启动时清掉，可见名改由用户按需添加并绑定。
-    for map in &mut config.client_model_maps {
-        if looks_like_legacy_codex_proxy_seed(map, &config.model_proxies)
-            || looks_like_unbound_builtin_preset(map)
-        {
-            map.entries.clear();
-        }
-    }
-}
-
-const CODEX_DEFAULT_MODELS: &[&str] = &["gpt-5", "gpt-5-mini", "o4-mini"];
-const CLAUDE_CODE_DEFAULT_MODELS: &[&str] =
-    &["claude", "claude-sonnet", "claude-opus", "claude-haiku"];
-
-/// 旧逻辑把全部启用代理 ID 直接当作 Codex 可选模型。
-fn looks_like_legacy_codex_proxy_seed(map: &ClientModelMap, proxies: &[ModelProxy]) -> bool {
-    if map.client != "codex" {
-        return false;
-    }
-    let enabled: Vec<&ModelProxy> = proxies.iter().filter(|p| p.enabled).collect();
-    if enabled.is_empty() || map.entries.is_empty() {
-        return false;
-    }
-    if map.entries.len() != enabled.len() {
-        return false;
-    }
-    let all_identity = map
-        .entries
-        .iter()
-        .all(|e| e.client_model == e.proxy_id && enabled.iter().any(|p| p.id == e.proxy_id));
-    if !all_identity {
-        return false;
-    }
-    enabled
-        .iter()
-        .all(|p| map.entries.iter().any(|e| e.proxy_id == p.id))
-}
-
-fn looks_like_unbound_builtin_preset(map: &ClientModelMap) -> bool {
-    if map.entries.is_empty() || map.entries.iter().any(|e| !e.proxy_id.trim().is_empty()) {
-        return false;
-    }
-    let preset = match map.client.as_str() {
-        "codex" => CODEX_DEFAULT_MODELS,
-        "claude-code" => CLAUDE_CODE_DEFAULT_MODELS,
-        _ => return false,
-    };
-    map.entries.len() == preset.len()
-        && map
-            .entries
-            .iter()
-            .all(|e| preset.contains(&e.client_model.as_str()))
-        && preset
-            .iter()
-            .all(|name| map.entries.iter().any(|e| e.client_model == *name))
-}
-
-fn sync_model_routes_from_proxies(config: &mut AppConfig) {
-    config.model_routes = config
+    config
+        .model_proxies
+        .retain(|proxy| !proxy.targets.is_empty());
+    let live: std::collections::HashSet<&str> = config
         .model_proxies
         .iter()
-        .filter(|p| p.enabled)
-        .map(|p| ModelRoute {
-            public_id: p.id.clone(),
-            candidates: p.candidates.clone(),
-        })
+        .map(|proxy| proxy.id.as_str())
         .collect();
+    for map in &mut config.client_model_maps {
+        for entry in &mut map.entries {
+            if refs.iter().any(|id| id == entry.model_ref.trim()) {
+                entry.model_ref.clear();
+            }
+        }
+        map.entries.retain(|entry| {
+            let id = entry.proxy_id.trim();
+            id.is_empty() || live.contains(id)
+        });
+    }
 }
 
-/// 供控制面在仅更新门面时同步遗留 routes 字段。
-pub fn sync_model_routes_from_proxies_pub(config: &mut AppConfig) {
-    sync_model_routes_from_proxies(config);
-}
-
-/// 从各 Provider 库存合并进 ModelProxy（兼容旧调用点）。
-pub fn rebuild_model_routes(config: &mut AppConfig) {
-    ensure_model_proxy_config(config);
+/// 复制注册表模型。新定义使用调用方给出的引用键和上游名称，生命周期为活跃。客户端按这两个名称直接选路。
+pub fn duplicate_model_definition(
+    config: &mut AppConfig,
+    payload: &DuplicateModelPayload,
+) -> Result<ModelDefinition, String> {
+    let source_ref = payload.source_ref.trim();
+    let model_ref = payload.model_ref.trim();
+    let name = payload.name.trim();
+    if model_ref.is_empty() || name.is_empty() {
+        return Err("模型引用键和上游名称不能为空".into());
+    }
+    if config.model_registry.get(model_ref).is_some() {
+        return Err(format!("模型引用键已存在: {model_ref}"));
+    }
+    let Some(source) = config.model_registry.get(source_ref).cloned() else {
+        return Err(format!("源模型不存在: {source_ref}"));
+    };
+    let mut def = source;
+    def.model_ref = model_ref.to_string();
+    def.name = name.to_string();
+    def.lifecycle = ModelLifecycle::Current;
+    config.model_registry.models.push(def.clone());
+    Ok(def)
 }
 
 /// 按代理 ID 查找已启用代理。
@@ -1106,6 +1230,7 @@ pub fn apply_proxy_client_aliases(
         }
         map.entries.push(ClientModelEntry {
             client_model: alias.client_model.trim().to_string(),
+            model_ref: String::new(),
             proxy_id: proxy_id.to_string(),
             published: alias.published,
             is_default: alias.is_default,
@@ -1129,96 +1254,6 @@ pub fn collect_proxy_client_aliases(config: &AppConfig, proxy_id: &str) -> Vec<C
         }
     }
     out
-}
-
-/// 一次性启动迁移：v1 → v2
-///
-/// 在 JSON 层面将旧结构转为新结构：
-/// - ModelDefinition: `id` → `model_ref` + `name`
-/// - ModelAlias: 移除 `upstream_id`（如果指向不同于 registry 的名称，自动创建新的 ModelDefinition）
-/// - version: 1 → 2
-///
-/// 迁移完成后可安全删除此函数。
-pub fn migrate_config_v1_to_v2(raw: &str) -> Option<String> {
-    let mut v: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let version = v.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
-    if version >= 2 {
-        return None;
-    }
-
-    // 收集需要新建的 ModelDefinition（从 alias.upstream_id 中提取）
-    let mut extra_defs: Vec<serde_json::Value> = Vec::new();
-
-    // 迁移 providers 中的 ModelAlias
-    if let Some(providers) = v.get_mut("providers").and_then(|p| p.as_array_mut()) {
-        for provider in providers {
-            if let Some(models) = provider.get_mut("models").and_then(|m| m.as_array_mut()) {
-                for alias in models {
-                    // 提取 upstream_id
-                    let upstream = alias
-                        .get("upstream_id")
-                        .and_then(|u| u.as_str())
-                        .map(String::from);
-                    let registry_id = alias
-                        .get("registry_id")
-                        .and_then(|r| r.as_str())
-                        .unwrap_or("")
-                        .to_string();
-
-                    if let Some(uid) = upstream {
-                        if !uid.is_empty() && uid != registry_id {
-                            // upstream_id 指向另一个模型，需要为其创建 ModelDefinition
-                            extra_defs.push(serde_json::json!({
-                                "model_ref": uid,
-                                "name": uid
-                            }));
-                        }
-                    }
-
-                    // 移除 upstream_id
-                    if let Some(obj) = alias.as_object_mut() {
-                        obj.remove("upstream_id");
-                    }
-                }
-            }
-        }
-    }
-
-    // 迁移 model_registry 中的 ModelDefinition: id → model_ref + name
-    if let Some(registry) = v.get_mut("model_registry") {
-        if let Some(models) = registry.get_mut("models").and_then(|m| m.as_array_mut()) {
-            for def in models.iter_mut() {
-                if let Some(obj) = def.as_object_mut() {
-                    if let Some(id_val) = obj.remove("id") {
-                        let id_str = id_val.as_str().unwrap_or("").to_string();
-                        obj.entry("model_ref".to_string()).or_insert(id_val);
-                        obj.entry("name".to_string())
-                            .or_insert(serde_json::Value::String(id_str));
-                    }
-                }
-            }
-            // 追加从 upstream_id 提取的额外定义（去重）
-            for extra in &extra_defs {
-                let ref_key = extra
-                    .get("model_ref")
-                    .and_then(|r| r.as_str())
-                    .unwrap_or("");
-                let already_exists = models
-                    .iter()
-                    .any(|m| m.get("model_ref").and_then(|r| r.as_str()) == Some(ref_key));
-                if !already_exists {
-                    models.push(extra.clone());
-                }
-            }
-        }
-    }
-
-    // 更新版本号
-    if let Some(version) = v.get_mut("version") {
-        *version = serde_json::json!(2);
-    }
-
-    serde_json::to_string_pretty(&v).ok()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1528,6 +1563,40 @@ pub struct ClientSessionOverview {
     pub conversations: Vec<SessionConversationOverview>,
 }
 
+/// 一个会话按轮次、模型和失败聚合后的组成。不返回单条请求。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionComposition {
+    pub turns: Vec<SessionTurnStat>,
+    pub models: Vec<SessionModelCost>,
+    pub failures: Vec<SessionFailureCluster>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionTurnStat {
+    pub turn_number: u32,
+    pub request_count: u64,
+    pub estimated_cost_usd: f64,
+    pub max_input_tokens: u64,
+    pub output_tokens: u64,
+    pub failed_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionModelCost {
+    pub model: String,
+    pub request_count: u64,
+    pub estimated_cost_usd: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionFailureCluster {
+    pub turn_number: u32,
+    pub status: u16,
+    pub model: String,
+    pub count: u64,
+    pub sample_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DailyUsage {
     pub date: String,
@@ -1646,6 +1715,18 @@ pub struct UpsertModelDefinitionPayload {
     pub supports_tools: Option<bool>,
     #[serde(default)]
     pub supports_vision: Option<bool>,
+    #[serde(default)]
+    pub upstreams: Vec<ModelUpstream>,
+    #[serde(default)]
+    pub lifecycle: ModelLifecycle,
+}
+
+/// 从已有模型复制一条新定义。`model_ref` 与 `name` 必须非空且引用键不可冲突。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuplicateModelPayload {
+    pub source_ref: String,
+    pub model_ref: String,
+    pub name: String,
 }
 
 #[cfg(test)]
@@ -1657,100 +1738,62 @@ mod codex_facade_seed_tests {
             id: id.into(),
             display_name: id.into(),
             enabled: true,
-            candidates: vec![],
+            targets: vec![ProxyTarget {
+                model_ref: id.into(),
+                priority: 0,
+            }],
         }
     }
 
     #[test]
-    fn empty_codex_map_stays_empty() {
+    fn empty_maps_stay_empty() {
         let mut config = AppConfig {
             model_proxies: vec![proxy("deepseek-chat"), proxy("claude-sonnet")],
             client_model_maps: vec![],
             ..AppConfig::default()
         };
-        ensure_model_proxy_config(&mut config);
-        let map = config
-            .client_model_maps
-            .iter()
-            .find(|m| m.client == "codex")
-            .expect("codex map");
-        assert!(map.entries.is_empty());
-        let cc = config
-            .client_model_maps
-            .iter()
-            .find(|m| m.client == "claude-code")
-            .expect("claude-code map");
-        assert!(cc.entries.is_empty());
+        normalize_client_bindings(&mut config);
+        assert!(config.client_model_maps.is_empty());
     }
 
     #[test]
-    fn legacy_all_proxy_seed_is_cleared() {
-        let mut config = AppConfig {
-            model_proxies: vec![proxy("deepseek-chat"), proxy("gpt-5")],
-            client_model_maps: vec![ClientModelMap {
-                client: "codex".into(),
-                entries: vec![
-                    ClientModelEntry {
-                        client_model: "deepseek-chat".into(),
-                        proxy_id: "deepseek-chat".into(),
-                        published: true,
-                        is_default: true,
-                    },
-                    ClientModelEntry {
-                        client_model: "gpt-5".into(),
-                        proxy_id: "gpt-5".into(),
-                        published: true,
-                        is_default: false,
-                    },
-                ],
-            }],
-            ..AppConfig::default()
-        };
-        ensure_model_proxy_config(&mut config);
-        let map = config
-            .client_model_maps
-            .iter()
-            .find(|m| m.client == "codex")
-            .expect("codex map");
-        assert!(map.entries.is_empty());
-    }
-
-    #[test]
-    fn unbound_builtin_preset_is_cleared() {
+    fn unbound_names_stay_as_drafts_for_both_clients() {
         let mut config = AppConfig {
             model_proxies: vec![proxy("deepseek-chat")],
-            client_model_maps: vec![ClientModelMap {
-                client: "codex".into(),
-                entries: vec![
-                    ClientModelEntry {
+            client_model_maps: vec![
+                ClientModelMap {
+                    client: "codex".into(),
+                    entries: vec![ClientModelEntry {
                         client_model: "gpt-5".into(),
+                        model_ref: String::new(),
                         proxy_id: String::new(),
                         published: true,
                         is_default: true,
-                    },
-                    ClientModelEntry {
-                        client_model: "gpt-5-mini".into(),
+                    }],
+                },
+                ClientModelMap {
+                    client: "claude-code".into(),
+                    entries: vec![ClientModelEntry {
+                        client_model: "claude-sonnet".into(),
+                        model_ref: String::new(),
                         proxy_id: String::new(),
                         published: true,
-                        is_default: false,
-                    },
-                    ClientModelEntry {
-                        client_model: "o4-mini".into(),
-                        proxy_id: String::new(),
-                        published: true,
-                        is_default: false,
-                    },
-                ],
-            }],
+                        is_default: true,
+                    }],
+                },
+            ],
             ..AppConfig::default()
         };
-        ensure_model_proxy_config(&mut config);
-        let map = config
-            .client_model_maps
-            .iter()
-            .find(|m| m.client == "codex")
-            .expect("codex map");
-        assert!(map.entries.is_empty());
+        normalize_client_bindings(&mut config);
+        for client in ["codex", "claude-code"] {
+            let map = config
+                .client_model_maps
+                .iter()
+                .find(|m| m.client == client)
+                .expect(client);
+            assert_eq!(map.entries.len(), 1, "{client}");
+            assert!(!map.entries[0].is_bound());
+        }
     }
 
     #[test]
@@ -1761,6 +1804,7 @@ mod codex_facade_seed_tests {
                 client: "codex".into(),
                 entries: vec![ClientModelEntry {
                     client_model: "gpt-5".into(),
+                    model_ref: String::new(),
                     proxy_id: "deepseek-chat".into(),
                     published: true,
                     is_default: true,
@@ -1768,7 +1812,7 @@ mod codex_facade_seed_tests {
             }],
             ..AppConfig::default()
         };
-        ensure_model_proxy_config(&mut config);
+        normalize_client_bindings(&mut config);
         let map = config
             .client_model_maps
             .iter()
@@ -1776,6 +1820,174 @@ mod codex_facade_seed_tests {
             .expect("codex map");
         assert_eq!(map.entries.len(), 1);
         assert_eq!(map.entries[0].client_model, "gpt-5");
+        assert!(map.entries[0].model_ref.is_empty());
         assert_eq!(map.entries[0].proxy_id, "deepseek-chat");
     }
+
+    #[test]
+    fn claude_code_models_bound_by_model_ref_survive_reload() {
+        let mut config = AppConfig {
+            model_registry: ModelRegistry {
+                models: vec![ModelDefinition::bare("sonnet", "claude-sonnet-4")],
+            },
+            client_model_maps: vec![ClientModelMap {
+                client: "claude-code".into(),
+                entries: ["claude", "claude-sonnet", "claude-opus", "claude-haiku"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| ClientModelEntry {
+                        client_model: name.into(),
+                        model_ref: "sonnet".into(),
+                        proxy_id: String::new(),
+                        published: true,
+                        is_default: i == 0,
+                    })
+                    .collect(),
+            }],
+            ..AppConfig::default()
+        };
+        normalize_client_bindings(&mut config);
+        normalize_client_bindings(&mut config);
+        let map = config
+            .client_model_maps
+            .iter()
+            .find(|m| m.client == "claude-code")
+            .expect("claude-code map");
+        assert_eq!(map.entries.len(), 4);
+        assert!(map.entries.iter().all(|e| e.model_ref == "sonnet"));
+    }
+}
+
+#[cfg(test)]
+mod registry_binding_tests {
+    use super::*;
+
+    fn provider(id: &str) -> Provider {
+        Provider {
+            id: id.into(),
+            name: id.into(),
+            protocol: ProviderProtocol::OpenAiCompatible,
+            base_url: "https://example.com/v1".into(),
+            capabilities: ProviderCapabilities::default(),
+            enabled: true,
+            has_api_key: true,
+            proxy_url: None,
+            channel_kind: None,
+            request_headers: vec![],
+        }
+    }
+
+    #[test]
+    fn probe_skips_outdated_and_duplicate_requires_identity() {
+        let mut def = ModelDefinition::bare("gpt-4o", "gpt-4o");
+        def.lifecycle = ModelLifecycle::Outdated;
+        def.upstreams.push(ModelUpstream {
+            provider_id: "p1".into(),
+            upstream_model: None,
+            priority: 0,
+            pricing: None,
+        });
+        let mut config = AppConfig {
+            providers: vec![provider("p1")],
+            model_registry: ModelRegistry { models: vec![def] },
+            ..AppConfig::default()
+        };
+        assert!(config.model_registry.current_probe_models("p1").is_empty());
+
+        let err = duplicate_model_definition(
+            &mut config,
+            &DuplicateModelPayload {
+                source_ref: "gpt-4o".into(),
+                model_ref: "  ".into(),
+                name: "".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("不能为空"));
+
+        let copied = duplicate_model_definition(
+            &mut config,
+            &DuplicateModelPayload {
+                source_ref: "gpt-4o".into(),
+                model_ref: "gpt-6.0-sol".into(),
+                name: "gpt-6.0-sol".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(copied.lifecycle, ModelLifecycle::Current);
+        assert_eq!(copied.upstreams.len(), 1);
+    }
+
+    #[test]
+    fn remote_model_on_second_provider_gets_its_own_definition() {
+        let mut models = vec![ModelDefinition {
+            upstreams: vec![ModelUpstream {
+                provider_id: "official".into(),
+                upstream_model: None,
+                priority: 0,
+                pricing: None,
+            }],
+            ..ModelDefinition::bare("claude-sonnet-4-5", "claude-sonnet-4-5")
+        }];
+        assert!(!bind_remote_model(
+            &mut models,
+            "official",
+            "claude-sonnet-4-5"
+        ));
+        assert!(bind_remote_model(
+            &mut models,
+            "relay",
+            "claude-sonnet-4-5"
+        ));
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[1].model_ref, "claude-sonnet-4-5@relay");
+        assert_eq!(models[1].name, "claude-sonnet-4-5");
+        assert_eq!(models[1].upstreams.len(), 1);
+        assert_eq!(models[1].upstreams[0].provider_id, "relay");
+        assert!(bind_remote_model(&mut models, "relay", "claude-sonnet-4-5") == false);
+    }
+}
+
+#[cfg(test)]
+mod appearance_settings_tests {
+    use super::{AppSettings, AppearanceMode};
+
+    #[test]
+    fn existing_settings_preserve_mode_and_gain_palette() {
+        let old = serde_json::json!({"gateway_port": 8787, "auto_start_gateway": true, "bind_address": "127.0.0.1", "appearance": "dark"});
+        let mut settings: AppSettings = serde_json::from_value(old).unwrap();
+        assert_eq!(settings.appearance, AppearanceMode::Dark);
+        assert_eq!(settings.appearance_palette, "tianqing");
+        settings.appearance_palette = "zhusha".into();
+        let saved = serde_json::to_value(&settings).unwrap();
+        let restored: AppSettings = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.appearance_palette, "zhusha");
+        assert_eq!(restored.gateway_port, 8787);
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RequestLogQuery {
+    pub search: Option<String>,
+    pub provider_id: Option<String>,
+    pub client: Option<String>,
+    pub outcome: Option<String>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub client_session_id: Option<String>,
+    pub conversation_key: Option<String>,
+    pub request_id: Option<String>,
+    pub grouped: bool,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ClientRoutePayload {
+    pub client: String,
+    pub original_name: Option<String>,
+    pub name: String,
+    pub targets: Vec<String>,
+    pub is_default: bool,
 }

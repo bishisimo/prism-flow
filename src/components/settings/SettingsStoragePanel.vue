@@ -50,7 +50,7 @@ async function doRecalculate() {
         </div>
         <div class="storage-info">
           <div class="storage-top">
-            <span class="storage-name">Provider 配置</span>
+            <span class="storage-name">上游渠道配置</span>
             <code class="storage-filename">config.json</code>
           </div>
           <p class="storage-detail">Base URL、模型列表等（不含 API Key）</p>
@@ -103,7 +103,7 @@ async function doRecalculate() {
         </div>
         <div class="modal-body">
           <p class="modal-intro">
-            将使用当前所有 Provider 的模型定价，重新计算全部请求日志中的预估花费，并重建会话与对话汇总数据。此操作不可撤销。
+            将使用当前所有上游渠道对应的模型定价，重新计算全部请求日志中的预估花费，并重建会话与对话汇总数据。此操作不可撤销。
           </p>
 
           <div v-if="previewLoading" class="preview-loading">加载中…</div>
@@ -111,7 +111,7 @@ async function doRecalculate() {
             <table class="preview-table">
               <thead>
                 <tr>
-                  <th>Provider</th>
+                  <th>上游渠道</th>
                   <th>模型</th>
                   <th class="col-num">记录数</th>
                 </tr>
@@ -189,18 +189,18 @@ async function doRecalculate() {
 }
 
 .storage-icon.config {
-  background: rgba(59, 130, 246, 0.1);
-  color: #3b82f6;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .storage-icon.key {
-  background: rgba(234, 179, 8, 0.1);
-  color: #eab308;
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .storage-icon.log {
-  background: rgba(34, 197, 94, 0.1);
-  color: #22c55e;
+  background: var(--green-soft);
+  color: var(--green);
 }
 
 .storage-info {
@@ -248,8 +248,8 @@ async function doRecalculate() {
 
 .btn-danger {
   background: transparent;
-  border: 1px solid rgba(244, 63, 94, 0.4);
-  color: #f43f5e;
+  border: 1px solid color-mix(in srgb, var(--rose) 40%, var(--border));
+  color: var(--rose);
   padding: 8px 18px;
   border-radius: var(--radius);
   font-size: 13px;
@@ -257,8 +257,8 @@ async function doRecalculate() {
 }
 
 .btn-danger:hover {
-  background: rgba(244, 63, 94, 0.1);
-  border-color: rgba(244, 63, 94, 0.6);
+  background: var(--rose-soft);
+  border-color: var(--rose);
 }
 
 /* 弹窗样式 */
@@ -389,7 +389,7 @@ async function doRecalculate() {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .btn:disabled {

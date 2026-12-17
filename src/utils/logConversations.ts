@@ -56,13 +56,7 @@ export function conversationTitle(conversation: LogConversation): string {
   const latest = conversation.turns[conversation.turns.length - 1];
   const client = latest.client ?? "unknown";
   const model = latest.model?.trim();
-  if (conversation.isMultiTurn) {
-    const turns = maxTurnNumber(conversation);
-    return model
-      ? `${client} · ${model} · ${turns} 轮`
-      : `${client} · ${turns} 轮对话`;
-  }
-  return model ? `${client} · ${model}` : `${client} · 单轮请求`;
+  return model ? `${client} · ${model}` : client;
 }
 
 export function conversationPreview(

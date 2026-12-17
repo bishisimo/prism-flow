@@ -14,11 +14,7 @@ const props = withDefaults(
 
 const { baseOption } = useChartTheme();
 
-const mergedOption = computed(() => ({
-  ...baseOption.value,
-  ...props.option,
-}));
-
+// Let ECharts merge axis and legend defaults with each chart's formatters.
 const style = computed(() => ({
   height: `${props.height}px`,
   width: "100%",
@@ -26,5 +22,5 @@ const style = computed(() => ({
 </script>
 
 <template>
-  <VChart :option="mergedOption" autoresize :style="style" />
+  <VChart :theme="baseOption" :option="option" autoresize :style="style" />
 </template>

@@ -1,53 +1,10 @@
 import type {
   ChannelKind,
-  ClaudeModelTier,
-  ModelAlias,
   ModelDefinition,
   ModelPricing,
   Provider,
   ProviderProtocol,
 } from "./types";
-
-export const CLAUDE_TIER_ORDER: ClaudeModelTier[] = [
-  "default",
-  "opus",
-  "sonnet",
-  "haiku",
-];
-
-export interface ClaudeTierDefinition {
-  label: string;
-  description: string;
-  aliases: string[];
-  placeholder: string;
-}
-
-export const CLAUDE_TIER_DEFS: Record<ClaudeModelTier, ClaudeTierDefinition> = {
-  default: {
-    label: "主模型",
-    description: "未指定系列或客户端默认请求时使用的模型",
-    aliases: ["default", "claude"],
-    placeholder: "填写当前主模型上游 ID",
-  },
-  opus: {
-    label: "Opus",
-    description: "最强推理能力系列",
-    aliases: ["opus", "claude-opus"],
-    placeholder: "填写当前 Opus 上游 ID",
-  },
-  sonnet: {
-    label: "Sonnet",
-    description: "平衡性能与速度系列",
-    aliases: ["sonnet", "claude-sonnet"],
-    placeholder: "填写当前 Sonnet 上游 ID",
-  },
-  haiku: {
-    label: "Haiku",
-    description: "轻量快速系列",
-    aliases: ["haiku", "claude-haiku"],
-    placeholder: "填写当前 Haiku 上游 ID",
-  },
-};
 
 /** 返回全部注册表模型。 */
 export function registryModelsForProtocol(
@@ -56,31 +13,48 @@ export function registryModelsForProtocol(
   return registry;
 }
 
-export const OPENAI_MODEL_PRESETS: ModelAlias[] = [
-  { registry_id: "gpt-4o", published: true },
-  { registry_id: "gpt-4o-mini", published: true },
-  { registry_id: "gpt-4.1", published: true },
-  { registry_id: "gpt-4.1-mini", published: true },
+export interface RegistryModelTemplate {
+  model_ref: string;
+  name: string;
+}
+
+/** 添加模型时可选的注册表模板，不随 Provider 一起保存。 */
+export const OPENAI_MODEL_TEMPLATES: RegistryModelTemplate[] = [
+  { model_ref: "gpt-4o", name: "gpt-4o" },
+  { model_ref: "gpt-4o-mini", name: "gpt-4o-mini" },
+  { model_ref: "gpt-4.1", name: "gpt-4.1" },
+  { model_ref: "gpt-4.1-mini", name: "gpt-4.1-mini" },
 ];
+
+export const DEEPSEEK_MODEL_TEMPLATES: RegistryModelTemplate[] = [
+  { model_ref: "deepseek-v4-pro", name: "deepseek-v4-pro" },
+  { model_ref: "deepseek-v4-flash", name: "deepseek-v4-flash" },
+];
+
+export function templatesForProtocol(protocol: ProviderProtocol): RegistryModelTemplate[] {
+  if (protocol === "anthropic_compatible") {
+    return DEEPSEEK_MODEL_TEMPLATES;
+  }
+  return OPENAI_MODEL_TEMPLATES;
+}
 
 export const DEEPSEEK_DEFAULT_BASE_URL = "https://api.deepseek.com/anthropic";
 
 /** 内置渠道预设 ID；新增内置渠道时在此扩展并登记到 BUILTIN_PROVIDER_PRESETS。 */
-export type ProviderPresetId = "deepseek";
+export type ProviderPresetId = "deepseek" | Exclude<ChannelKind, "deep_seek">;
 
 export interface ProviderPresetDefaults {
   name: string;
   protocol: ProviderProtocol;
   base_url: string;
   channel_kind: ChannelKind;
-  allow_passthrough: boolean;
-  models: ModelAlias[];
+  request_headers?: [string, string][];
 }
 
 export interface ProviderPreset {
   id: ProviderPresetId;
   label: string;
-  description: string;
+  billing?: string;
   defaults: () => ProviderPresetDefaults;
 }
 
@@ -90,37 +64,56 @@ export function deepSeekProviderDefaults(): ProviderPresetDefaults {
     protocol: "anthropic_compatible",
     base_url: DEEPSEEK_DEFAULT_BASE_URL,
     channel_kind: "deep_seek",
-    allow_passthrough: false,
-    models: [
-      { registry_id: "deepseek-v4-pro", published: true, pricing: emptyPricing(), tier: "default" },
-      { registry_id: "deepseek-v4-flash", published: true, pricing: emptyPricing(), tier: "haiku" },
-    ],
   };
 }
 
-/** 内置 Provider 预设列表；添加页菜单与编辑页快捷应用均从此读取。 */
+export function opencodeHeaders(): [string, string][] {
+  return [["User-Agent", "prism-flow/0.1.0"], ["x-opencode-session", "{session_id}"]];
+}
+
+function preset(
+  id: Exclude<ChannelKind, "deep_seek">,
+  label: string,
+  base_url: string,
+  protocol: ProviderProtocol = "open_ai_compatible",
+  billing?: string,
+): ProviderPreset {
+  return {
+    id, label, billing,
+    defaults: () => ({
+      name: label, protocol, base_url, channel_kind: id,
+      request_headers: id.startsWith("opencode_") ? opencodeHeaders() : [],
+    }),
+  };
+}
+
+export function channelOrigin(kind?: ChannelKind | null): string {
+  if (!kind) return "自定义";
+  const label = getProviderPreset(kind === "deep_seek" ? "deepseek" : kind)?.label;
+  return label ? `内置 · ${label}` : "内置";
+}
+
+/** 内置 Provider 预设列表。添加菜单从此读取，编辑页只展示已套用的预设。 */
 export const BUILTIN_PROVIDER_PRESETS: ProviderPreset[] = [
   {
     id: "deepseek",
     label: "DeepSeek",
-    description: "Claude Code 兼容（Anthropic）；支持拉取模型与余额查询",
     defaults: deepSeekProviderDefaults,
   },
+  preset("minimax", "MiniMax", "https://api.minimax.cn/v1"),
+  preset("kimi", "Kimi", "https://api.moonshot.cn/v1"),
+  preset("mimo", "小米 MiMo", "https://api.xiaomimimo.com/v1"),
+  preset("bailian", "阿里云百炼", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+  preset("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1"),
+  preset("opencode_go", "OpenCode Go", "https://opencode.ai/inference/go/openai/v1", "open_ai_compatible", "订阅制"),
+  preset("opencode_zen", "OpenCode Zen", "https://opencode.ai/inference/openai/v1", "open_ai_compatible", "按量付费"),
+  preset("open_ai", "OpenAI", "https://api.openai.com/v1", "openai_responses"),
+  preset("anthropic", "Anthropic", "https://api.anthropic.com/v1", "anthropic_compatible"),
+  preset("open_router", "OpenRouter", "https://openrouter.ai/api/v1"),
 ];
 
 export function getProviderPreset(id: ProviderPresetId): ProviderPreset | undefined {
   return BUILTIN_PROVIDER_PRESETS.find((p) => p.id === id);
-}
-
-export function cloneModel(model: ModelAlias): ModelAlias {
-  return {
-    registry_id: model.registry_id,
-    tier: model.tier,
-    is_customized: model.is_customized,
-    pricing: model.pricing ? { ...model.pricing } : emptyPricing(),
-    max_context: model.max_context,
-    published: model.published !== false,
-  };
 }
 
 export function emptyPricing(): ModelPricing {
@@ -142,111 +135,17 @@ export function clonePricing(pricing?: ModelPricing): ModelPricing {
   };
 }
 
-export function ensureModelPricing(model: ModelAlias): ModelPricing {
-  if (!model.pricing) {
-    model.pricing = emptyPricing();
-  }
-  model.is_customized = true;
-  return model.pricing;
-}
-
 export function isAnthropicProvider(provider?: Provider): boolean {
   return provider?.protocol === "anthropic_compatible";
 }
 
-export function presetsForProtocol(protocol: ProviderProtocol): ModelAlias[] {
-  if (protocol === "anthropic_compatible") {
-    return [{ registry_id: "", published: true, pricing: emptyPricing() }];
-  }
-  return OPENAI_MODEL_PRESETS.map(cloneModel);
-}
-
-export function defaultModelForProtocol(protocol: ProviderProtocol): string {
-  if (protocol === "anthropic_compatible") {
-    return "claude";
-  }
-  return OPENAI_MODEL_PRESETS[0]?.registry_id ?? "gpt-4o";
-}
-
-/** 取 Provider 库存中第一个可用的公开模型 ID（优先带主模型发现别名的项）。 */
-export function firstConfiguredModelId(provider?: Provider): string | undefined {
-  if (!provider?.models.length) {
-    return undefined;
-  }
-
-  const configured = provider.models.filter((entry) => entry.registry_id.trim());
-  if (!configured.length) {
-    return undefined;
-  }
-
-  const preferred =
-    configured.find((entry) => entry.tier === "default") ??
-    configured.find((entry) => entry.published !== false) ??
-    configured[0];
-
-  return preferred.registry_id.trim();
-}
-
-export function defaultModelForClient(
-  client: "default" | "codex" | "claude-code",
-  provider?: Provider,
-): string {
-  const fromProvider = firstConfiguredModelId(provider);
-  if (fromProvider) {
-    return fromProvider;
-  }
-
-  if (client === "claude-code" || isAnthropicProvider(provider)) {
-    return defaultModelForProtocol("anthropic_compatible");
-  }
-
-  return defaultModelForProtocol("open_ai_compatible");
-}
-
-export interface ModelOption {
-  value: string;
-  label: string;
-}
-
-export function modelOptionsForProvider(provider: Provider | undefined): ModelOption[] {
-  if (!provider?.models.length) {
-    return [];
-  }
-
-  const seen = new Set<string>();
-  const options: ModelOption[] = [];
-
-  for (const model of provider.models) {
-    const id = model.registry_id.trim();
-    if (!id || seen.has(id)) {
-      continue;
-    }
-    seen.add(id);
-    const tierHint =
-      model.tier && isAnthropicProvider(provider)
-        ? `（${CLAUDE_TIER_DEFS[model.tier].label}）`
-        : "";
-    options.push({
-      value: id,
-      label: `${id}${tierHint}`,
-    });
-  }
-
-  return options;
-}
-
-export function formatModelList(provider: Provider): string {
-  const items = providerModelDisplayItems(provider).filter((item) => item.configured);
-  if (!items.length) {
-    return "—";
-  }
-  return items
-    .map((item) => (item.tierLabel ? `${item.tierLabel}: ${item.id}` : item.id))
-    .join(" · ");
-}
-
-export function claudeTierLabel(tier: ClaudeModelTier): string {
-  return CLAUDE_TIER_DEFS[tier].label;
+export function modelsForProvider(
+  models: ModelDefinition[],
+  providerId: string,
+): ModelDefinition[] {
+  return models.filter((model) =>
+    (model.upstreams ?? []).some((upstream) => upstream.provider_id === providerId),
+  );
 }
 
 export interface ProviderModelDisplayItem {
@@ -256,18 +155,12 @@ export interface ProviderModelDisplayItem {
   configured: boolean;
 }
 
-/** 按实际模型库存展示；Anthropic 的 tier 仅作可选发现别名标注。 */
-export function providerModelDisplayItems(provider: Provider): ProviderModelDisplayItem[] {
-  return provider.models.map((model, index) => {
-    const id = model.registry_id.trim();
-    return {
-      key: `${id || "model"}-${index}`,
-      tierLabel:
-        model.tier && isAnthropicProvider(provider)
-          ? CLAUDE_TIER_DEFS[model.tier].label
-          : undefined,
-      id,
-      configured: Boolean(id),
-    };
-  });
+/** 展示绑到某个 Provider 的注册表模型。 */
+export function providerModelDisplayItems(models: ModelDefinition[]): ProviderModelDisplayItem[] {
+  return models.map((model) => ({
+    key: model.model_ref,
+    tierLabel: model.lifecycle === "outdated" ? "过时" : undefined,
+    id: model.name || model.model_ref,
+    configured: Boolean(model.model_ref),
+  }));
 }

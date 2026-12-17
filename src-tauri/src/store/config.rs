@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use parking_lot::RwLock;
 
 use crate::error::AppResult;
-use crate::models::{ensure_model_first_config, migrate_config_v1_to_v2, AppConfig};
+use crate::models::{normalize_client_bindings, AppConfig};
 
 pub struct ConfigStore {
     path: PathBuf,
@@ -16,23 +16,14 @@ impl ConfigStore {
         let existed = path.exists();
         let mut config = if existed {
             let raw = fs::read_to_string(&path)?;
-            // 一次性迁移：v1 → v2（model_ref + name 重构）
-            if let Some(migrated) = migrate_config_v1_to_v2(&raw) {
-                // 写回迁移后的 JSON，后续加载直接走新格式
-                let tmp_path = path.with_extension("json.tmp");
-                fs::write(&tmp_path, &migrated)?;
-                fs::rename(&tmp_path, &path)?;
-                serde_json::from_str(&migrated)?
-            } else {
-                serde_json::from_str(&raw)?
-            }
+            serde_json::from_str(&raw)?
         } else {
             AppConfig {
                 version: 2,
                 ..Default::default()
             }
         };
-        ensure_model_first_config(&mut config);
+        normalize_client_bindings(&mut config);
 
         let store = Self {
             path,
@@ -57,6 +48,25 @@ impl ConfigStore {
     {
         let result = f(&mut self.inner.write())?;
         self.persist()?;
+        Ok(result)
+    }
+
+    /// Commit related route/group changes only after the complete file is persisted.
+    pub fn write_transaction<F, T>(&self, f: F) -> AppResult<T>
+    where
+        F: FnOnce(&mut AppConfig) -> AppResult<T>,
+    {
+        let mut current = self.inner.write();
+        let mut next = current.clone();
+        let result = f(&mut next)?;
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let raw = serde_json::to_string_pretty(&next)?;
+        let tmp_path = self.path.with_extension("json.tmp");
+        fs::write(&tmp_path, raw)?;
+        fs::rename(&tmp_path, &self.path)?;
+        *current = next;
         Ok(result)
     }
 

@@ -1,27 +1,17 @@
-import { computed, ref, onMounted } from "vue";
+import { palettes } from "../design/palettes";
+import { computed, ref, onMounted, onUnmounted } from "vue";
 
-/**
- * 分类色板：冷暖交替、相邻色相尽量拉开，供饼图/多系列默认取色。
- * 顺序约为 cyan → amber → violet → green → rose → sky → pink → indigo。
- */
-const CATEGORICAL_VARS = [
-  "--cyan",
-  "--amber",
-  "--violet",
-  "--green",
-  "--rose",
-  "#60a5fa",
-  "#f472b6",
-  "--accent",
+const categoryKeys = [
+  "cyan", "ornament", "violet", "chart-sage",
+  "chart-clay", "chart-slate", "green", "rose",
 ] as const;
 
 function readVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-function resolveColor(token: string, fallback: string): string {
-  if (token.startsWith("--")) return readVar(token) || fallback;
-  return token;
+function chartColor(key: keyof typeof palettes[0]["light"]) {
+  return readVar(`--${key}`) || palettes[0].light[key];
 }
 
 export function useChartTheme() {
@@ -31,26 +21,18 @@ export function useChartTheme() {
     tick.value++;
   }
 
+  const observer = new MutationObserver(onThemeChange);
+  onUnmounted(() => observer.disconnect());
   onMounted(() => {
-    new MutationObserver(onThemeChange).observe(document.documentElement, {
+    observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme"],
+      attributeFilter: ["data-theme", "data-palette", "style"],
     });
   });
 
   const colors = computed(() => {
     void tick.value;
-    const fallbacks = [
-      "#22d3ee",
-      "#fbbf24",
-      "#a78bfa",
-      "#34d399",
-      "#f87171",
-      "#60a5fa",
-      "#f472b6",
-      "#818cf8",
-    ];
-    return CATEGORICAL_VARS.map((token, i) => resolveColor(token, fallbacks[i]));
+    return categoryKeys.map(chartColor);
   });
 
   /**
@@ -62,15 +44,15 @@ export function useChartTheme() {
   const series = computed(() => {
     void tick.value;
     return {
-      input: readVar("--cyan") || "#22d3ee",
-      cache: readVar("--violet") || "#a78bfa",
-      output: readVar("--amber") || "#fbbf24",
-      cost: readVar("--amber") || "#fbbf24",
-      requests: readVar("--cyan") || "#22d3ee",
-      tokens: readVar("--accent") || "#818cf8",
-      success: readVar("--green") || "#34d399",
-      cacheHit: readVar("--cyan") || "#22d3ee",
-      danger: readVar("--rose") || "#f87171",
+      input: chartColor("cyan"),
+      cache: chartColor("violet"),
+      output: chartColor("amber"),
+      cost: chartColor("ornament"),
+      requests: chartColor("accent"),
+      tokens: chartColor("chart-slate"),
+      success: chartColor("green"),
+      cacheHit: chartColor("cyan"),
+      danger: chartColor("rose"),
     };
   });
 
@@ -89,9 +71,6 @@ export function useChartTheme() {
         fontFamily: readVar("--mono") || "monospace",
         color: readVar("--text-dim"),
         fontSize: 10,
-      },
-      title: {
-        textStyle: { color: readVar("--text"), fontSize: 13, fontWeight: 500 },
       },
       // 默认不展示图例；需要时由各图表自行配置 legend。
       legend: {

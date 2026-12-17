@@ -3,8 +3,7 @@ export type ProviderProtocol =
   | "openai_responses"
   | "anthropic_compatible";
 
-/** Claude 公开发现别名（主模型 / Opus / Sonnet / Haiku），供 /anthropic/v1/models 投影，不是 Provider 结构。 */
-export type ClaudeModelTier = "default" | "opus" | "sonnet" | "haiku";
+export type ModelLifecycle = "current" | "outdated";
 
 export interface ModelPricing {
   input_per_million: number;
@@ -13,33 +12,41 @@ export interface ModelPricing {
   cache_write_per_million?: number;
 }
 
-export interface ModelAlias {
-  registry_id: string;
-  tier?: ClaudeModelTier;
-  is_customized?: boolean;
-  pricing?: ModelPricing;
-  max_context?: number;
-  /** 是否对外发布到下游 /v1/models */
-  published?: boolean;
+export type ChannelKind =
+  | "deep_seek"
+  | "opencode_go"
+  | "opencode_zen"
+  | "open_ai"
+  | "open_router"
+  | "anthropic"
+  | "minimax"
+  | "kimi"
+  | "mimo"
+  | "bailian"
+  | "siliconflow";
+
+export interface ProxyTarget {
+  model_ref: string;
+  priority?: number;
 }
 
-export type ChannelKind = "deep_seek";
-
-export interface RouteCandidate {
+export interface ModelUpstream {
   provider_id: string;
-  upstream_model: string;
+  upstream_model?: string;
   priority?: number;
+  pricing?: ModelPricing;
 }
 
 export interface ModelProxy {
   id: string;
   display_name: string;
   enabled: boolean;
-  candidates: RouteCandidate[];
+  targets: ProxyTarget[];
 }
 
 export interface ClientModelEntry {
   client_model: string;
+  model_ref: string;
   proxy_id: string;
   published: boolean;
   is_default: boolean;
@@ -61,8 +68,14 @@ export interface UpsertModelProxyPayload {
   id: string;
   display_name: string;
   enabled: boolean;
-  candidates: RouteCandidate[];
+  targets: ProxyTarget[];
   client_aliases: ClientProxyAlias[];
+}
+
+export interface DuplicateModelPayload {
+  source_ref: string;
+  model_ref: string;
+  name: string;
 }
 
 export interface BalanceEntry {
@@ -78,11 +91,25 @@ export interface BalanceInfo {
   raw_message?: string | null;
 }
 
+export type QuotaPeriod =
+  | { unit: "rolling"; hours: number }
+  | { unit: "daily" | "weekly" | "monthly" };
+
+export interface QuotaMeter {
+  period: QuotaPeriod;
+  used_percent: number;
+  limited: boolean;
+  resets_at: string;
+}
+
+export type AccountInfo =
+  | ({ kind: "balance" } & BalanceInfo)
+  | { kind: "quota"; meters: QuotaMeter[] };
+
 export interface SyncModelsResult {
   ok: boolean;
   message: string;
   imported: number;
-  published: number;
   models: string[];
 }
 
@@ -102,6 +129,8 @@ export interface ModelDefinition {
   supports_streaming?: boolean;
   supports_tools?: boolean;
   supports_vision?: boolean;
+  upstreams: ModelUpstream[];
+  lifecycle: ModelLifecycle;
 }
 
 export interface ModelRegistry {
@@ -119,6 +148,8 @@ export interface UpsertModelDefinitionPayload {
   supports_streaming?: boolean;
   supports_tools?: boolean;
   supports_vision?: boolean;
+  upstreams?: ModelUpstream[];
+  lifecycle?: ModelLifecycle;
 }
 
 export interface ProviderCapabilities {
@@ -133,13 +164,12 @@ export interface Provider {
   name: string;
   protocol: ProviderProtocol;
   base_url: string;
-  models: ModelAlias[];
   capabilities: ProviderCapabilities;
   enabled: boolean;
   has_api_key?: boolean;
   proxy_url?: string;
   channel_kind?: ChannelKind | null;
-  allow_passthrough?: boolean;
+  request_headers?: [string, string][];
 }
 
 export interface VaultStatus {
@@ -161,12 +191,11 @@ export interface UpsertProviderPayload {
   protocol: ProviderProtocol;
   base_url: string;
   api_key?: string;
-  models: ModelAlias[];
   capabilities?: ProviderCapabilities;
   enabled: boolean;
   proxy_url?: string;
   channel_kind?: ChannelKind | null;
-  allow_passthrough?: boolean;
+  request_headers?: [string, string][];
 }
 
 export interface SettingsDiff {
@@ -201,18 +230,17 @@ export interface GatewayStatus {
 }
 
 export type AppearanceMode = "light" | "dark" | "system";
-export type ProviderSwitchMode = "follow_default" | "session_bind";
 
 export interface AppSettings {
   gateway_port: number;
   auto_start_gateway: boolean;
   bind_address: string;
   appearance: AppearanceMode;
+  appearance_palette?: string;
   archive_after_days: number;
-  compress_details: boolean;
   gateway_debug_log: boolean;
   close_to_tray: boolean;
-  provider_switch_mode: ProviderSwitchMode;
+  passthrough_provider_id?: string | null;
 }
 
 export type RequestOutcome = "ok" | "partial" | "failed";
@@ -294,12 +322,21 @@ export interface ConversationAnalysis {
   debug_client_session_id?: string | null;
 }
 
+export interface CapturedHeader {
+  name: string;
+  value: string;
+}
+
 export interface RequestLogDetailView {
   log: RequestLogEntry;
   request_messages: LogContentNode[];
   response: LogContentNode | null;
   analysis: ConversationAnalysis;
   related_requests: RequestLogEntry[];
+  request_headers?: CapturedHeader[];
+  request_body?: string | null;
+  response_headers?: CapturedHeader[];
+  response_body?: string | null;
 }
 
 export interface UsageTotals {
@@ -510,6 +547,27 @@ export interface ProviderTestResult {
   model_results?: ModelTestResult[];
 }
 
+export interface ModelUpstreamTestResult {
+  provider_id: string;
+  provider_name: string;
+  upstream_model: string;
+  ok: boolean;
+  latency_ms: number;
+  status: number;
+  upstream_connect_ms?: number | null;
+  ttft_ms?: number | null;
+  error?: string | null;
+  probe_url?: string | null;
+  probe_kind?: string | null;
+}
+
+export interface ModelConnectivityResult {
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+  upstream_results: ModelUpstreamTestResult[];
+}
+
 export interface SelfCheckItem {
   id: string;
   name: string;
@@ -540,7 +598,17 @@ export interface ClientSetup {
   routing_headers?: Record<string, string>;
 }
 
-export interface LogsFilter {
+export interface RequestLogQuery {
+  search?: string | null; provider_id?: string | null; client?: string | null;
+  outcome?: string | null; start?: string | null; end?: string | null;
+  client_session_id?: string | null; conversation_key?: string | null; request_id?: string | null;
+  grouped?: boolean; limit?: number; offset?: number;
+}
+export interface ClientRoutePayload {
+  client: string; original_name: string | null; name: string; targets: string[]; is_default: boolean;
+}
+export interface LogsFilter extends RequestLogQuery {
+  focus_request_id?: string | null;
   client_session_id?: string | null;
   conversation_key?: string | null;
   label?: string | null;
@@ -584,6 +652,35 @@ export interface ClientSessionOverview {
   total_tokens: number;
   estimated_cost_usd: number;
   conversations: SessionConversationOverview[];
+}
+
+export interface SessionTurnStat {
+  turn_number: number;
+  request_count: number;
+  estimated_cost_usd: number;
+  max_input_tokens: number;
+  output_tokens: number;
+  failed_count: number;
+}
+
+export interface SessionModelCost {
+  model: string;
+  request_count: number;
+  estimated_cost_usd: number;
+}
+
+export interface SessionFailureCluster {
+  turn_number: number;
+  status: number;
+  model: string;
+  count: number;
+  sample_error: string | null;
+}
+
+export interface SessionComposition {
+  turns: SessionTurnStat[];
+  models: SessionModelCost[];
+  failures: SessionFailureCluster[];
 }
 
 export type ViewId =

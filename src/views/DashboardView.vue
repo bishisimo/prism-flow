@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import AppIcon from "../components/AppIcon.vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { NDrawer, NDrawerContent, NSpin } from "naive-ui";
 import { api } from "../api";
+import RequestWireView from "../components/logs/RequestWireView.vue";
 import { useAppStore } from "../composables/useAppStore";
 import { useDebouncedGatewayRefresh } from "../composables/useDebouncedGatewayRefresh";
 import UsageThroughputChart from "../components/usage/UsageThroughputChart.vue";
 import { formatDurationMs } from "../utils/formatDuration";
 import type {
-  ClientSetup,
+  RequestLogDetailView,
   RequestLogEntry,
   SelfCheckReport,
   UsageSummary,
@@ -19,22 +22,56 @@ type IntegrationDiffResult = {
 };
 
 const store = useAppStore();
-const clientSetup = ref<ClientSetup | null>(null);
 const logs = ref<RequestLogEntry[]>([]);
+const inspectId = ref<string | null>(null);
+const inspectDetail = ref<RequestLogDetailView | null>(null);
+const inspectLoading = ref(false);
+const inspectError = ref("");
 const providerLatency = ref<ProviderLatency[]>([]);
 const providerMap = ref<Record<string, string>>({});
-const proxyCount = ref(0);
-const providerCount = ref(0);
 const loading = ref(false);
 const checking = ref(false);
 const includeUpstream = ref(false);
 const selfCheck = ref<SelfCheckReport | null>(null);
-const ccIntegrationInstalled = ref(false);
-const ccInstalling = ref(false);
-const ccMessage = ref("");
-const codexIntegrationInstalled = ref(false);
-const codexInstalling = ref(false);
-const codexMessage = ref("");
+type ClientId = "claude-code" | "codex";
+
+interface ClientTarget {
+  id: ClientId;
+  name: string;
+  file: string;
+  installed: boolean;
+  busy: boolean;
+  message: string;
+}
+
+const clients = ref<ClientTarget[]>([
+  {
+    id: "claude-code",
+    name: "Claude Code",
+    file: "~/.claude/settings.json",
+    installed: false,
+    busy: false,
+    message: "",
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    file: "~/.codex/config.toml",
+    installed: false,
+    busy: false,
+    message: "",
+  },
+]);
+const clientMenuOpen = ref(false);
+const installedClientCount = computed(
+  () => clients.value.filter((client) => client.installed).length,
+);
+const clientSummary = computed(() => {
+  const installed = installedClientCount.value;
+  if (installed === 0) return "接入客户端";
+  if (installed === clients.value.length) return "客户端已接入";
+  return `${installed}/${clients.value.length} 个客户端已接入`;
+});
 
 // 冲突确认弹窗（Claude Code / Codex 共用）
 const diffVisible = ref(false);
@@ -42,11 +79,11 @@ const diffResult = ref<IntegrationDiffResult | null>(null);
 const diffClient = ref<"claude-code" | "codex">("claude-code");
 const diffResolving = ref(false);
 
-const diffIntro = computed(() =>
-  diffClient.value === "codex"
-    ? "安装 Codex 集成将修改 ~/.codex/config.toml（自定义 model_providers.prism-flow）。以下变更将被应用。请仔细检查后确认。"
-    : "安装 Claude Code 集成将修改 ~/.claude/settings.json。以下变更将被应用。请仔细检查后确认。",
-);
+const diffIntro = computed(() => {
+  const client = clients.value.find((item) => item.id === diffClient.value);
+  const file = client?.file ?? "本地配置";
+  return `写入 ${client?.name ?? "客户端"} 将修改 ${file}。下面这些差异会生效。`;
+});
 
 const message = ref("");
 const usageSummary = ref<UsageSummary | null>(null);
@@ -80,6 +117,26 @@ interface ProviderLatency {
   avgConnect: number;
   avgTtft: number;
   avgTotal: number;
+}
+
+async function openLog(log: RequestLogEntry) {
+  inspectId.value = log.id;
+  inspectDetail.value = null;
+  inspectError.value = "";
+  inspectLoading.value = true;
+  try {
+    inspectDetail.value = await api.getRequestLogDetail(log.id);
+  } catch (err) {
+    inspectError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    inspectLoading.value = false;
+  }
+}
+
+function closeLog() {
+  inspectId.value = null;
+  inspectDetail.value = null;
+  inspectError.value = "";
 }
 
 function recentStart() {
@@ -119,59 +176,64 @@ async function refreshLive() {
 
 async function refresh() {
   await store.refreshGateway();
-  clientSetup.value = await api.getClientSetup();
-  const [proxies, providers] = await Promise.all([
-    api.listModelProxies(),
-    api.listProviders(),
-  ]);
-  proxyCount.value = proxies.filter((p) => p.enabled).length;
-  providerCount.value = providers.filter((p) => p.enabled).length;
+  const providers = await api.listProviders();
   providerMap.value = Object.fromEntries(providers.map((p) => [p.id, p.name]));
-  ccIntegrationInstalled.value = await api.getClaudeCodeIntegrationInstalled();
-  codexIntegrationInstalled.value = await api.getCodexIntegrationInstalled();
+  const [claudeInstalled, codexInstalled] = await Promise.all([
+    api.getClaudeCodeIntegrationInstalled(),
+    api.getCodexIntegrationInstalled(),
+  ]);
+  setClientInstalled("claude-code", claudeInstalled);
+  setClientInstalled("codex", codexInstalled);
   await refreshLive();
 }
 
-async function installCcIntegration() {
-  ccInstalling.value = true;
-  ccMessage.value = "";
-  try {
-    const result = await api.installClaudeCodeIntegration();
+function clientById(id: ClientId) {
+  return clients.value.find((client) => client.id === id);
+}
 
+function setClientInstalled(id: ClientId, installed: boolean) {
+  const client = clientById(id);
+  if (client) client.installed = installed;
+}
+
+async function writeClient(client: ClientTarget) {
+  client.busy = true;
+  client.message = "";
+  try {
+    const result =
+      client.id === "codex"
+        ? await api.installCodexIntegration()
+        : await api.installClaudeCodeIntegration();
     if (result.has_conflicts) {
-      diffClient.value = "claude-code";
+      diffClient.value = client.id;
       diffResult.value = result;
       diffVisible.value = true;
     } else {
-      ccIntegrationInstalled.value = result.ok;
-      ccMessage.value = result.message;
+      client.installed = result.ok;
+      client.message = result.message;
     }
   } catch (err) {
-    ccMessage.value = String(err);
+    client.message = String(err);
   } finally {
-    ccInstalling.value = false;
+    client.busy = false;
   }
 }
 
 async function confirmDiffInstall() {
+  const client = clientById(diffClient.value);
   diffResolving.value = true;
   try {
-    if (diffClient.value === "codex") {
-      const result = await api.confirmCodexIntegration();
-      codexIntegrationInstalled.value = result.ok;
-      codexMessage.value = result.message;
-    } else {
-      const result = await api.confirmClaudeCodeIntegration();
-      ccIntegrationInstalled.value = result.ok;
-      ccMessage.value = result.message;
+    const result =
+      diffClient.value === "codex"
+        ? await api.confirmCodexIntegration()
+        : await api.confirmClaudeCodeIntegration();
+    if (client) {
+      client.installed = result.ok;
+      client.message = result.message;
     }
     diffVisible.value = false;
   } catch (err) {
-    if (diffClient.value === "codex") {
-      codexMessage.value = String(err);
-    } else {
-      ccMessage.value = String(err);
-    }
+    if (client) client.message = String(err);
   } finally {
     diffResolving.value = false;
     diffResult.value = null;
@@ -191,25 +253,14 @@ const kindLabel = (k: string): string => ({
   preserved: "保留",
 }[k] ?? k);
 
-async function installCodexIntegration() {
-  codexInstalling.value = true;
-  codexMessage.value = "";
-  try {
-    const result = await api.installCodexIntegration();
+function onDocumentClick(event: MouseEvent) {
+  const target = event.target;
+  if (target instanceof Element && target.closest("[data-client-menu]")) return;
+  clientMenuOpen.value = false;
+}
 
-    if (result.has_conflicts) {
-      diffClient.value = "codex";
-      diffResult.value = result;
-      diffVisible.value = true;
-    } else {
-      codexIntegrationInstalled.value = result.ok;
-      codexMessage.value = result.message;
-    }
-  } catch (err) {
-    codexMessage.value = String(err);
-  } finally {
-    codexInstalling.value = false;
-  }
+function onDocumentKey(event: KeyboardEvent) {
+  if (event.key === "Escape") clientMenuOpen.value = false;
 }
 
 async function runSelfCheck() {
@@ -235,7 +286,6 @@ async function toggleGateway() {
       await api.startGateway();
     }
     await store.refreshGateway();
-    clientSetup.value = await api.getClientSetup();
   } catch (err) {
     message.value = String(err);
   } finally {
@@ -254,7 +304,14 @@ function tokenTooltip(log: RequestLogEntry): string {
 }
 
 onMounted(async () => {
+  document.addEventListener("click", onDocumentClick);
+  document.addEventListener("keydown", onDocumentKey);
   await refresh();
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("click", onDocumentClick);
+  document.removeEventListener("keydown", onDocumentKey);
 });
 useDebouncedGatewayRefresh(refreshLive, 400, { immediate: false });
 
@@ -262,41 +319,62 @@ defineExpose({ refresh });
 </script>
 
 <template>
-  <div class="grid-3">
-    <div class="metric">
-      <div class="metric-val">{{ store.gateway.value.running ? "运行中" : "已停止" }}</div>
-      <div class="metric-label">Gateway 状态</div>
-    </div>
-    <div class="metric">
-      <div class="metric-val">{{ providerCount }}</div>
-      <div class="metric-label">已启用 Provider</div>
-    </div>
-    <div class="metric">
-      <div class="metric-val">{{ proxyCount }}</div>
-      <div class="metric-label">已启用模型代理</div>
-    </div>
-  </div>
-
   <div class="panel gateway-panel">
-    <div class="panel-title">Gateway 控制</div>
-    <div class="gateway-toolbar">
-      <div class="btn-row">
-        <button
-          class="btn"
-          :class="store.gateway.value.running ? 'btn-danger' : 'btn-primary'"
-          :disabled="loading"
-          @click="toggleGateway"
-        >
-          {{ store.gateway.value.running ? "停止 Gateway" : "启动 Gateway" }}
-        </button>
-        <button class="btn btn-primary" :disabled="checking" @click="runSelfCheck">
-          {{ checking ? "自检中…" : "运行自检" }}
-        </button>
+    <div class="gateway-head">
+      <div class="gateway-status">
+        <div class="panel-title"><AppIcon name="pulse" :size="17" />本地网关</div>
+        <div class="gateway-state" :class="store.gateway.value.running ? 'is-on' : 'is-off'">
+          {{ store.gateway.value.running ? "运行中" : "已停止" }}
+        </div>
+        <div v-if="store.gateway.value.running" class="gateway-url">{{ store.gateway.value.url }}</div>
+        <div class="gateway-toolbar">
+          <div class="btn-row">
+            <button
+              class="btn"
+              :class="store.gateway.value.running ? 'btn-danger' : 'btn-primary'"
+              :disabled="loading"
+              @click="toggleGateway"
+            >
+              {{ store.gateway.value.running ? "停止" : "启动" }}
+            </button>
+            <button class="btn" :disabled="checking" @click="runSelfCheck">
+              {{ checking ? "自检中…" : "自检" }}
+            </button>
+          </div>
+          <label class="checkbox-row gateway-check-option">
+            <input v-model="includeUpstream" type="checkbox" />
+            含上游连通性
+          </label>
+        </div>
       </div>
-      <label class="checkbox-row gateway-check-option">
-        <input v-model="includeUpstream" type="checkbox" />
-        包含上游 Provider 连通性测试
-      </label>
+
+      <div class="client-publish" data-client-menu>
+        <button
+          type="button"
+          class="client-publish-btn"
+          :aria-expanded="clientMenuOpen"
+          @click="clientMenuOpen = !clientMenuOpen"
+        >
+          {{ clientSummary }}
+          <span class="client-publish-caret" :class="{ open: clientMenuOpen }" aria-hidden="true">▾</span>
+        </button>
+        <div v-if="clientMenuOpen" class="client-menu">
+          <p class="client-menu-lead">把当前 Gateway 地址写进本地客户端。地址变了，再对那个客户端更新一次。</p>
+          <div v-for="client in clients" :key="client.id" class="client-row">
+            <div class="client-copy">
+              <div class="client-name">
+                {{ client.name }}
+                <span v-if="client.installed" class="client-state">已接入</span>
+              </div>
+              <div class="client-file">{{ client.file }}</div>
+              <p v-if="client.message" class="client-message">{{ client.message }}</p>
+            </div>
+            <button class="btn btn-sm" type="button" :disabled="client.busy" @click="writeClient(client)">
+              {{ client.busy ? "写入中…" : client.installed ? "更新地址" : "写入" }}
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
     <p v-if="message" class="gateway-note">{{ message }}</p>
     <ul v-if="selfCheck" class="self-check-list">
@@ -306,87 +384,10 @@ defineExpose({ refresh });
         <span class="self-check-meta">{{ formatDurationMs(item.latency_ms) }} · {{ item.message }}</span>
       </li>
     </ul>
-
-    <div class="gateway-integrations">
-      <div class="gateway-integrations-title">客户端集成</div>
-      <div class="grid-2 gateway-integrations-grid">
-        <div class="integration-card">
-          <div class="panel-title">
-            <span>Claude Code 集成</span>
-            <span class="info-trigger">
-              <span class="info-icon">?</span>
-              <span class="info-tooltip">
-                写入 <code>~/.claude/settings.json</code>（仅需一次）：Gateway 地址与 Bearer 认证。
-                安装后在「模型代理」配置公开模型与上游渠道。
-              </span>
-            </span>
-          </div>
-          <div class="cc-status-row">
-            <span v-if="ccIntegrationInstalled" class="cc-installed-badge">已安装 ✓</span>
-            <button
-              v-if="!ccIntegrationInstalled"
-              class="btn btn-primary"
-              :disabled="ccInstalling"
-              @click="installCcIntegration"
-            >
-              {{ ccInstalling ? "安装中…" : "安装 Claude Code 集成" }}
-            </button>
-            <button
-              v-else
-              class="btn"
-              :disabled="ccInstalling"
-              @click="installCcIntegration"
-            >
-              {{ ccInstalling ? "更新中…" : "重新安装" }}
-            </button>
-          </div>
-          <div class="integration-card-footer">
-            <p v-if="ccIntegrationInstalled" class="cc-status-hint">若 Gateway 地址变更，可重新安装以更新配置。</p>
-            <p v-if="ccMessage" class="panel-hint cc-message">{{ ccMessage }}</p>
-          </div>
-        </div>
-        <div class="integration-card">
-          <div class="panel-title">
-            <span>Codex / OpenAI 接入</span>
-            <span class="info-trigger">
-              <span class="info-icon">?</span>
-              <span class="info-tooltip">
-                写入 <code>~/.codex/config.toml</code> 的自定义
-                <code>[model_providers.prism-flow]</code>（<code>base_url</code> → Gateway <code>/v1</code>），
-                并将 <code>model_provider</code> 指向它。不劫持内置 openai，可与 ChatGPT 登录共存。
-              </span>
-            </span>
-          </div>
-          <div class="cc-status-row">
-            <span v-if="codexIntegrationInstalled" class="cc-installed-badge">已安装 ✓</span>
-            <button
-              v-if="!codexIntegrationInstalled"
-              class="btn btn-primary"
-              :disabled="codexInstalling"
-              @click="installCodexIntegration"
-            >
-              {{ codexInstalling ? "安装中…" : "安装 Codex 集成" }}
-            </button>
-            <button
-              v-else
-              class="btn"
-              :disabled="codexInstalling"
-              @click="installCodexIntegration"
-            >
-              {{ codexInstalling ? "更新中…" : "重新安装" }}
-            </button>
-          </div>
-          <div class="integration-card-footer">
-            <p v-if="codexIntegrationInstalled" class="cc-status-hint">若 Gateway 地址变更，可重新安装以更新配置。</p>
-            <p v-if="codexMessage" class="panel-hint cc-message">{{ codexMessage }}</p>
-          </div>
-        </div>
-      </div>
-    </div>
   </div>
 
   <!-- S 级分析摘要 -->
-  <div v-if="todaySummary" class="grid-3 dashboard-analysis">
+  <div v-if="todaySummary" class="dashboard-analysis">
     <div class="panel analysis-mini">
       <div class="analysis-mini-title">今日缓存命中率</div>
       <div class="analysis-mini-val" :class="(todaySummary.cache_analysis?.overall_hit_rate ?? 0) > 30 ? 'val-green' : 'val-amber'">{{ cacheHitRate }}</div>
@@ -453,17 +454,17 @@ defineExpose({ refresh });
   </div>
 
   <div v-if="usageSummary" class="panel">
-    <div class="panel-title">实时流量</div>
+    <div class="panel-title"><AppIcon name="chart" :size="17" />请求与 Token</div>
     <UsageThroughputChart :items="usageSummary.daily" />
   </div>
 
   <div v-if="providerLatency.length" class="panel">
-    <div class="panel-title">Provider 延迟分解（近 200 次请求）</div>
+    <div class="panel-title"><AppIcon name="clock" :size="17" />渠道延迟分解（近 200 次请求）</div>
     <div class="table-scroll">
     <table>
       <thead>
         <tr>
-          <th>Provider</th>
+          <th>渠道</th>
           <th>请求数</th>
           <th>连接耗时</th>
           <th>首 Token (TTFT)</th>
@@ -484,7 +485,7 @@ defineExpose({ refresh });
   </div>
 
   <div class="panel">
-    <div class="panel-title">最近请求</div>
+    <div class="panel-title"><AppIcon name="logs" :size="17" />最近请求</div>
     <div v-if="logs.length" class="table-scroll">
     <table>
       <thead>
@@ -500,7 +501,14 @@ defineExpose({ refresh });
         </tr>
       </thead>
       <tbody>
-        <tr v-for="log in logs" :key="log.id">
+        <tr
+          v-for="log in logs"
+          :key="log.id"
+          class="log-row"
+          tabindex="0"
+          @click="openLog(log)"
+          @keydown.enter="openLog(log)"
+        >
           <td>{{ new Date(log.timestamp).toLocaleTimeString() }}</td>
           <td>{{ log.provider_id ? (providerMap[log.provider_id] ?? log.provider_id) : "—" }}</td>
           <td>{{ log.model ?? "—" }}</td>
@@ -517,11 +525,200 @@ defineExpose({ refresh });
       </tbody>
     </table>
     </div>
-    <div v-else class="empty">暂无请求记录。启动 Gateway 并配置 Provider 后开始代理。</div>
+    <div v-else class="empty">暂无请求记录</div>
   </div>
+
+  <NDrawer :show="inspectId !== null" :width="720" placement="right" @update:show="(open) => { if (!open) closeLog(); }">
+    <NDrawerContent closable title="请求详情">
+      <NSpin :show="inspectLoading">
+        <p v-if="inspectError" class="inspect-error">{{ inspectError }}</p>
+        <template v-else-if="inspectDetail">
+          <div class="inspect-meta">
+            <div><span>时间</span>{{ new Date(inspectDetail.log.timestamp).toLocaleString() }}</div>
+            <div><span>状态</span>{{ inspectDetail.log.status }}</div>
+            <div><span>路径</span><code>{{ inspectDetail.log.method }} {{ inspectDetail.log.path }}</code></div>
+            <div><span>模型</span>{{ inspectDetail.log.model ?? "—" }}</div>
+            <div><span>上游渠道</span>{{ inspectDetail.log.provider_id ? (providerMap[inspectDetail.log.provider_id] ?? inspectDetail.log.provider_id) : "—" }}</div>
+            <div><span>延迟</span>{{ formatDurationMs(inspectDetail.log.latency_ms) }}</div>
+          </div>
+          <RequestWireView :detail="inspectDetail" />
+        </template>
+      </NSpin>
+    </NDrawerContent>
+  </NDrawer>
 </template>
 
 <style scoped>
+.panel-title svg { color: var(--accent); flex-shrink: 0; }
+.dashboard-analysis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-block: 14px; }
+.dashboard-analysis .analysis-mini { margin: 0; }
+@media (max-width: 610px) {
+  .dashboard-analysis { grid-template-columns: 1fr; gap: 8px; }
+  .dashboard-analysis .analysis-mini { flex-direction: row; align-items: center; flex-wrap: wrap; padding: 12px; }
+  .analysis-mini .analysis-mini-val { font-size: 19px; margin-left: auto; }
+  .analysis-mini-sub { flex-basis: 100%; }
+}
+
+.log-row {
+  cursor: pointer;
+}
+
+.inspect-error {
+  color: var(--rose);
+  font-size: 0.84rem;
+}
+
+.inspect-meta {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 16px;
+  font-size: 0.8rem;
+  color: var(--text);
+}
+
+.inspect-meta span {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text-dim);
+  font-size: 0.72rem;
+}
+
+.inspect-meta code {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+
+.gateway-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.gateway-status { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.gateway-status .panel-title { margin: 0; }
+.gateway-status .gateway-url { margin: 0; overflow-wrap: anywhere; }
+.gateway-status { min-width: 0; }
+.gateway-panel .client-menu { max-width: calc(100vw - 126px); }
+
+.gateway-state {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.gateway-state.is-on {
+  color: var(--green);
+}
+
+.gateway-state.is-off {
+  color: var(--text-muted);
+}
+
+.gateway-url {
+  margin: 4px 0 12px;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+}
+
+.client-publish {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.client-publish-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.82rem;
+}
+
+.client-publish-btn:hover {
+  border-color: var(--accent);
+}
+
+.client-publish-caret {
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  line-height: 1;
+}
+
+.client-publish-caret.open {
+  transform: rotate(180deg);
+}
+
+.client-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: min(360px, calc(100vw - 48px));
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow);
+}
+
+.client-menu-lead {
+  margin: 0 0 10px;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.client-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.client-row + .client-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.client-copy {
+  min-width: 0;
+}
+
+.client-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.client-state {
+  color: var(--green);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.client-file {
+  margin-top: 2px;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 0.72rem;
+}
+
+.client-message {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
 .gateway-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -570,38 +767,6 @@ defineExpose({ refresh });
   color: var(--text-muted);
   min-width: 0;
   word-break: break-word;
-}
-
-.gateway-integrations {
-  margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.gateway-integrations-title {
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--text-muted);
-  letter-spacing: 0.02em;
-  margin-bottom: 10px;
-}
-
-.gateway-integrations-grid {
-  gap: 12px;
-}
-
-.integration-card {
-  display: flex;
-  flex-direction: column;
-  padding: 14px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg);
-}
-
-.integration-card-footer {
-  margin-top: auto;
-  min-height: 20px;
 }
 
 .panel-title {
@@ -678,37 +843,6 @@ defineExpose({ refresh });
   font-family: var(--mono);
   font-size: 0.78rem;
   color: var(--accent);
-}
-
-.cc-status-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
-.cc-status-hint {
-  margin: 8px 0 0;
-  color: var(--text-dim);
-  font-size: 0.82rem;
-}
-
-.cc-installed-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 6px 12px;
-  border-radius: 999px;
-  font-size: 0.88rem;
-  font-weight: 600;
-  color: var(--green);
-  background: color-mix(in srgb, var(--green) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--green) 35%, transparent);
-}
-
-.cc-message {
-  margin-top: 12px;
-  margin-bottom: 0;
-  color: var(--text-muted);
 }
 
 .table-scroll {
@@ -925,9 +1059,6 @@ defineExpose({ refresh });
 }
 
 /* ── S 级分析摘要面板样式 ── */
-.dashboard-analysis {
-  margin-top: 16px;
-}
 
 .analysis-mini {
   display: flex;
@@ -937,16 +1068,15 @@ defineExpose({ refresh });
 }
 
 .analysis-mini-title {
-  font-size: 0.72rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--text-dim);
 }
 
 .analysis-mini-val {
-  font-size: 1.4rem;
-  font-weight: 700;
+  font-size: clamp(22px, 2.2vw, 28px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: var(--text);
   letter-spacing: -0.02em;
   line-height: 1.1;
@@ -967,5 +1097,16 @@ defineExpose({ refresh });
 
 .val-rose {
   color: var(--rose, #e74c3c) !important;
+}
+
+@media (max-width: 720px) {
+  .gateway-head {
+    flex-direction: column;
+  }
+
+  .client-menu {
+    left: 0;
+    right: auto;
+  }
 }
 </style>

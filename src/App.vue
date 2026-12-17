@@ -29,10 +29,10 @@ const { naiveTheme, naiveThemeOverrides } = useAppearance();
 
 const pageTitle = computed(() => {
   if (nav.currentView.value === "provider-edit") {
-    return nav.providerEditId.value ? "编辑 Provider" : "新建 Provider";
+    return nav.providerEditId.value ? "编辑渠道" : "新建渠道";
   }
   if (nav.currentView.value === "model-proxy-edit") {
-    return nav.modelProxyEditId.value ? "编辑模型路由" : "新建模型路由";
+    return nav.modelProxyEditId.value ? "编辑混合组" : "新建混合组";
   }
   if (nav.currentView.value === "model-registry-edit") {
     return nav.modelRegistryEditId.value ? "编辑模型定义" : "添加模型定义";
@@ -79,6 +79,7 @@ onUnmounted(() => {
         <AppShell
           :current="nav.currentView.value"
           :page-title="pageTitle"
+          :owns-header="nav.currentView.value === 'provider-edit'"
           :gateway-running="store.gateway.value.running"
           :gateway-url="store.gateway.value.url"
           :debug-enabled="store.settings.value.gateway_debug_log"

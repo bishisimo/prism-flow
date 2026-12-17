@@ -6,7 +6,8 @@ use rusqlite::{params, Connection};
 use crate::error::{AppError, AppResult};
 use crate::models::{
     ClientSessionRecord, ConversationRecord, CostRecalcPreviewItem, ProviderLatencyStat,
-    RequestLogDetailPayload, RequestLogEntry, UsageFact,
+    RequestLogDetailPayload, RequestLogEntry, SessionComposition, SessionFailureCluster,
+    SessionModelCost, SessionTurnStat, UsageFact,
 };
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -15,6 +16,10 @@ pub struct DbSizeBreakdown {
     pub request_logs_bytes: u64,
     pub detail_json_bytes: u64,
     pub log_count: i64,
+    /// 主库空闲页字节数。删除或原地压缩后这些页仍留在文件里，VACUUM 后归还。
+    pub freelist_bytes: u64,
+    /// WAL 文件字节数。checkpoint 后归还。
+    pub wal_bytes: u64,
 }
 
 const SCHEMA_VERSION: i32 = 13;
@@ -94,13 +99,18 @@ impl LogStore {
 
     /// 返回数据库文件总大小（含 WAL），单位字节。
     pub fn db_size(&self) -> u64 {
-        let mut size = std::fs::metadata(&self.db_path)
+        self.main_file_size() + self.wal_file_size()
+    }
+
+    fn main_file_size(&self) -> u64 {
+        std::fs::metadata(&self.db_path)
             .map(|m| m.len())
-            .unwrap_or(0);
-        // WAL 文件可能是独立文件
+            .unwrap_or(0)
+    }
+
+    fn wal_file_size(&self) -> u64 {
         let wal_path = self.db_path.with_extension("db-wal");
-        size += std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
-        size
+        std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0)
     }
 
     /// 返回数据库各部分大小分布。
@@ -138,11 +148,21 @@ impl LogStore {
             .query_row("SELECT COUNT(*) FROM request_logs", [], |row| row.get(0))
             .unwrap_or(0);
 
+        let page_size: i64 = conn
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .unwrap_or(0);
+        let freelist_count: i64 = conn
+            .query_row("PRAGMA freelist_count", [], |row| row.get(0))
+            .unwrap_or(0);
+        let freelist_bytes = (page_size.max(0) as u64).saturating_mul(freelist_count.max(0) as u64);
+
         Ok(DbSizeBreakdown {
             total,
             request_logs_bytes,
             detail_json_bytes,
             log_count,
+            freelist_bytes,
+            wal_bytes: self.wal_file_size(),
         })
     }
 
@@ -542,6 +562,29 @@ impl LogStore {
         Ok(updated)
     }
 
+    pub fn query_workspace(&self, query: &crate::models::RequestLogQuery) -> AppResult<crate::models::PagedRequestLogs> {
+        let conn = self.conn.lock().map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let filter = "(?1 IS NULL OR instr(lower(COALESCE(model,'') || ' ' || id || ' ' || path || ' ' || COALESCE(workspace,'') || ' ' || COALESCE(conversation_key,'')), lower(?1)) > 0)
+            AND (?2 IS NULL OR provider_id = ?2) AND (?3 IS NULL OR client = ?3)
+            AND (?4 IS NULL OR (?4 = 'ok' AND outcome = 'ok' AND status < 400) OR (?4 = 'failed' AND (outcome != 'ok' OR status >= 400)))
+            AND (?5 IS NULL OR timestamp >= ?5) AND (?6 IS NULL OR timestamp <= ?6)
+            AND (?7 IS NULL OR client_session_id = ?7 OR thread_id = ?7)
+            AND (?8 IS NULL OR conversation_key = ?8) AND (?9 IS NULL OR id = ?9)";
+        let group_key = "CASE WHEN conversation_key IS NULL THEN 'request:' || id ELSE 'conversation:' || conversation_key END";
+        let grouping = if query.grouped { format!(" GROUP BY {group_key}") } else { String::new() };
+        let count_sql = format!("SELECT COUNT(*) FROM (SELECT 1 FROM request_logs WHERE {filter}{grouping})");
+        let total = conn.query_row(&count_sql, params![query.search, query.provider_id, query.client, query.outcome, query.start, query.end, query.client_session_id, query.conversation_key, query.request_id], |row| row.get(0))?;
+        let sql = if query.grouped {
+            format!("{LOG_SELECT} WHERE {filter} AND {group_key} IN (SELECT {group_key} FROM request_logs WHERE {filter} GROUP BY {group_key} ORDER BY MAX(timestamp) DESC, {group_key} LIMIT ?10 OFFSET ?11) ORDER BY timestamp DESC, id DESC")
+        } else {
+            format!("{LOG_SELECT} WHERE {filter} ORDER BY timestamp DESC, id DESC LIMIT ?10 OFFSET ?11")
+        };
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![query.search, query.provider_id, query.client, query.outcome, query.start, query.end, query.client_session_id, query.conversation_key, query.request_id, query.limit.unwrap_or(20).clamp(1, 200) as i64, query.offset.unwrap_or(0) as i64], row_to_entry)?;
+        let data = rows.collect::<Result<Vec<_>, _>>()?;
+        Ok(crate::models::PagedRequestLogs { data, total })
+    }
+
     pub fn list(&self, limit: usize, offset: usize) -> AppResult<Vec<RequestLogEntry>> {
         let conn = self
             .conn
@@ -550,6 +593,32 @@ impl LogStore {
         let sql = format!("{LOG_SELECT} ORDER BY timestamp DESC LIMIT ?1 OFFSET ?2");
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params![limit as i64, offset as i64], row_to_entry)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+    }
+
+    /// 最近的失败和部分成功。不包含成功请求，避免被正常流量挤出列表。
+    pub fn list_failures(
+        &self,
+        start: Option<&str>,
+        end: Option<&str>,
+        provider_id: Option<&str>,
+        limit: usize,
+    ) -> AppResult<Vec<RequestLogEntry>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
+        let sql = format!(
+            "{LOG_SELECT}
+             WHERE (outcome != 'ok' OR status >= 400)
+               AND (?1 IS NULL OR timestamp >= ?1)
+               AND (?2 IS NULL OR timestamp <= ?2)
+               AND (?3 IS NULL OR provider_id = ?3)
+             ORDER BY timestamp DESC
+             LIMIT ?4"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![start, end, provider_id, limit as i64], row_to_entry)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
     }
 
@@ -768,36 +837,100 @@ impl LogStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
     }
 
-    /// 按 last_seen_at 与 Provider 筛选持久化 Conversation。
-    pub fn list_conversations(
-        &self,
-        start: Option<&str>,
-        end: Option<&str>,
-        provider_id: Option<&str>,
-    ) -> AppResult<Vec<ConversationRecord>> {
+    /// 按轮次、模型和失败聚合一个会话。只读统计列，不读详情。
+    pub fn session_composition(&self, session_id: &str) -> AppResult<SessionComposition> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let mut stmt = conn.prepare(
+
+        let mut turn_stmt = conn.prepare(
             "
             SELECT
-                conversation_key, client, workspace, profile_id, provider_id,
-                client_session_id, thread_id,
-                started_at, last_seen_at,
-                request_count, turn_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_write_tokens,
-                total_tokens, estimated_cost_usd,
-                summary, last_model, last_input_tokens
-            FROM conversations
-            WHERE (?1 IS NULL OR last_seen_at >= ?1)
-              AND (?2 IS NULL OR last_seen_at <= ?2)
-              AND (?3 IS NULL OR provider_id = ?3)
-            ORDER BY last_seen_at DESC
+                turn_number,
+                COUNT(*),
+                COALESCE(SUM(estimated_cost_usd), 0),
+                COALESCE(MAX(input_tokens), 0),
+                COALESCE(SUM(output_tokens), 0),
+                SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END)
+            FROM request_logs
+            WHERE client_session_id = ?1
+            GROUP BY turn_number
+            ORDER BY turn_number
             ",
         )?;
-        let rows = stmt.query_map(params![start, end, provider_id], conversation_row_mapper)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+        let turns = turn_stmt
+            .query_map([session_id], |row| {
+                Ok(SessionTurnStat {
+                    turn_number: row.get::<_, i64>(0)? as u32,
+                    request_count: row.get::<_, i64>(1)? as u64,
+                    estimated_cost_usd: row.get(2)?,
+                    max_input_tokens: row.get::<_, i64>(3)? as u64,
+                    output_tokens: row.get::<_, i64>(4)? as u64,
+                    failed_count: row.get::<_, i64>(5)? as u64,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut model_stmt = conn.prepare(
+            "
+            SELECT
+                COALESCE(NULLIF(TRIM(model), ''), '未标注'),
+                COUNT(*),
+                COALESCE(SUM(estimated_cost_usd), 0)
+            FROM request_logs
+            WHERE client_session_id = ?1
+            GROUP BY 1
+            ORDER BY 3 DESC, 2 DESC
+            ",
+        )?;
+        let models = model_stmt
+            .query_map([session_id], |row| {
+                Ok(SessionModelCost {
+                    model: row.get(0)?,
+                    request_count: row.get::<_, i64>(1)? as u64,
+                    estimated_cost_usd: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut failure_stmt = conn.prepare(
+            "
+            SELECT
+                turn_number,
+                status,
+                COALESCE(NULLIF(TRIM(model), ''), '未标注'),
+                COUNT(*),
+                MIN(SUBSTR(COALESCE(error, ''), 1, 180))
+            FROM request_logs
+            WHERE client_session_id = ?1 AND outcome = 'failed'
+            GROUP BY turn_number, status, 3
+            ORDER BY turn_number, 4 DESC
+            ",
+        )?;
+        let failures = failure_stmt
+            .query_map([session_id], |row| {
+                let sample: String = row.get(4)?;
+                let sample = sample.trim();
+                Ok(SessionFailureCluster {
+                    turn_number: row.get::<_, i64>(0)? as u32,
+                    status: row.get::<_, i64>(1)? as u16,
+                    model: row.get(2)?,
+                    count: row.get::<_, i64>(3)? as u64,
+                    sample_error: if sample.is_empty() {
+                        None
+                    } else {
+                        Some(sample.to_string())
+                    },
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(SessionComposition {
+            turns,
+            models,
+            failures,
+        })
     }
 
     /// 一次查出多个 session 下的 conversations，按 session_id 分组。
@@ -813,7 +946,11 @@ impl LogStore {
             .conn
             .lock()
             .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let placeholders = session_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let placeholders = session_ids
+            .iter()
+            .map(|_| "?")
+            .collect::<Vec<_>>()
+            .join(",");
         let sql = format!(
             "
             SELECT
@@ -923,8 +1060,30 @@ impl LogStore {
             .conn
             .lock()
             .map_err(|_| AppError::Message("log db lock poisoned".into()))?;
-        let sql =
-            format!("{LOG_SELECT} WHERE client = 'provider-test' ORDER BY timestamp DESC LIMIT 50");
+        let sql = "
+            SELECT
+                id, timestamp, method, path, client, workspace,
+                profile_id, provider_id, model, requested_model, status, latency_ms,
+                error, outcome, error_detail_json,
+                input_tokens, output_tokens, total_tokens,
+                cache_read_tokens, cache_write_tokens, estimated_cost_usd,
+                conversation_key, client_session_id, thread_id,
+                message_count, turn_number, is_multi_turn,
+                upstream_connect_ms, ttft_ms,
+                EXISTS(SELECT 1 FROM request_log_details d WHERE d.log_id = ranked.id) AS detail_present
+            FROM (
+                SELECT *,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY provider_id, COALESCE(model, '')
+                           ORDER BY timestamp DESC
+                       ) AS rn
+                FROM request_logs
+                WHERE client = 'provider-test'
+            ) ranked
+            WHERE rn = 1
+            ORDER BY timestamp DESC
+            LIMIT 200
+        ";
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], row_to_entry)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
@@ -1288,10 +1447,6 @@ impl LogStore {
     }
 }
 
-fn conversation_row_mapper(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRecord> {
-    conversation_row_from(row, 0)
-}
-
 fn conversation_row_from(
     row: &rusqlite::Row<'_>,
     offset: usize,
@@ -1465,7 +1620,54 @@ mod tests {
                 has_tool_use: false,
                 debug_client_session_id: None,
             },
+            request_headers: Vec::new(),
+            request_body: None,
+            response_headers: Vec::new(),
+            response_body: None,
         }
+    }
+
+    #[test]
+    fn workspace_query_filters_before_paging_and_keeps_group_counts() {
+        use crate::models::RequestLogQuery;
+        let dir = std::env::temp_dir().join(format!("prism-workspace-query-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = LogStore::open(dir.join("logs.db")).unwrap();
+        for (i, (session, conversation, provider, failed)) in [
+            ("session-a", "conversation-a", "p1", false),
+            ("session-a", "conversation-a", "p1", true),
+            ("session-b", "conversation-b", "p2", false),
+            ("session-a", "conversation-c", "p1", true),
+        ].into_iter().enumerate() {
+            let mut entry = sample_entry(&format!("request-{i}"), &format!("2026-12-02T10:0{i}:00Z"));
+            entry.client_session_id = Some(session.into());
+            entry.conversation_key = Some(conversation.into());
+            entry.provider_id = Some(provider.into());
+            if failed { entry.status = 500; entry.outcome = crate::models::RequestOutcome::Failed; }
+            store.append(&entry, &sample_detail(), false).unwrap();
+        }
+        let mut q = RequestLogQuery { client_session_id: Some("session-a".into()), limit: Some(1), ..Default::default() };
+        let page = store.query_workspace(&q).unwrap();
+        assert_eq!(page.total, 3);
+        assert_eq!(page.data[0].id, "request-3");
+        q.offset = Some(1);
+        assert_eq!(store.query_workspace(&q).unwrap().data[0].id, "request-1");
+        q.grouped = true;
+        let group = store.query_workspace(&q).unwrap();
+        assert_eq!(group.total, 2);
+        assert_eq!(group.data.len(), 2);
+        assert!(group.data.iter().all(|r| r.conversation_key.as_deref() == Some("conversation-a")));
+        q.outcome = Some("failed".into());
+        let failures = store.query_workspace(&q).unwrap();
+        assert_eq!(failures.total, 2);
+        assert_eq!(failures.data.len(), 1);
+        assert_eq!(failures.data[0].status, 500);
+        q.search = Some("%_".into());
+        assert_eq!(store.query_workspace(&q).unwrap().total, 0);
+        q = RequestLogQuery { request_id: Some("request-2".into()), ..Default::default() };
+        assert_eq!(store.query_workspace(&q).unwrap().data[0].provider_id.as_deref(), Some("p2"));
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1648,46 +1850,6 @@ mod tests {
     }
 
     #[test]
-    fn list_conversations_filters_by_last_seen_and_provider() {
-        let dir = std::env::temp_dir().join(format!(
-            "prism-flow-conversation-list-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = LogStore::open(dir.join("test.db")).unwrap();
-        let detail = sample_detail();
-
-        let mut openai_early = sample_entry("openai-early", "2026-05-20T08:00:00Z");
-        openai_early.conversation_key = Some("conv-openai-old".into());
-        openai_early.provider_id = Some("openai".into());
-
-        let mut openai_recent = sample_entry("openai-recent", "2026-05-24T12:00:00Z");
-        openai_recent.conversation_key = Some("conv-openai-new".into());
-        openai_recent.provider_id = Some("openai".into());
-
-        let mut anthropic = sample_entry("anthropic-recent", "2026-05-24T13:00:00Z");
-        anthropic.conversation_key = Some("conv-anthropic".into());
-        anthropic.provider_id = Some("anthropic".into());
-
-        store.append(&openai_early, &detail, false).unwrap();
-        store.append(&openai_recent, &detail, false).unwrap();
-        store.append(&anthropic, &detail, false).unwrap();
-
-        let filtered = store
-            .list_conversations(
-                Some("2026-05-22T00:00:00Z"),
-                Some("2026-05-25T23:59:59Z"),
-                Some("openai"),
-            )
-            .unwrap();
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].conversation_key, "conv-openai-new");
-        assert_eq!(filtered[0].provider_id.as_deref(), Some("openai"));
-
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
     fn persists_conversation_summary_once_and_updates_last_model() {
         let dir = std::env::temp_dir().join(format!(
             "prism-flow-conversation-summary-{}",
@@ -1713,16 +1875,13 @@ mod tests {
         second.input_tokens = Some(99);
         store.append(&second, &later_detail, false).unwrap();
 
-        let conversations = store.list_conversations(None, None, None).unwrap();
-        assert_eq!(conversations.len(), 1);
-        assert_eq!(conversations[0].summary.as_deref(), Some("hello"));
-        assert_eq!(conversations[0].last_model.as_deref(), Some("gpt-4o"));
-        assert_eq!(conversations[0].last_input_tokens, 99);
-
         let grouped = store
             .list_conversations_for_sessions(&["sess-summary".into()])
             .unwrap();
         assert_eq!(grouped["sess-summary"].len(), 1);
+        assert_eq!(grouped["sess-summary"][0].summary.as_deref(), Some("hello"));
+        assert_eq!(grouped["sess-summary"][0].last_model.as_deref(), Some("gpt-4o"));
+        assert_eq!(grouped["sess-summary"][0].last_input_tokens, 99);
 
         std::fs::remove_dir_all(dir).ok();
     }
@@ -1745,8 +1904,13 @@ mod tests {
         let logs = store.list_filtered(None, None, None).unwrap();
         assert_eq!(facts.len(), logs.len());
         assert_eq!(
-            facts.iter().map(|f| f.total_tokens.unwrap_or(0)).sum::<u64>(),
-            logs.iter().map(|l| l.total_tokens.unwrap_or(0)).sum::<u64>()
+            facts
+                .iter()
+                .map(|f| f.total_tokens.unwrap_or(0))
+                .sum::<u64>(),
+            logs.iter()
+                .map(|l| l.total_tokens.unwrap_or(0))
+                .sum::<u64>()
         );
 
         std::fs::remove_dir_all(dir).ok();
@@ -1841,7 +2005,6 @@ mod tests {
         assert_eq!(conversations_table, 1);
 
         let _ = store.list_client_sessions(None, None, None).unwrap();
-        let _ = store.list_conversations(None, None, None).unwrap();
 
         std::fs::remove_dir_all(dir).ok();
     }
@@ -1866,9 +2029,6 @@ mod tests {
         let _ = store
             .list_client_sessions(None, None, None)
             .expect("list sessions");
-        let _ = store
-            .list_conversations(None, None, None)
-            .expect("list conversations");
 
         std::fs::remove_dir_all(dir).ok();
     }
@@ -1941,6 +2101,73 @@ mod tests {
 
         let saved = store.get_detail("log-2").unwrap().expect("detail");
         assert_eq!(saved.request_messages[0].text.as_deref(), Some("hello"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn session_composition_groups_turns_models_and_failures() {
+        let dir = std::env::temp_dir().join(format!(
+            "prism-flow-session-composition-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = LogStore::open(dir.join("test.db")).unwrap();
+        let detail = sample_detail();
+
+        let mut burst_ok = sample_entry("burst-ok", "2026-05-25T10:00:00Z");
+        burst_ok.client_session_id = Some("sess-a".into());
+        burst_ok.turn_number = 1;
+        burst_ok.model = Some("opus".into());
+        burst_ok.input_tokens = Some(80);
+        burst_ok.output_tokens = Some(5);
+        burst_ok.estimated_cost_usd = Some(1.0);
+
+        let mut burst_fail = sample_entry("burst-fail", "2026-05-25T10:00:01Z");
+        burst_fail.client_session_id = Some("sess-a".into());
+        burst_fail.turn_number = 1;
+        burst_fail.model = Some("opus".into());
+        burst_fail.status = 429;
+        burst_fail.outcome = crate::models::RequestOutcome::Failed;
+        burst_fail.error = Some("rate limit".into());
+        burst_fail.input_tokens = Some(100);
+        burst_fail.output_tokens = Some(10);
+        burst_fail.estimated_cost_usd = Some(0.5);
+
+        let mut later = sample_entry("later", "2026-05-25T10:05:00Z");
+        later.client_session_id = Some("sess-a".into());
+        later.turn_number = 2;
+        later.model = Some("sonnet".into());
+        later.input_tokens = Some(200);
+        later.output_tokens = Some(3);
+        later.estimated_cost_usd = Some(2.0);
+
+        store.append(&burst_ok, &detail, false).unwrap();
+        store.append(&burst_fail, &detail, false).unwrap();
+        store.append(&later, &detail, false).unwrap();
+
+        let composition = store.session_composition("sess-a").unwrap();
+        assert_eq!(composition.turns.len(), 2);
+        assert_eq!(composition.turns[0].turn_number, 1);
+        assert_eq!(composition.turns[0].request_count, 2);
+        assert!((composition.turns[0].estimated_cost_usd - 1.5).abs() < 0.001);
+        assert_eq!(composition.turns[0].max_input_tokens, 100);
+        assert_eq!(composition.turns[0].output_tokens, 15);
+        assert_eq!(composition.turns[0].failed_count, 1);
+        assert_eq!(composition.turns[1].request_count, 1);
+        assert_eq!(composition.turns[1].max_input_tokens, 200);
+
+        assert_eq!(composition.models[0].model, "sonnet");
+        assert_eq!(composition.models[1].model, "opus");
+        assert_eq!(composition.models[1].request_count, 2);
+
+        assert_eq!(composition.failures.len(), 1);
+        assert_eq!(composition.failures[0].turn_number, 1);
+        assert_eq!(composition.failures[0].status, 429);
+        assert_eq!(composition.failures[0].count, 1);
+        assert_eq!(
+            composition.failures[0].sample_error.as_deref(),
+            Some("rate limit")
+        );
 
         std::fs::remove_dir_all(dir).ok();
     }

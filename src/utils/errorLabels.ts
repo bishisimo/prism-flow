@@ -58,6 +58,36 @@ export function formatErrorAttribution(detail: RequestErrorDetail): string {
   return `${layer} · ${kind}`;
 }
 
+const SLUG_PREFIX = /^(?:gateway|upstream|client)\/[a-z0-9_]+:\s*/i;
+const HTTP_PREFIX = /^上游返回 HTTP \d+:\s*/i;
+const REQUEST_ID = /request id:\s*([^)]+)\)/i;
+
+function rawErrorText(error: string | null | undefined, detail?: RequestErrorDetail | null): string {
+  return detail?.message || error || "";
+}
+
+export function humanErrorMessage(
+  error: string | null | undefined,
+  detail?: RequestErrorDetail | null,
+): string {
+  const stripped = rawErrorText(error, detail)
+    .replace(SLUG_PREFIX, "")
+    .replace(HTTP_PREFIX, "")
+    .replace(/\s*\(request id:\s*[^)]+\)\s*/i, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return stripped;
+}
+
+export function errorRequestId(
+  error: string | null | undefined,
+  detail?: RequestErrorDetail | null,
+): string | null {
+  const match = rawErrorText(error, detail).match(REQUEST_ID);
+  const id = match?.[1]?.trim();
+  return id ? id : null;
+}
+
 export function isUpstreamFailure(detail: RequestErrorDetail | null | undefined): boolean {
   return detail?.layer === "upstream";
 }

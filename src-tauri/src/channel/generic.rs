@@ -1,27 +1,14 @@
-use crate::channel::ChannelCtx;
+use super::ChannelCtx;
 use crate::error::{AppError, AppResult};
 use crate::models::RemoteModel;
-use reqwest::Client;
-
-fn models_url(base_url: &str) -> String {
-    let trimmed = base_url.trim_end_matches('/');
-    format!("{trimmed}/models")
-}
-
-/// 通用 OpenAI 兼容 `GET .../models`。
-pub async fn list_openai_models(ctx: &ChannelCtx<'_>) -> AppResult<Vec<RemoteModel>> {
-    list_openai_models_at(ctx.http, &models_url(&ctx.provider.base_url), ctx.api_key).await
-}
 
 /// 按完整 models URL 拉取并解析 OpenAI 兼容模型列表。
-pub async fn list_openai_models_at(
-    http: &Client,
-    url: &str,
-    api_key: &str,
-) -> AppResult<Vec<RemoteModel>> {
-    let resp = http
+pub async fn list_openai_models_at(ctx: &ChannelCtx<'_>, url: &str) -> AppResult<Vec<RemoteModel>> {
+    let resp = ctx
+        .http
         .get(url)
-        .bearer_auth(api_key)
+        .bearer_auth(ctx.api_key)
+        .headers(super::request_headers(&ctx.provider.request_headers, None)?)
         .send()
         .await
         .map_err(|e| AppError::Message(format!("拉取上游模型失败: {e}")))?;
@@ -44,6 +31,19 @@ pub async fn list_openai_models_at(
     let mut models = Vec::new();
     if let Some(arr) = value.get("data").and_then(|v| v.as_array()) {
         for item in arr {
+            if matches!(
+                ctx.provider.channel_kind,
+                Some(
+                    crate::models::ChannelKind::OpencodeGo
+                        | crate::models::ChannelKind::OpencodeZen
+                )
+            ) && item
+                .get("type")
+                .and_then(|v| v.as_str())
+                .is_some_and(|kind| kind != "chat")
+            {
+                continue;
+            }
             let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
                 continue;
             };

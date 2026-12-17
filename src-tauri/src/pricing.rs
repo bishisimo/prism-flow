@@ -1,83 +1,28 @@
 use crate::gateway::TokenUsage;
-use crate::models::{ClaudeModelTier, ModelPricing, ModelRegistry, Provider, RequestLogEntry};
+use crate::models::{ModelPricing, ModelRegistry, Provider, RequestLogEntry};
 
 fn configured_pricing(pricing: Option<&ModelPricing>) -> Option<&ModelPricing> {
     pricing.filter(|p| p.input_per_million > 0.0 || p.output_per_million > 0.0)
 }
 
-/// 在 Provider 中匹配模型别名，返回匹配到的 ModelAlias。
-fn find_alias<'a>(
-    provider: &'a Provider,
-    model_name: &str,
-    registry: &ModelRegistry,
-) -> Option<&'a crate::models::ModelAlias> {
-    let needle = model_name.trim();
-    if needle.is_empty() {
-        return None;
-    }
-
-    // 1. 按注册表 id/aliases 精确匹配
-    for alias in &provider.models {
-        let names = alias.matchable_names(registry);
-        if names.iter().any(|n| n == needle) {
-            return Some(alias);
-        }
-    }
-
-    // 2. Anthropic tier 匹配
-    if provider.protocol == crate::models::ProviderProtocol::AnthropicCompatible {
-        if let Some(tier) = ClaudeModelTier::from_claude_model_name(needle) {
-            for alias in &provider.models {
-                if alias.tier.as_ref() == Some(&tier) {
-                    return Some(alias);
-                }
-            }
-        }
-    }
-
-    // 3. 大小写不敏感匹配
-    let lower = needle.to_lowercase();
-    for alias in &provider.models {
-        let names = alias.matchable_names(registry);
-        if names.iter().any(|n| n.to_lowercase() == lower) {
-            return Some(alias);
-        }
-    }
-
-    None
-}
-
-/// 综合解析模型单价：渠道自定义 → 注册表默认 → None。
-///
-/// 解析链：
-/// 1. 在 Provider.models 中匹配 ModelAlias
-/// 2. 若 alias.is_customized 且有 pricing → 使用渠道自定义定价
-/// 3. 通过 alias.registry_id 查注册表 → 使用注册表定价
-/// 4. 按 model name/alias 在注册表中兜底查找
+/// 综合解析模型单价：绑定覆盖 → 注册表定义 → None。
 fn resolve_pricing<'a>(
     provider: &'a Provider,
     model_name: &str,
     registry: &'a ModelRegistry,
 ) -> Option<&'a ModelPricing> {
-    if let Some(alias) = find_alias(provider, model_name, registry) {
-        // 渠道自定义定价优先
-        if alias.is_customized {
-            if let Some(pricing) = configured_pricing(alias.pricing.as_ref()) {
-                return Some(pricing);
-            }
+    if let Some((def, binding)) = registry.find_binding(&provider.id, model_name) {
+        if let Some(pricing) = configured_pricing(binding.pricing.as_ref()) {
+            return Some(pricing);
         }
-        // 继承注册表定价
-        if let Some(def) = registry.get(&alias.registry_id) {
-            if let Some(pricing) = configured_pricing(def.pricing.as_ref()) {
-                return Some(pricing);
-            }
+        if let Some(pricing) = configured_pricing(def.pricing.as_ref()) {
+            return Some(pricing);
         }
     }
 
-    // 兜底：按名称在注册表中查找
     let needle = model_name.trim();
     if !needle.is_empty() {
-        if let Some(def) = registry.find_by_name(needle) {
+        if let Some(def) = registry.find_by_ref_or_name(needle) {
             if let Some(pricing) = configured_pricing(def.pricing.as_ref()) {
                 return Some(pricing);
             }
@@ -218,36 +163,16 @@ mod tests {
     use super::*;
     use crate::models::{ModelDefinition, ProviderCapabilities, ProviderProtocol};
 
-    fn make_alias(
-        registry_id: &str,
-        is_customized: bool,
-        pricing: Option<ModelPricing>,
-    ) -> crate::models::ModelAlias {
-        crate::models::ModelAlias {
-            registry_id: registry_id.into(),
-            tier: None,
-            is_customized,
-            pricing,
-            max_context: None,
-            published: true,
-        }
-    }
-
     fn registry_with_gpt4o(pricing: Option<ModelPricing>) -> ModelRegistry {
-        ModelRegistry {
-            models: vec![ModelDefinition {
-                model_ref: "gpt-4o".into(),
-                name: "gpt-4o".into(),
-                group: None,
-                tags: vec![],
-                pricing,
-                max_context: None,
-                max_output: None,
-                supports_streaming: None,
-                supports_tools: None,
-                supports_vision: None,
-            }],
-        }
+        let mut def = ModelDefinition::bare("gpt-4o", "gpt-4o");
+        def.pricing = pricing;
+        def.upstreams.push(crate::models::ModelUpstream {
+            provider_id: "p1".into(),
+            upstream_model: None,
+            priority: 0,
+            pricing: None,
+        });
+        ModelRegistry { models: vec![def] }
     }
 
     #[test]
@@ -263,14 +188,12 @@ mod tests {
             name: "Test".into(),
             protocol: ProviderProtocol::OpenAiCompatible,
             base_url: "https://example.com".into(),
-            models: vec![make_alias("gpt-4o", false, None)],
             capabilities: ProviderCapabilities::default(),
             enabled: true,
             has_api_key: true,
             proxy_url: None,
             channel_kind: None,
-            allow_passthrough: false,
-            openai_upstream_api: None,
+            request_headers: vec![],
         };
         // 匹配 registry_id
         assert!(resolve_pricing(&provider, "gpt-4o", &registry).is_some());
@@ -291,14 +214,12 @@ mod tests {
             name: "Test".into(),
             protocol: ProviderProtocol::OpenAiCompatible,
             base_url: "https://example.com".into(),
-            models: vec![make_alias("gpt-4o", false, None)],
             capabilities: ProviderCapabilities::default(),
             enabled: true,
             has_api_key: true,
             proxy_url: None,
             channel_kind: None,
-            allow_passthrough: false,
-            openai_upstream_api: None,
+            request_headers: vec![],
         };
         let pricing = resolve_pricing(&provider, "gpt-4o", &registry).unwrap();
         assert_eq!(pricing.input_per_million, 5.0);
@@ -306,34 +227,29 @@ mod tests {
 
     #[test]
     fn customized_pricing_takes_precedence() {
-        let registry = registry_with_gpt4o(Some(ModelPricing {
+        let mut registry = registry_with_gpt4o(Some(ModelPricing {
             input_per_million: 5.0,
             output_per_million: 15.0,
             cache_read_per_million: None,
             cache_write_per_million: None,
         }));
+        registry.models[0].upstreams[0].pricing = Some(ModelPricing {
+            input_per_million: 1.0,
+            output_per_million: 5.0,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
+        });
         let provider = Provider {
             id: "p1".into(),
             name: "Test".into(),
             protocol: ProviderProtocol::OpenAiCompatible,
             base_url: "https://example.com".into(),
-            models: vec![make_alias(
-                "gpt-4o",
-                true,
-                Some(ModelPricing {
-                    input_per_million: 1.0,
-                    output_per_million: 5.0,
-                    cache_read_per_million: None,
-                    cache_write_per_million: None,
-                }),
-            )],
             capabilities: ProviderCapabilities::default(),
             enabled: true,
             has_api_key: true,
             proxy_url: None,
             channel_kind: None,
-            allow_passthrough: false,
-            openai_upstream_api: None,
+            request_headers: vec![],
         };
         let pricing = resolve_pricing(&provider, "gpt-4o", &registry).unwrap();
         assert_eq!(pricing.input_per_million, 1.0);

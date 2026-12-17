@@ -1,86 +1,312 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from "vue";
+import { useMessage } from "naive-ui";
 import { api } from "../api";
+import ProviderAccount from "../components/ProviderAccount.vue";
+import AppIcon from "../components/AppIcon.vue";
+import AppSelect from "../components/AppSelect.vue";
+import { registerLeaveGuard } from "../composables/useLeaveGuard";
 import { useNavigation } from "../composables/useNavigation";
 import { useProviderTestStore } from "../composables/useProviderTestStore";
 import {
-  cloneModel,
-  CLAUDE_TIER_DEFS,
-  CLAUDE_TIER_ORDER,
-  BUILTIN_PROVIDER_PRESETS,
-  emptyPricing,
-  ensureModelPricing,
   getProviderPreset,
-  presetsForProtocol,
-  registryModelsForProtocol,
+  opencodeHeaders,
+  channelOrigin,
+  modelsForProvider,
+  templatesForProtocol,
   type ProviderPresetId,
 } from "../providerPresets";
 import { formatDurationMs } from "../utils/formatDuration";
-import { formatTokenDisplay, parseTokenInput } from "../utils/tokenInput";
 import type {
-  BalanceInfo,
-  ClaudeModelTier,
   ModelDefinition,
+  ModelLifecycle,
+  ModelUpstream,
   Provider,
   ProviderTestResult,
   RequestLogEntry,
   UpsertProviderPayload,
 } from "../types";
 
+interface BindingDraft {
+  priority: string;
+  upstream_model: string;
+  input: string;
+  output: string;
+}
+
+interface ProviderSnapshot {
+  name: string;
+  protocol: UpsertProviderPayload["protocol"];
+  base_url: string;
+  api_key: string;
+  enabled: boolean;
+  proxy_url: string;
+  request_headers: [string, string][];
+  channel_kind: UpsertProviderPayload["channel_kind"];
+}
+
+const MORE_MENU = "more";
+const PROBE_HINT =
+  "按所选协议探测此账号的全部活跃模型。API Key 留空时使用已保存的密钥。";
+
 const nav = useNavigation();
+const message = useMessage();
 const testStore = useProviderTestStore();
 const loading = ref(false);
 const saving = ref(false);
 const testingForm = ref(false);
-const formNotice = ref("");
+const syncing = ref(false);
+const mutating = ref(false);
 const formTestResult = ref<ProviderTestResult | null>(null);
 const storedHasKey = ref(false);
 const registryModels = ref<ModelDefinition[]>([]);
 const lastTestLog = ref<RequestLogEntry | null>(null);
+const attachRef = ref("");
+const probeModel = ref("");
+const headerRows = ref<[string, string][]>([]);
 
-async function loadRegistry() {
-  try {
-    registryModels.value = await api.listModelDefinitions();
-  } catch {
-    registryModels.value = [];
+function addOpenCodeHeaders() {
+  for (const row of opencodeHeaders()) {
+    if (!headerRows.value.some(([key]) => key.trim().toLowerCase() === row[0].toLowerCase())) {
+      headerRows.value.push(row);
+    }
   }
 }
-
-const registryOptions = computed(() =>
-  registryModelsForProtocol(registryModels.value),
-);
+const openMenu = ref<string | null>(null);
+const drafts = ref<Record<string, BindingDraft>>({});
+const baselines = ref<Record<string, BindingDraft>>({});
+const providerBaseline = ref<ProviderSnapshot | null>(null);
 
 const form = reactive<UpsertProviderPayload>({
   name: "",
   protocol: "open_ai_compatible",
   base_url: "",
   api_key: "",
-  models: [{ registry_id: "", published: true, pricing: emptyPricing() }],
   enabled: true,
   proxy_url: "",
   channel_kind: null,
-  allow_passthrough: false,
 });
 
-const syncing = ref(false);
-const balanceLoading = ref(false);
-const balanceInfo = ref<BalanceInfo | null>(null);
-
-const isEditing = computed(() => Boolean(nav.providerEditId.value));
-const pageTitle = computed(() => (isEditing.value ? "编辑 Provider" : "新建 Provider"));
-
-const isAnthropicForm = computed(() => form.protocol === "anthropic_compatible");
-const supportsBalance = computed(() => form.channel_kind === "deep_seek");
-const hasUsableApiKey = computed(
-  () => Boolean(form.api_key?.trim()) || (Boolean(form.id) && storedHasKey.value),
+const boundModels = computed(() =>
+  form.id ? modelsForProvider(registryModels.value, form.id) : [],
 );
+const currentModels = computed(() =>
+  boundModels.value.filter((model) => model.lifecycle !== "outdated"),
+);
+const outdatedModels = computed(() =>
+  boundModels.value.filter((model) => model.lifecycle === "outdated"),
+);
+const attachableModels = computed(() =>
+  registryModels.value.filter((model) => (model.upstreams ?? []).length === 0),
+);
+const protocolTemplates = computed(() => {
+  if (form.channel_kind === "deep_seek" || !form.channel_kind || form.channel_kind === "open_ai") {
+    return templatesForProtocol(form.protocol);
+  }
+  return [];
+});
+const isEditing = computed(() => Boolean(nav.providerEditId.value));
+const pageTitle = computed(() =>
+  isEditing.value ? "编辑上游渠道" : "新建上游渠道",
+);
+const isAnthropicForm = computed(
+  () => form.protocol === "anthropic_compatible",
+);
+const accountSource = computed(() => form.id && !providerDirty.value ? form.id : buildFormTestPayload());
+const isOpenCode = computed(() => form.channel_kind === "opencode_go" || form.channel_kind === "opencode_zen");
+const showHeaderEditor = computed(() => !form.channel_kind || isOpenCode.value || headerRows.value.length > 0);
+const canCompleteHeaders = computed(() =>
+  (!form.channel_kind || isOpenCode.value) && opencodeHeaders().some(([name]) =>
+    !headerRows.value.some(([key]) => key.trim().toLowerCase() === name.toLowerCase()),
+  ),
+);
+watch(() => form.protocol, (protocol, previous) => {
+  if (loading.value || !isOpenCode.value) return;
+  if (!form.base_url.startsWith("https://opencode.ai/inference/")) return;
+  const segment = (anthropic: boolean) => anthropic ? "/anthropic/v1" : "/openai/v1";
+  const oldSuffix = segment(previous === "anthropic_compatible");
+  if (form.base_url.endsWith(oldSuffix)) {
+    form.base_url = form.base_url.slice(0, -oldSuffix.length) + segment(protocol === "anthropic_compatible");
+  }
+}, { flush: "sync" });
+const supportsModelSync = computed(
+  () =>
+    form.channel_kind === "deep_seek" ||
+    isOpenCode.value ||
+    form.protocol === "open_ai_compatible" ||
+    form.protocol === "openai_responses",
+);
+const hasUsableApiKey = computed(
+  () =>
+    Boolean(form.api_key?.trim()) || (Boolean(form.id) && storedHasKey.value),
+);
+const protocolHint = computed(() => {
+  if (form.protocol === "anthropic_compatible") return "探测 POST /v1/messages";
+  if (form.protocol === "openai_responses") return "探测 POST /v1/responses";
+  return "探测 POST /v1/chat/completions";
+});
+const protocolOptions = [
+  { label: "OpenAI Chat Completions", value: "open_ai_compatible" },
+  { label: "OpenAI Responses", value: "openai_responses" },
+  { label: "Anthropic Messages", value: "anthropic_compatible" },
+];
+const attachOptions = computed(() =>
+  attachableModels.value.map((model) => ({
+    label:
+      model.model_ref !== model.name
+        ? `${model.name} · ${model.model_ref}`
+        : model.name,
+    value: model.model_ref,
+  })),
+);
+const providerDirty = computed(() => {
+  if (!providerBaseline.value) return false;
+  return JSON.stringify(snapshot()) !== JSON.stringify(providerBaseline.value);
+});
+const bindingsDirty = computed(() =>
+  boundModels.value.some((model) => isBindingDirty(model.model_ref)),
+);
+const dirty = computed(() => providerDirty.value || bindingsDirty.value);
+const saveLabel = computed(() => {
+  if (saving.value) return "保存中…";
+  if (dirty.value) return "保存";
+  return isEditing.value ? "已保存" : "保存";
+});
+const showProbe = computed(
+  () =>
+    testingForm.value ||
+    formTestResult.value !== null ||
+    lastTestLog.value !== null,
+);
+const lastTestMeta = computed(() => {
+  const log = lastTestLog.value;
+  if (!log) return [];
+  const status =
+    log.status >= 200 && log.status < 300 ? "成功" : `失败 HTTP ${log.status}`;
+  const parts = [status, new Date(log.timestamp).toLocaleString()];
+  if (log.upstream_connect_ms != null)
+    parts.push(`连接 ${formatDurationMs(log.upstream_connect_ms)}`);
+  if (log.ttft_ms != null) parts.push(`TTFT ${formatDurationMs(log.ttft_ms)}`);
+  parts.push(`总计 ${formatDurationMs(log.latency_ms)}`);
+  return parts;
+});
 
-function modelContextDisplay(index: number): string {
-  return formatTokenDisplay(form.models[index]?.max_context);
+registerLeaveGuard(() => {
+  if (!dirty.value) return true;
+  return window.confirm("有未保存的修改，离开后会丢失。");
+});
+
+function cardMenuId(modelRef: string) {
+  return `card:${modelRef}`;
 }
-function setModelContext(index: number, raw: string) {
-  const model = form.models[index];
-  if (model) model.max_context = parseTokenInput(raw);
+
+function snapshot(): ProviderSnapshot {
+  return {
+    name: form.name,
+    protocol: form.protocol,
+    base_url: form.base_url,
+    api_key: form.api_key ?? "",
+    enabled: form.enabled,
+    proxy_url: form.proxy_url ?? "",
+    channel_kind: form.channel_kind ?? null,
+    request_headers: headerRows.value.map(([key, value]) => [key, value]),
+  };
+}
+
+function captureBaseline() {
+  providerBaseline.value = snapshot();
+}
+
+function normPrice(raw: string) {
+  const value = Number(raw.trim());
+  if (!raw.trim() || !Number.isFinite(value) || value <= 0) return "";
+  return String(value);
+}
+
+function normPriority(raw: string) {
+  const value = Number(raw.trim());
+  if (!Number.isFinite(value) || value < 0) return "0";
+  return String(value);
+}
+
+function sameDraft(left: BindingDraft, right: BindingDraft) {
+  return (
+    normPriority(left.priority) === normPriority(right.priority) &&
+    left.upstream_model.trim() === right.upstream_model.trim() &&
+    normPrice(left.input) === normPrice(right.input) &&
+    normPrice(left.output) === normPrice(right.output)
+  );
+}
+
+function draftFromModel(model: ModelDefinition): BindingDraft {
+  const binding = model.upstreams?.find(
+    (upstream) => upstream.provider_id === form.id,
+  );
+  return {
+    priority: String(binding?.priority ?? 0),
+    upstream_model: binding?.upstream_model ?? "",
+    input: binding?.pricing?.input_per_million
+      ? String(binding.pricing.input_per_million)
+      : "",
+    output: binding?.pricing?.output_per_million
+      ? String(binding.pricing.output_per_million)
+      : "",
+  };
+}
+
+function isBindingDirty(modelRef: string) {
+  const draft = drafts.value[modelRef];
+  const baseline = baselines.value[modelRef];
+  return Boolean(draft && baseline && !sameDraft(draft, baseline));
+}
+
+function syncDrafts() {
+  const id = form.id;
+  if (!id) {
+    drafts.value = {};
+    baselines.value = {};
+    return;
+  }
+  const nextDrafts: Record<string, BindingDraft> = {};
+  const nextBaselines: Record<string, BindingDraft> = {};
+  for (const model of modelsForProvider(registryModels.value, id)) {
+    const server = draftFromModel(model);
+    const previousDraft = drafts.value[model.model_ref];
+    const previousBaseline = baselines.value[model.model_ref];
+    const dirtyDraft =
+      previousDraft &&
+      previousBaseline &&
+      !sameDraft(previousDraft, previousBaseline);
+    nextBaselines[model.model_ref] = server;
+    nextDrafts[model.model_ref] = dirtyDraft ? previousDraft : { ...server };
+  }
+  drafts.value = nextDrafts;
+  baselines.value = nextBaselines;
+}
+
+function upstreamFromDraft(draft: BindingDraft): ModelUpstream {
+  const input = normPrice(draft.input);
+  const output = normPrice(draft.output);
+  const upstreamModel = draft.upstream_model.trim();
+  return {
+    provider_id: form.id ?? "",
+    priority: Number(normPriority(draft.priority)),
+    upstream_model: upstreamModel || undefined,
+    pricing:
+      input || output
+        ? {
+            input_per_million: input ? Number(input) : 0,
+            output_per_million: output ? Number(output) : 0,
+          }
+        : undefined,
+  };
 }
 
 function applyProvider(provider: Provider) {
@@ -89,22 +315,11 @@ function applyProvider(provider: Provider) {
   form.protocol = provider.protocol;
   form.base_url = provider.base_url;
   form.api_key = "";
-  form.models = provider.models.length
-    ? provider.models.map((m) => {
-        const cloned = cloneModel(m);
-        ensureModelPricing(cloned);
-        return cloned;
-      })
-    : presetsForProtocol(provider.protocol).map((m) => {
-        const cloned = cloneModel(m);
-        ensureModelPricing(cloned);
-        return cloned;
-      });
   form.enabled = provider.enabled;
   storedHasKey.value = provider.has_api_key ?? false;
   form.proxy_url = provider.proxy_url ?? "";
   form.channel_kind = provider.channel_kind ?? null;
-  form.allow_passthrough = provider.allow_passthrough ?? false;
+  headerRows.value = provider.request_headers ?? [];
 }
 
 function resetCreateForm() {
@@ -113,13 +328,11 @@ function resetCreateForm() {
   form.protocol = "open_ai_compatible";
   form.base_url = "";
   form.api_key = "";
-  form.models = [{ registry_id: "", pricing: emptyPricing(), published: true }];
   form.enabled = true;
   form.proxy_url = "";
   form.channel_kind = null;
-  form.allow_passthrough = false;
   storedHasKey.value = false;
-  balanceInfo.value = null;
+  headerRows.value = [];
 }
 
 function applyBuiltinPreset(presetId: ProviderPresetId) {
@@ -130,37 +343,23 @@ function applyBuiltinPreset(presetId: ProviderPresetId) {
   form.protocol = defaults.protocol;
   form.base_url = defaults.base_url;
   form.channel_kind = defaults.channel_kind;
-  form.allow_passthrough = defaults.allow_passthrough;
-  form.models = defaults.models.map((m) => {
-    const cloned = cloneModel(m);
-    ensureModelPricing(cloned);
-    return cloned;
-  });
+  headerRows.value = defaults.request_headers ?? [];
 }
 
-function applyRegistryToModel(modelIndex: number, registryId: string) {
-  const def = registryModels.value.find((m) => m.model_ref === registryId);
-  if (!def) return;
-  const model = form.models[modelIndex];
-  if (!model) return;
-  model.registry_id = def.model_ref;
-  model.is_customized = false;
-  model.pricing = def.pricing ? { ...def.pricing } : emptyPricing();
-  model.max_context = undefined;
-  ensureModelPricing(model);
-}
-
-function setModelTier(index: number, raw: string) {
-  const model = form.models[index];
-  if (!model) return;
-  model.tier = (raw || undefined) as ClaudeModelTier | undefined;
+async function loadRegistry() {
+  try {
+    registryModels.value = await api.listModelDefinitions();
+  } catch {
+    registryModels.value = [];
+  }
+  syncDrafts();
 }
 
 async function loadForm() {
   loading.value = true;
-  formNotice.value = "";
   formTestResult.value = null;
   lastTestLog.value = null;
+  openMenu.value = null;
 
   try {
     const editId = nav.providerEditId.value;
@@ -169,72 +368,103 @@ async function loadForm() {
       if (nav.providerCreatePreset.value) {
         applyBuiltinPreset(nav.providerCreatePreset.value);
       }
+      captureBaseline();
       return;
     }
 
     const providers = await api.listProviders();
     const provider = providers.find((entry) => entry.id === editId);
     if (!provider) {
-      formNotice.value = "Provider 不存在或已被删除";
+      message.error("上游渠道不存在或已被删除");
       return;
     }
     applyProvider(provider);
 
-    // Fetch last test log for this provider
+    captureBaseline();
+
     try {
       const logs = await api.getLatestTestLogs();
-      lastTestLog.value = logs.find((l) => l.provider_id === editId) ?? null;
+      lastTestLog.value =
+        logs.find((entry) => entry.provider_id === editId) ?? null;
     } catch {
-      // ignore
+      lastTestLog.value = null;
     }
 
-    // Restore cached test result
     const cached = testStore.getResult(editId);
     if (cached) formTestResult.value = cached;
   } catch (err) {
-    formNotice.value = err instanceof Error ? err.message : String(err);
+    message.error(err instanceof Error ? err.message : String(err));
   } finally {
     loading.value = false;
+    syncDrafts();
   }
 }
 
+async function saveDefinition(
+  model: ModelDefinition,
+  upstreams: ModelUpstream[],
+  lifecycle: ModelLifecycle = model.lifecycle ?? "current",
+) {
+  await api.upsertModelDefinition({
+    model_ref: model.model_ref,
+    name: model.name,
+    group: model.group,
+    tags: model.tags,
+    pricing: model.pricing,
+    max_context: model.max_context,
+    max_output: model.max_output,
+    supports_streaming: model.supports_streaming,
+    supports_tools: model.supports_tools,
+    supports_vision: model.supports_vision,
+    upstreams,
+    lifecycle,
+  });
+}
+
+async function writeBinding(model: ModelDefinition) {
+  const draft = drafts.value[model.model_ref];
+  if (!draft || !form.id) return;
+  const next = upstreamFromDraft(draft);
+  const upstreams = (model.upstreams ?? []).map((upstream) =>
+    upstream.provider_id === form.id ? next : upstream,
+  );
+  await saveDefinition(model, upstreams);
+}
+
 async function saveProvider() {
-  const models = form.models
-    .filter((model) => model.registry_id.trim())
-    .map((model) => ({
-      ...model,
-      registry_id: model.registry_id.trim(),
-      tier: model.tier || undefined,
-      published: model.published !== false,
-    }));
-
-  if (!models.length) {
-    formNotice.value = "请至少配置一个模型";
-    return;
-  }
-
   const trimmedKey = form.api_key?.trim();
   if (!form.id && !trimmedKey) {
-    formNotice.value = "新建 Provider 必须填写 API Key";
+    message.warning("新建上游渠道 必须填写 API Key");
     return;
   }
 
+  saving.value = true;
   try {
-    saving.value = true;
-    const trimmedProxy = form.proxy_url?.trim();
     const saved = await api.upsertProvider({
       ...form,
-      models,
+      request_headers: headerRows.value,
       api_key: trimmedKey || undefined,
-      proxy_url: trimmedProxy || undefined,
+      proxy_url: form.proxy_url?.trim() || undefined,
     });
+    form.id = saved.id;
+    storedHasKey.value = Boolean(saved.has_api_key);
     if (!saved.has_api_key) {
-      formNotice.value = "Provider 已保存，但 API Key 未写入凭证库，请重新填写密钥";
+      captureBaseline();
+      message.error("上游渠道已保存，但 API Key 未写入凭证库，请重新填写密钥");
       return;
+    }
+    form.api_key = "";
+    captureBaseline();
+    const pending = boundModels.value.filter((model) =>
+      isBindingDirty(model.model_ref),
+    );
+    for (const model of pending) {
+      await writeBinding(model);
+      await loadRegistry();
     }
     nav.closeProviderEdit();
   } catch (err) {
-    formNotice.value = err instanceof Error ? err.message : String(err);
+    message.error(err instanceof Error ? err.message : String(err));
   } finally {
     saving.value = false;
   }
@@ -242,28 +472,16 @@ async function saveProvider() {
 
 function formatTestSummary(result: ProviderTestResult) {
   if (result.model_results?.length) {
-    const okCount = result.model_results.filter((r) => r.ok).length;
+    const okCount = result.model_results.filter((entry) => entry.ok).length;
     return `${formatDurationMs(result.latency_ms)} · ${okCount}/${result.model_results.length} 模型成功 · ${result.message}`;
   }
   return `${formatDurationMs(result.latency_ms)} · ${result.message}`;
 }
 
-function formatLastTestInfo(log: RequestLogEntry): string {
-  const time = new Date(log.timestamp).toLocaleString();
-  const status = log.status >= 200 && log.status < 300 ? "成功" : `失败 (HTTP ${log.status})`;
-  const parts = [`状态: ${status}`, `上次测试: ${time}`];
-  if (log.upstream_connect_ms != null) parts.push(`连接: ${formatDurationMs(log.upstream_connect_ms)}`);
-  if (log.ttft_ms != null) parts.push(`TTFT: ${formatDurationMs(log.ttft_ms)}`);
-  parts.push(`总计: ${formatDurationMs(log.latency_ms)}`);
-  return parts.join(" · ");
-}
-
 function buildFormTestPayload() {
-  const models = form.models.filter((model) => model.registry_id.trim());
-
   return {
     ...form,
-    models,
+    request_headers: headerRows.value,
     api_key: form.api_key?.trim() || undefined,
   };
 }
@@ -271,22 +489,11 @@ function buildFormTestPayload() {
 async function testProviderForm() {
   testingForm.value = true;
   formTestResult.value = null;
-  formNotice.value = "";
-
   try {
-    const payload = buildFormTestPayload();
-    if (!payload.models.length) {
-      formTestResult.value = {
-        ok: false,
-        latency_ms: 0,
-        message: "请至少配置一个模型后再测试",
-        models: [],
-      };
-      return;
-    }
-
-    // 始终按表单当前协议/地址探测（含未保存的协议切换），不要回落到已保存配置。
-    formTestResult.value = await api.testProviderDraft(payload);
+    formTestResult.value = await api.testProviderDraft(
+      buildFormTestPayload(), currentModels.value.length ? undefined : probeModel.value.trim(),
+    );
+    if (form.id) testStore.setResult(form.id, formTestResult.value);
   } catch (err) {
     formTestResult.value = {
       ok: false,
@@ -296,131 +503,191 @@ async function testProviderForm() {
     };
   } finally {
     testingForm.value = false;
-    // Cache test result in shared store
-    if (form.id && formTestResult.value) {
-      testStore.setResult(form.id, formTestResult.value);
-    }
-    // Refresh last test log
     if (form.id) {
       try {
         const logs = await api.getLatestTestLogs();
-        lastTestLog.value = logs.find((l) => l.provider_id === form.id) ?? lastTestLog.value;
-      } catch { /* ignore */ }
+        lastTestLog.value =
+          logs.find((entry) => entry.provider_id === form.id) ??
+          lastTestLog.value;
+      } catch {
+        /* 测试结果本身已经展示 */
+      }
     }
   }
 }
 
-function addModelRow() {
-  form.models.push({ registry_id: "", published: true, pricing: emptyPricing() });
+async function runMutation(work: () => Promise<string | void>) {
+  if (mutating.value) return;
+  mutating.value = true;
+  openMenu.value = null;
+  try {
+    const notice = await work();
+    if (notice) message.success(notice);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    mutating.value = false;
+  }
+}
+
+async function setLifecycle(model: ModelDefinition, lifecycle: ModelLifecycle) {
+  openMenu.value = null;
+  await runMutation(async () => {
+    await saveDefinition(model, model.upstreams ?? [], lifecycle);
+    await loadRegistry();
+    return lifecycle === "outdated"
+      ? `已将「${model.name}」标为过时`
+      : `已将「${model.name}」标为活跃`;
+  });
+}
+
+async function unbindModel(model: ModelDefinition) {
+  if (!form.id) return;
+  openMenu.value = null;
+  const discard = isBindingDirty(model.model_ref)
+    ? "未保存的上游名和单价会丢弃。"
+    : "";
+  if (!window.confirm(`解除与「${model.name}」的绑定？${discard}`)) return;
+  await runMutation(async () => {
+    await saveDefinition(
+      model,
+      (model.upstreams ?? []).filter(
+        (upstream) => upstream.provider_id !== form.id,
+      ),
+    );
+    await loadRegistry();
+    return `已解除「${model.name}」的绑定`;
+  });
+}
+
+function onAttachPick(value: string | number | null) {
+  if (typeof value !== "string" || !value) return;
+  attachRef.value = value;
+  void attachSelected();
+}
+
+async function attachSelected() {
+  if (!form.id || !attachRef.value) return;
+  const model = registryModels.value.find(
+    (item) => item.model_ref === attachRef.value,
+  );
+  if (!model) return;
+  const selected = attachRef.value;
+  await runMutation(async () => {
+    if (
+      (model.upstreams ?? []).some(
+        (upstream) => upstream.provider_id === form.id,
+      )
+    ) {
+      return "该模型已经绑定";
+    }
+    if ((model.upstreams ?? []).length) {
+      return `「${model.name || selected}」已经绑在别的上游渠道。请新建一条引用键不同的模型，上游名仍可使用「${model.name || selected}」。`;
+    }
+    await saveDefinition(model, [{ provider_id: form.id ?? "", priority: 0 }]);
+    attachRef.value = "";
+    await loadRegistry();
+    return `已挂接「${model.name || selected}」`;
+  });
+}
+
+async function addTemplate(modelRef: string, name: string) {
+  openMenu.value = null;
+  const providerId = form.id;
+  if (!providerId) {
+    message.warning("请先保存上游渠道，再添加模型");
+    return;
+  }
+  await runMutation(async () => {
+    const existing = registryModels.value.find(
+      (model) => model.model_ref === modelRef,
+    );
+    if (existing) {
+      if (
+        (existing.upstreams ?? []).some(
+          (upstream) => upstream.provider_id === providerId,
+        )
+      ) {
+        return "该模型已经绑定";
+      }
+      if ((existing.upstreams ?? []).length) {
+        return `「${existing.name}」已经绑在别的上游渠道。请新建一条引用键不同的模型，上游名仍可使用「${name}」。`;
+      }
+      await saveDefinition(existing, [
+        { provider_id: providerId, priority: 0 },
+      ]);
+    } else {
+      await api.upsertModelDefinition({
+        model_ref: modelRef,
+        name,
+        lifecycle: "current",
+        upstreams: [{ provider_id: providerId, priority: 0 }],
+        tags: [],
+      });
+    }
+    await loadRegistry();
+    return `已添加「${name}」`;
+  });
+}
+
+async function deleteOutdatedHere() {
+  if (!form.id || !outdatedModels.value.length) return;
+  openMenu.value = null;
+  const names = outdatedModels.value.map((model) => model.model_ref).join("\n");
+  if (!window.confirm(`将从模型目录删除绑到此账号的过时模型：\n${names}`))
+    return;
+  const count = outdatedModels.value.length;
+  await runMutation(async () => {
+    await api.deleteOutdatedModels(form.id ?? "");
+    await loadRegistry();
+    return `已删除 ${count} 个过时模型`;
+  });
 }
 
 async function syncModelsFromUpstream() {
+  if (!supportsModelSync.value) return;
   if (!hasUsableApiKey.value) {
-    formNotice.value = "请先填写 API Key，再同步上游模型";
+    message.warning("请先填写 API Key，再同步上游模型");
+    return;
+  }
+  if (!form.id) {
+    message.warning("请先保存上游渠道，再同步到模型目录");
+    return;
+  }
+  if (dirty.value) {
+    message.warning("请先保存修改，再同步模型");
     return;
   }
   syncing.value = true;
-  formNotice.value = "";
   try {
-    // 已保存且未改 Key：落盘同步；新建或正在改 Key：按表单草稿拉取并合并到表单
-    // 新导入默认不发布，需在模型库存中勾选或一键发布
-    if (form.id && !form.api_key?.trim()) {
-      const result = await api.syncProviderModels(form.id, false);
-      formNotice.value = `${result.message}。新导入默认未发布，请在下方勾选或「全部发布」`;
-      const providers = await api.listProviders();
-      const provider = providers.find((entry) => entry.id === form.id);
-      if (provider) applyProvider(provider);
-      return;
-    }
-
-    const remote = await api.listProviderRemoteModelsDraft(buildFormTestPayload());
-    const existing = new Set(
-      form.models.map((m) => m.registry_id.trim()).filter(Boolean),
-    );
-    let imported = 0;
-    for (const item of remote) {
-      const id = item.id.trim();
-      if (!id || existing.has(id)) continue;
-      existing.add(id);
-      form.models.push({
-        registry_id: id,
-        published: false,
-        pricing: emptyPricing(),
-      });
-      imported += 1;
-    }
-    // 去掉仅作占位的空行
-    form.models = form.models.filter((m) => m.registry_id.trim());
-    if (!form.models.length) {
-      form.models = [{ registry_id: "", published: true, pricing: emptyPricing() }];
-    }
-    const saveHint = form.id ? "保存后写入配置" : "保存后生效";
-    formNotice.value =
-      imported > 0
-        ? `已拉取上游 ${remote.length} 个模型，新导入 ${imported} 个（未发布，${saveHint}）。可在下方勾选或「全部发布」`
-        : `上游 ${remote.length} 个模型均已在库存中，无新导入`;
+    const result = await api.syncProviderModels(form.id);
+    await loadRegistry();
+    message.success(result.message);
   } catch (err) {
-    formNotice.value = err instanceof Error ? err.message : String(err);
+    message.error(err instanceof Error ? err.message : String(err));
   } finally {
     syncing.value = false;
   }
 }
 
-function publishAllModels() {
-  let count = 0;
-  for (const model of form.models) {
-    if (!model.registry_id.trim()) continue;
-    if (model.published === false) {
-      model.published = true;
-      count += 1;
-    }
-  }
-  formNotice.value =
-    count > 0
-      ? `已将 ${count} 个模型设为对外发布（保存后生效）`
-      : "没有未发布的模型";
+function toggleMenu(id: string) {
+  openMenu.value = openMenu.value === id ? null : id;
 }
 
-const unpublishedCount = computed(
-  () =>
-    form.models.filter((m) => m.registry_id.trim() && m.published === false).length,
-);
-
-async function refreshBalance() {
-  if (!supportsBalance.value) {
-    formNotice.value = "当前渠道不支持余额查询";
-    return;
-  }
-  if (!hasUsableApiKey.value) {
-    formNotice.value = "请先填写 API Key，再查询余额";
-    return;
-  }
-  balanceLoading.value = true;
-  try {
-    balanceInfo.value =
-      form.id && !form.api_key?.trim()
-        ? await api.getProviderBalance(form.id)
-        : await api.getProviderBalanceDraft(buildFormTestPayload());
-    if (!balanceInfo.value) {
-      formNotice.value = "当前渠道不支持余额查询";
-    }
-  } catch (err) {
-    formNotice.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    balanceLoading.value = false;
-  }
+function onDocumentClick(event: MouseEvent) {
+  const target = event.target;
+  if (target instanceof Element && target.closest("[data-menu-root]")) return;
+  openMenu.value = null;
 }
 
-function removeModelRow(index: number) {
-  if (form.models.length <= 1) {
-    return;
-  }
-  form.models.splice(index, 1);
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") openMenu.value = null;
 }
 
 watch(
-  () => nav.providerEditId.value,
+  () => [nav.providerEditId.value, nav.providerCreatePreset.value] as const,
   () => {
+    if (nav.currentView.value !== "provider-edit") return;
     void loadForm();
   },
 );
@@ -428,57 +695,125 @@ watch(
 onMounted(() => {
   void loadForm();
   void loadRegistry();
+  document.addEventListener("click", onDocumentClick);
+  document.addEventListener("keydown", onKeydown);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("click", onDocumentClick);
+  document.removeEventListener("keydown", onKeydown);
 });
 </script>
 
 <template>
-  <div class="provider-edit">
-    <div class="page-header">
-      <button class="btn btn-sm" type="button" @click="nav.closeProviderEdit()">← 返回列表</button>
+  <Teleport to="#app-topbar-main">
+    <div class="edit-bar-title">
+      <button class="btn btn-sm" type="button" @click="nav.closeProviderEdit()">
+        ← 返回
+      </button>
       <h2 class="page-title">{{ pageTitle }}</h2>
-      <span v-if="isEditing" class="edit-badge">ID: {{ nav.providerEditId.value?.slice(0, 8) }}…</span>
+      <span v-if="!loading" class="badge">{{ channelOrigin(form.channel_kind) }}</span>
     </div>
+  </Teleport>
+  <Teleport to="#app-topbar-actions">
+    <div class="edit-bar-actions">
+      <label class="enable-toggle">
+        <input v-model="form.enabled" type="checkbox" :disabled="loading" />
+        启用
+      </label>
+      <button
+        class="btn btn-sm"
+        type="button"
+        :title="PROBE_HINT"
+        :disabled="loading || testingForm || !form.enabled || !hasUsableApiKey || (!currentModels.length && !probeModel.trim())"
+        @click="testProviderForm"
+      >
+        {{ testingForm ? "测试中…" : "测试连通性" }}
+      </button>
+      <button
+        class="btn btn-sm btn-primary"
+        type="button"
+        :disabled="loading || saving || !dirty"
+        @click="saveProvider"
+      >
+        {{ saveLabel }}
+      </button>
+    </div>
+  </Teleport>
 
+  <div class="provider-edit">
     <div v-if="loading" class="empty">加载中…</div>
-
-    <div v-else class="edit-layout">
-      <!-- Connection Section -->
-      <section class="edit-section">
-        <div class="section-header">
-          <span class="section-icon section-icon-conn">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 1a4 4 0 0 1 4 4v2a4 4 0 0 1-8 0V5a4 4 0 0 1 4-4Z" stroke="currentColor" stroke-width="1.4"/><path d="M4.5 13.5h7M8 9v4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    <template v-else>
+      <section v-if="showProbe" class="panel">
+        <h3 class="panel-title">连通性</h3>
+        <p v-if="testingForm" class="quiet">正在探测活跃模型…</p>
+        <div v-if="formTestResult" class="probe-summary">
+          <span class="badge" :class="formTestResult.ok ? 'ok' : 'err'">
+            {{ formTestResult.ok ? "成功" : "失败" }}
           </span>
-          <div>
-            <div class="section-title">连接配置</div>
-            <div class="section-sub">设置 Provider 名称、协议与访问凭证</div>
-          </div>
+          <span>{{ formatTestSummary(formTestResult) }}</span>
         </div>
+        <div v-else-if="lastTestMeta.length" class="probe-summary">
+          <span class="badge">上次测试</span>
+          <span v-for="part in lastTestMeta" :key="part">{{ part }}</span>
+        </div>
+        <table v-if="formTestResult?.model_results?.length" class="probe-table">
+          <thead>
+            <tr>
+              <th>模型</th>
+              <th>结果</th>
+              <th>延迟</th>
+              <th>连接</th>
+              <th>TTFT</th>
+              <th>错误</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="row in formTestResult.model_results"
+              :key="`${row.model}-${row.probe_kind ?? 'x'}`"
+            >
+              <td>
+                <code :title="row.probe_url || row.probe_kind || row.model">{{
+                  row.model
+                }}</code>
+              </td>
+              <td :class="row.ok ? 'ok-text' : 'err-text'">
+                {{ row.ok ? "成功" : "失败" }}
+              </td>
+              <td>{{ formatDurationMs(row.latency_ms) }}</td>
+              <td>
+                {{
+                  row.upstream_connect_ms != null
+                    ? formatDurationMs(row.upstream_connect_ms)
+                    : "—"
+                }}
+              </td>
+              <td>
+                {{ row.ttft_ms != null ? formatDurationMs(row.ttft_ms) : "—" }}
+              </td>
+              <td class="probe-error">{{ row.error || "—" }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="quiet">{{ PROBE_HINT }}</p>
+      </section>
+
+      <ProviderAccount :kind="form.channel_kind" :source="accountSource" :has-key="hasUsableApiKey" />
+      <div class="connection-layout">
+      <section class="panel connection">
+        <h3 class="panel-title"><AppIcon name="link" />连接设置</h3>
         <div class="form-grid">
           <label>
             名称
             <input v-model="form.name" placeholder="例如：Anthropic 官方" />
           </label>
           <label>
-            协议类型
-            <div class="protocol-select-wrap">
-              <select v-model="form.protocol">
-                <option value="open_ai_compatible">OpenAI Chat Completions（/v1/chat/completions）</option>
-                <option value="openai_responses">OpenAI Responses（/v1/responses · Codex 推荐）</option>
-                <option value="anthropic_compatible">Anthropic Messages（/v1/messages）</option>
-              </select>
-              <span class="protocol-badge" :class="isAnthropicForm ? 'anthropic' : 'openai'">
-                {{
-                  isAnthropicForm
-                    ? "Anthropic"
-                    : form.protocol === "openai_responses"
-                      ? "Responses"
-                      : "Chat"
-                }}
-              </span>
-            </div>
+            协议
+            <AppSelect v-model="form.protocol" :options="protocolOptions" />
           </label>
           <label class="span-2">
-            Base URL
+            <span class="url-label">Base URL <code>{{ protocolHint }}</code></span>
             <input
               v-model="form.base_url"
               :placeholder="
@@ -490,1091 +825,709 @@ onMounted(() => {
           </label>
           <label class="span-2">
             API Key
-            <div class="key-input-wrap">
-              <input
-                v-model="form.api_key"
-                type="password"
-                :placeholder="
-                  form.id
-                    ? storedHasKey
-                      ? '已加密保存，留空则保留现有密钥'
-                      : '尚未配置，填写后保存'
-                    : '必填，保存后加密写入本地 Stronghold vault'
-                "
-              />
-              <span v-if="form.id && storedHasKey && !form.api_key" class="key-stored-badge">
-                <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.5 5 9l4.5-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                Stronghold 加密存储
-              </span>
-            </div>
+            <input
+              v-model="form.api_key"
+              type="password"
+              :placeholder="
+                form.id
+                  ? storedHasKey
+                    ? '已加密保存，留空则保留现有密钥'
+                    : '尚未配置，填写后保存'
+                  : '必填，保存后加密存储在本地'
+              "
+            />
+            <span
+              v-if="form.id && storedHasKey && !form.api_key"
+              class="key-stored"
+              >已加密保存</span
+            >
           </label>
           <label class="span-2">
-            代理地址（可选）
+            代理地址
             <input
               v-model="form.proxy_url"
               placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
             />
-            <span class="proxy-hint">支持 HTTP / SOCKS5 代理，留空则直连上游</span>
-          </label>
-          <label class="span-2 checkbox-row">
-            <input v-model="form.allow_passthrough" type="checkbox" />
-            优先用此渠道接收未映射的模型名
-          </label>
-          <div v-if="!isEditing" class="span-2 preset-row">
-            <button
-              v-for="preset in BUILTIN_PROVIDER_PRESETS"
-              :key="preset.id"
-              class="btn btn-sm"
-              type="button"
-              @click="applyBuiltinPreset(preset.id)"
+            <span class="field-hint"
+              >可选。支持 HTTP / SOCKS5，留空则直连上游</span
             >
-              快捷：{{ preset.label }}
-            </button>
-            <span class="proxy-hint">预填官方地址与渠道能力；仍可自由修改</span>
+          </label>
+          <button v-if="!showHeaderEditor" class="workbench-link add-header" type="button" @click="headerRows.push(['', ''])">
+            <AppIcon name="plus" :size="15" />添加请求头
+          </button>
+        </div>
+      </section>
+
+      <div v-if="showHeaderEditor || !currentModels.length" class="connection-extra">
+        <section v-if="showHeaderEditor" class="panel header-editor">
+          <div class="header-actions">
+            <h3 class="panel-title"><AppIcon name="terminal" />附加请求头</h3>
+            <button class="workbench-link" type="button" @click="headerRows.push(['', ''])"><AppIcon name="plus" :size="15" />添加请求头</button>
           </div>
-          <div class="span-2 sync-row">
+          <div v-if="headerRows.length" class="header-row labels" aria-hidden="true"><span>名称</span><span>值</span></div>
+          <div v-for="(row, i) in headerRows" :key="i" class="header-row">
+            <input v-model="row[0]" :aria-label="`请求头名称 ${i + 1}`" placeholder="名称，如 User-Agent" spellcheck="false" />
+            <input v-model="row[1]" :aria-label="`请求头值 ${i + 1}`" placeholder="值" spellcheck="false" />
+            <button class="remove-header" type="button" :aria-label="`移除请求头 ${i + 1}`" title="移除请求头" @click="headerRows.splice(i, 1)"><AppIcon name="close" :size="16" /></button>
+          </div>
+          <button v-if="canCompleteHeaders" class="workbench-link complete" type="button" @click="addOpenCodeHeaders">补全 OpenCode 请求头</button>
+          <p class="field-hint">请求头明文保存，请勿填写密钥。<template v-if="isOpenCode || !form.channel_kind"><code>{session_id}</code> 自动传递会话 ID，缺失时为本次请求生成。</template></p>
+        </section>
+        <section v-if="!currentModels.length" class="panel">
+          <h3 class="panel-title"><AppIcon name="pulse" />连通性测试</h3>
+          <label>测试模型
+            <input v-model="probeModel" placeholder="填写上游模型 ID，仅用于本次测试" />
+          </label>
+        </section>
+      </div>
+      </div>
+
+      <section class="panel">
+        <div class="section-head">
+          <h3 class="panel-title">
+            <AppIcon name="box" />关联模型
+            <span class="count">{{ boundModels.length }}</span>
+          </h3>
+        </div>
+        <p v-if="!form.id" class="quiet">
+          保存渠道后，可关联已有模型{{ supportsModelSync ? "或从上游同步" : "" }}。
+        </p>
+        <template v-else>
+          <p class="quiet">
+            可关联尚未绑定渠道的模型，并单独设置上游名称和单价。多账号路由请为每个账号创建不同的模型引用，再加入混合组。
+          </p>
+          <div class="toolbar">
+            <AppSelect
+              class="attach-select"
+              :model-value="null"
+              :options="attachOptions"
+              placeholder="添加已有模型"
+              size="small"
+              :disabled="mutating || !attachOptions.length"
+              @update:model-value="onAttachPick"
+            />
+            <div class="menu-root" data-menu-root>
+              <button
+                class="btn btn-sm"
+                type="button"
+                :disabled="mutating"
+                @click="toggleMenu(MORE_MENU)"
+              >
+                更多
+              </button>
+              <div v-if="openMenu === MORE_MENU" class="menu menu-left">
+                <div v-if="protocolTemplates.length" class="menu-label">
+                  从模板添加
+                </div>
+                <button
+                  v-for="template in protocolTemplates"
+                  :key="template.model_ref"
+                  class="menu-item"
+                  type="button"
+                  @click="addTemplate(template.model_ref, template.name)"
+                >
+                  {{ template.name }}
+                </button>
+                <div v-if="protocolTemplates.length" class="menu-divider" />
+                <button
+                  class="menu-item danger"
+                  type="button"
+                  :disabled="!outdatedModels.length"
+                  @click="deleteOutdatedHere"
+                >
+                  删除过时模型
+                </button>
+              </div>
+            </div>
             <button
-              class="btn btn-sm"
+              v-if="supportsModelSync"
+              class="btn btn-sm sync-btn"
               type="button"
-              :disabled="syncing || !hasUsableApiKey"
+              :disabled="syncing || mutating || !hasUsableApiKey"
+              title="使用已保存的 API Key 拉取上游模型"
               @click="syncModelsFromUpstream"
             >
               {{ syncing ? "同步中…" : "同步上游模型" }}
             </button>
-            <span v-if="!hasUsableApiKey" class="proxy-hint">填写 API Key 后可拉取模型 / 查询余额</span>
           </div>
-          <div
-            v-if="supportsBalance"
-            class="span-2 balance-panel"
-            :class="{
-              'has-result': Boolean(balanceInfo),
-              available: balanceInfo?.is_available === true,
-              unavailable: balanceInfo?.is_available === false,
-            }"
-          >
-            <div class="balance-panel-head">
-              <div>
-                <div class="balance-panel-title">账户余额</div>
-                <div class="balance-panel-sub">聚合展示渠道可用额度与分币种明细</div>
-              </div>
-              <button
-                class="btn btn-sm"
-                type="button"
-                :disabled="balanceLoading || !hasUsableApiKey"
-                @click="refreshBalance"
-              >
-                {{ balanceLoading ? "查询中…" : "查询余额" }}
-              </button>
-            </div>
-            <div v-if="balanceInfo" class="balance-panel-body">
-              <div
-                class="balance-status"
-                :class="balanceInfo.is_available ? 'ok' : 'warn'"
-              >
-                {{ balanceInfo.is_available ? "余额充足，可调用 API" : "余额不足或不可用" }}
-              </div>
-              <div v-if="balanceInfo.balances.length" class="balance-currencies">
-                <div
-                  v-for="b in balanceInfo.balances"
-                  :key="b.currency"
-                  class="balance-currency"
-                >
-                  <div class="balance-currency-code">{{ b.currency }}</div>
-                  <div class="balance-currency-total">{{ b.total_balance }}</div>
-                  <div class="balance-currency-meta">
-                    <span v-if="b.granted_balance">赠送 {{ b.granted_balance }}</span>
-                    <span v-if="b.topped_up_balance">充值 {{ b.topped_up_balance }}</span>
+          <p v-if="currentModels.length" class="quiet">连通性测试只探测活跃模型。</p>
+
+          <div class="group-label">活跃</div>
+          <p v-if="!currentModels.length" class="quiet">
+            暂无活跃模型，可在上方填写测试模型 ID 进行临时探测。
+          </p>
+          <div v-else class="card-list">
+            <article
+              v-for="model in currentModels"
+              :key="model.model_ref"
+              class="model-card"
+              :class="{ dirty: isBindingDirty(model.model_ref) }"
+            >
+              <div class="model-card-head">
+                <div class="model-card-name">
+                  <span>{{ model.name }}</span>
+                  <code v-if="model.model_ref !== model.name">{{
+                    model.model_ref
+                  }}</code>
+                  <span v-if="isBindingDirty(model.model_ref)" class="unsaved"
+                    >未保存</span
+                  >
+                </div>
+                <div class="model-card-actions">
+                  <button
+                    class="btn btn-sm btn-text"
+                    type="button"
+                    @click="nav.openModelRegistryEdit(model.model_ref)"
+                  >
+                    编辑模型
+                  </button>
+                  <div class="menu-root" data-menu-root>
+                    <button
+                      class="btn btn-sm more-btn"
+                      type="button"
+                      aria-label="更多操作"
+                      :disabled="mutating"
+                      @click="toggleMenu(cardMenuId(model.model_ref))"
+                    >
+                      ···
+                    </button>
+                    <div
+                      v-if="openMenu === cardMenuId(model.model_ref)"
+                      class="menu"
+                    >
+                      <button
+                        class="menu-item"
+                        type="button"
+                        @click="setLifecycle(model, 'outdated')"
+                      >
+                        标为过时
+                      </button>
+                      <button
+                        class="menu-item danger"
+                        type="button"
+                        @click="unbindModel(model)"
+                      >
+                        解除绑定
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
-              <div v-else class="balance-empty-detail">上游未返回分币种明细</div>
-            </div>
-            <div v-else class="balance-panel-placeholder">
-              {{ hasUsableApiKey ? "点击「查询余额」拉取账户信息" : "填写 API Key 后可查询" }}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 统一模型库存（OpenAI / Anthropic 相同） -->
-      <section class="edit-section inventory-section">
-        <div class="section-header inventory-header">
-          <span class="section-icon" :class="isAnthropicForm ? 'section-icon-anthropic' : 'section-icon-openai'">
-            <svg v-if="isAnthropicForm" width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M5 7h6M5 10h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-            <svg v-else width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/><path d="M8 4v4l3 2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </span>
-          <div class="inventory-header-text">
-            <div class="inventory-title-row">
-              <div class="section-title">模型库存</div>
-              <span class="inventory-count">{{ form.models.length }}</span>
-            </div>
-            <div class="section-sub">
-              挂载上游模型；勾选发布后进入公开目录。
-              <template v-if="isAnthropicForm">
-                Claude 发现别名仅用于
-                <code>/anthropic/v1/models</code>
-                投影，不是 Provider 分层。
-              </template>
-            </div>
-          </div>
-          <div class="inventory-actions">
-            <button class="btn btn-sm btn-accent-ghost" type="button" @click="addModelRow">
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M7 3v8M3 7h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-              添加
-            </button>
-            <button
-              class="btn btn-sm"
-              type="button"
-              :disabled="unpublishedCount === 0"
-              @click="publishAllModels"
-            >
-              全部发布{{ unpublishedCount > 0 ? `（${unpublishedCount}）` : "" }}
-            </button>
-          </div>
-        </div>
-
-        <div class="model-card-stack">
-          <article
-            v-for="(model, index) in form.models"
-            :key="index"
-            class="model-card"
-            :class="{ 'is-published': model.published !== false, 'is-draft': model.published === false }"
-          >
-            <div class="model-card-toolbar">
-              <div class="model-card-identity">
-                <span class="model-card-ord">{{ String(index + 1).padStart(2, "0") }}</span>
-                <code class="model-card-ref" :title="model.registry_id || undefined">
-                  {{ model.registry_id.trim() || "未命名模型" }}
-                </code>
-                <span class="pub-pill" :class="model.published !== false ? 'on' : 'off'">
-                  {{ model.published !== false ? "已发布" : "未发布" }}
-                </span>
+              <div v-if="drafts[model.model_ref]" class="model-card-body">
+                <details class="overrides">
+                  <summary>上游名和单价</summary>
+                  <div class="model-fields">
+                    <label>
+                      上游名
+                      <input
+                        v-model="drafts[model.model_ref].upstream_model"
+                        placeholder="留空使用模型名称"
+                      />
+                    </label>
+                    <label>
+                      输入单价
+                      <input
+                        v-model="drafts[model.model_ref].input"
+                        type="number"
+                        min="0"
+                        step="0.001"
+                        placeholder="留空用模型定价"
+                      />
+                    </label>
+                    <label>
+                      输出单价
+                      <input
+                        v-model="drafts[model.model_ref].output"
+                        type="number"
+                        min="0"
+                        step="0.001"
+                        placeholder="留空用模型定价"
+                      />
+                    </label>
+                  </div>
+                </details>
               </div>
-              <div class="model-card-toolbar-actions">
-                <label class="publish-switch" :class="{ active: model.published !== false }">
-                  <input v-model="model.published" type="checkbox" />
-                  <span class="publish-switch-track" aria-hidden="true" />
-                  <span class="publish-switch-label">对外发布</span>
-                </label>
-                <button
-                  class="model-card-remove"
-                  type="button"
-                  title="删除模型"
-                  aria-label="删除模型"
-                  :disabled="form.models.length <= 1"
-                  @click="removeModelRow(index)"
-                >
-                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                </button>
-              </div>
-            </div>
+            </article>
+          </div>
 
-            <div class="model-card-body">
-              <div class="model-id-grid">
-                <label>
-                  模型引用键
-                  <input v-model="model.registry_id" placeholder="model_ref / 上游模型 ID" />
-                </label>
-                <label>
-                  从注册表选择
-                  <select
-                    :value="model.registry_id ?? ''"
-                    @change="applyRegistryToModel(index, ($event.target as HTMLSelectElement).value)"
-                  >
-                    <option value="">— 手动配置 —</option>
-                    <option
-                      v-for="def in registryOptions"
-                      :key="def.model_ref"
-                      :value="def.model_ref"
+          <details v-if="outdatedModels.length" class="fold">
+            <summary>过时 {{ outdatedModels.length }}</summary>
+            <div class="card-list">
+              <article
+                v-for="model in outdatedModels"
+                :key="model.model_ref"
+                class="model-card"
+              >
+                <div class="model-card-head">
+                  <div class="model-card-name">
+                    <span>{{ model.name }}</span>
+                    <code v-if="model.model_ref !== model.name">{{
+                      model.model_ref
+                    }}</code>
+                    <span v-if="isBindingDirty(model.model_ref)" class="unsaved"
+                      >未保存</span
                     >
-                      {{ def.name }}
-                    </option>
-                  </select>
-                </label>
-              </div>
-
-              <div class="model-meta-grid" :class="{ 'has-tier': isAnthropicForm }">
-                <label v-if="isAnthropicForm">
-                  Claude 发现别名
-                  <select
-                    :value="model.tier ?? ''"
-                    @change="setModelTier(index, ($event.target as HTMLSelectElement).value)"
-                  >
-                    <option value="">无（仅公开 registry_id）</option>
-                    <option v-for="tier in CLAUDE_TIER_ORDER" :key="tier" :value="tier">
-                      {{ CLAUDE_TIER_DEFS[tier].label }} → {{ CLAUDE_TIER_DEFS[tier].aliases[0] }}
-                    </option>
-                  </select>
-                </label>
-                <label>
-                  上下文窗口
-                  <input
-                    :value="modelContextDisplay(index)"
-                    type="text"
-                    placeholder="留空继承注册表 · 如 200K、1M"
-                    @input="setModelContext(index, ($event.target as HTMLInputElement).value)"
-                  />
-                </label>
-              </div>
-
-              <div class="pricing-block">
-                <div class="pricing-block-label">单价 · USD / 1M tokens</div>
-                <div class="pricing-grid">
-                  <label>
-                    输入
-                    <input
-                      v-model.number="model.pricing!.input_per_million"
-                      type="number"
-                      min="0"
-                      step="0.001"
-                    />
-                  </label>
-                  <label>
-                    输出
-                    <input
-                      v-model.number="model.pricing!.output_per_million"
-                      type="number"
-                      min="0"
-                      step="0.001"
-                    />
-                  </label>
-                  <label>
-                    缓存读
-                    <input
-                      v-model.number="model.pricing!.cache_read_per_million"
-                      type="number"
-                      min="0"
-                      step="0.001"
-                    />
-                  </label>
-                  <label>
-                    缓存写
-                    <input
-                      v-model.number="model.pricing!.cache_write_per_million"
-                      type="number"
-                      min="0"
-                      step="0.001"
-                    />
-                  </label>
+                  </div>
+                  <div class="model-card-actions">
+                    <button
+                      class="btn btn-sm btn-text"
+                      type="button"
+                      @click="nav.openModelRegistryEdit(model.model_ref)"
+                    >
+                      编辑模型
+                    </button>
+                    <div class="menu-root" data-menu-root>
+                      <button
+                        class="btn btn-sm more-btn"
+                        type="button"
+                        aria-label="更多操作"
+                        :disabled="mutating"
+                        @click="toggleMenu(cardMenuId(model.model_ref))"
+                      >
+                        ···
+                      </button>
+                      <div
+                        v-if="openMenu === cardMenuId(model.model_ref)"
+                        class="menu"
+                      >
+                        <button
+                          class="menu-item"
+                          type="button"
+                          @click="setLifecycle(model, 'current')"
+                        >
+                          标为活跃
+                        </button>
+                        <button
+                          class="menu-item danger"
+                          type="button"
+                          @click="unbindModel(model)"
+                        >
+                          解除绑定
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
-              </div>
+                <div v-if="drafts[model.model_ref]" class="model-card-body">
+                  <details class="overrides">
+                    <summary>上游名和单价</summary>
+                    <div class="model-fields">
+                      <label>
+                        上游名
+                        <input
+                          v-model="drafts[model.model_ref].upstream_model"
+                          placeholder="留空使用模型名称"
+                        />
+                      </label>
+                      <label>
+                        输入单价
+                        <input
+                          v-model="drafts[model.model_ref].input"
+                          type="number"
+                          min="0"
+                          step="0.001"
+                        />
+                      </label>
+                      <label>
+                        输出单价
+                        <input
+                          v-model="drafts[model.model_ref].output"
+                          type="number"
+                          min="0"
+                          step="0.001"
+                        />
+                      </label>
+                    </div>
+                  </details>
+                </div>
+              </article>
             </div>
-          </article>
-        </div>
-
-        <p class="pricing-hint">
-          未填单价的模型，用量花费会显示为「部分未知」。
-        </p>
+          </details>
+        </template>
       </section>
-
-      <!-- Test & Save Section -->
-      <section class="edit-section edit-section-footer">
-        <label class="checkbox-row">
-          <input v-model="form.enabled" type="checkbox" />
-          <span class="checkbox-label">启用此 Provider</span>
-        </label>
-
-        <div class="provider-test-panel">
-          <div class="btn-row">
-            <button
-              class="btn btn-sm btn-accent-ghost"
-              type="button"
-              :disabled="testingForm"
-              @click="testProviderForm"
-            >
-              <svg v-if="!testingForm" width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M7 1v6l4 2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="7" r="6" stroke="currentColor" stroke-width="1.4"/></svg>
-              <span v-if="testingForm" class="spinner"></span>
-              {{ testingForm ? "测试中…" : "测试连通性" }}
-            </button>
-          </div>
-          <div
-            v-if="formTestResult"
-            class="provider-test-result"
-            :class="formTestResult.ok ? 'ok' : 'err'"
-          >
-            <span class="provider-test-status">{{ formTestResult.ok ? "成功" : "失败" }}</span>
-            <span>{{ formatTestSummary(formTestResult) }}</span>
-          </div>
-          <div v-if="formTestResult?.model_results?.length" class="model-test-results">
-            <div v-for="mr in formTestResult.model_results" :key="`${mr.model}-${mr.probe_kind ?? 'x'}`" class="model-test-row" :class="mr.ok ? 'ok' : 'err'">
-              <span class="model-test-status">{{ mr.ok ? "✓" : "✗" }}</span>
-              <code class="model-test-name">{{ mr.model }}</code>
-              <span class="model-test-latency">{{ formatDurationMs(mr.latency_ms) }}</span>
-              <span v-if="mr.probe_kind" class="model-test-detail">{{ mr.probe_kind }}</span>
-              <span v-if="mr.upstream_connect_ms != null" class="model-test-detail">连接 {{ formatDurationMs(mr.upstream_connect_ms) }}</span>
-              <span v-if="mr.ttft_ms != null" class="model-test-detail">TTFT {{ formatDurationMs(mr.ttft_ms) }}</span>
-              <code v-if="mr.probe_url" class="model-test-url" :title="mr.probe_url">{{ mr.probe_url }}</code>
-              <span v-if="mr.error" class="model-test-error">{{ mr.error }}</span>
-            </div>
-          </div>
-          <p v-if="lastTestLog" class="last-test-info">{{ formatLastTestInfo(lastTestLog) }}</p>
-          <p v-if="formNotice" class="provider-test-hint err-text">{{ formNotice }}</p>
-          <p v-else class="provider-test-hint">
-            保存前按所选协议探测唯一上游线缆：Chat → /v1/chat/completions，Responses → /v1/responses，Anthropic → /v1/messages。结果会显示实际 URL。编辑已有 Provider 时若 API Key 留空，将使用 Stronghold 中已保存的密钥。
-          </p>
-        </div>
-
-        <div class="btn-row save-row">
-          <button class="btn btn-primary btn-save" :disabled="saving" @click="saveProvider">
-            {{ saving ? "保存中…" : "保存" }}
-          </button>
-          <button class="btn" type="button" @click="nav.closeProviderEdit()">取消</button>
-        </div>
-      </section>
-    </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
-.provider-edit {
+.connection-layout { display: grid; grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.connection-extra { min-width: 0; }
+.connection:only-child { grid-column: 1 / -1; }
+.add-header { justify-self: start; }
+.connection-layout .form-grid { align-items: start; gap: 15px; }
+.connection-layout label { min-width: 0; }
+.connection-layout input { min-width: 0; width: 100%; height: 35px; }
+.connection-layout .field-hint { margin: 0; }
+.url-label, .header-actions { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
+.url-label code { font-size: 11px; color: var(--text-muted); }
+.panel-title { display: flex; align-items: center; gap: 8px; }
+.panel-title svg { color: var(--accent); }
+.header-actions .panel-title { margin: 0; }
+.header-editor, .header-row { display: grid; gap: 8px; min-width: 0; }
+.header-editor { container-type: inline-size; }
+.header-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) 28px; align-items: center; }
+.header-row input { font: 12px var(--mono); padding-inline: 8px; }
+.labels { margin-top: 6px; color: var(--text-muted); font-size: 12px; }
+.complete { justify-self: start; margin-block: 5px; }
+.remove-header { display: grid; place-items: center; height: 30px; background: none; color: var(--text-muted); border: 0; border-radius: 5px; }
+.remove-header:hover { background: var(--rose-soft); color: var(--rose); }
+@container (max-width: 370px) {
+  .header-row { grid-template-columns: minmax(0, 1fr) 28px; }
+  .header-row input:first-child { grid-column: 1 / -1; }
+  .labels { display: none; }
+}
+@container editor (max-width: 880px) {
+  .connection-layout { grid-template-columns: minmax(0, 1fr); }
+}
+.edit-bar-title,
+.edit-bar-actions {
   display: flex;
-  flex-direction: column;
-  gap: 0;
-}
-
-.edit-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-/* Section cards */
-.edit-section {
-  background: var(--bg-panel);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 24px;
-  box-shadow: var(--shadow-sm);
-  position: relative;
-  overflow: hidden;
-}
-
-.edit-section::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto;
-  height: 3px;
-  background: var(--gradient-brand);
-  opacity: 0.5;
-}
-
-.edit-section-footer {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-}
-
-.edit-section-footer::before {
-  height: 3px;
-  background: linear-gradient(
-    90deg,
-    var(--accent-muted) 0%,
-    var(--violet) 40%,
-    var(--cyan) 100%
-  );
-  opacity: 0.45;
-}
-
-/* Section header */
-.section-header {
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-  margin-bottom: 20px;
-}
-
-.section-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
-
-.section-icon-conn {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
-}
-
-.section-icon-anthropic {
-  background: var(--violet);
-  color: #fff;
-  border: 1px solid color-mix(in srgb, var(--violet) 30%, transparent);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--violet) 20%, transparent);
-}
-
-.section-icon-openai {
-  background: var(--cyan);
-  color: #000;
-  border: 1px solid color-mix(in srgb, var(--cyan) 30%, transparent);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--cyan) 20%, transparent);
-}
-
-.section-title {
-  font-size: 0.95rem;
-  font-weight: 700;
-  color: var(--text);
-  letter-spacing: -0.01em;
-}
-
-.section-sub {
-  font-size: 0.8rem;
-  color: var(--text-dim);
-  margin-top: 2px;
-  line-height: 1.45;
-}
-
-/* Edit badge */
-.edit-badge {
-  font-family: var(--mono);
-  font-size: 0.72rem;
-  color: var(--text-dim);
-  background: var(--bg-hover);
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-  padding: 2px 10px;
-  margin-left: auto;
-}
-
-/* Protocol badge */
-.protocol-select-wrap {
-  position: relative;
-  display: grid;
-  gap: 8px;
-}
-
-.protocol-badge {
-  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 0.72rem;
+  gap: 8px;
+  min-width: 0;
+}
+
+.edit-bar-title .page-title {
+  margin: 0;
+  font-size: 0.975rem;
   font-weight: 600;
-  padding: 3px 10px;
-  border-radius: 999px;
-  width: fit-content;
+  white-space: nowrap;
 }
 
-.protocol-badge.anthropic {
-  background: color-mix(in srgb, var(--violet) 14%, transparent);
-  color: var(--violet);
-  border: 1px solid color-mix(in srgb, var(--violet) 30%, var(--border));
-}
-
-.protocol-badge.openai {
-  background: color-mix(in srgb, var(--cyan) 12%, transparent);
-  color: var(--cyan);
-  border: 1px solid color-mix(in srgb, var(--cyan) 30%, var(--border));
-}
-
-/* Key input */
-.key-input-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.key-input-wrap input {
-  width: 100%;
-}
-
-.key-stored-badge {
+.enable-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 0.78rem;
-  color: var(--green);
-  background: var(--green-soft);
-  border: 1px solid color-mix(in srgb, var(--green) 25%, var(--border));
-  border-radius: 999px;
-  padding: 4px 12px;
-  width: fit-content;
+  gap: 6px;
+  margin: 0;
+  color: var(--text);
+  font-size: 0.82rem;
+  white-space: nowrap;
 }
 
-.proxy-hint {
-  font-size: 0.75rem;
-  color: var(--text-dim);
-  margin-top: 4px;
+.enable-toggle input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+  box-shadow: none;
 }
 
-.sync-row {
+.provider-edit {
+  container: editor / inline-size;
+  gap: 16px;
+  width: 100%;
+  max-width: 1280px;
+  margin-inline: auto;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+}
+
+.provider-edit > .panel { margin-top: 0; }
+.provider-edit > .panel:has(.probe-table) { overflow-x: auto; }
+.section-head {
+  display: flex;
   align-items: center;
-  gap: 10px;
-}
-
-.balance-panel {
-  display: grid;
-  gap: 14px;
-  padding: 16px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border-subtle);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--cyan) 6%, var(--bg)) 0%, var(--bg) 100%);
-}
-
-.balance-panel.has-result.available {
-  border-color: color-mix(in srgb, var(--green) 28%, var(--border));
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--green) 8%, var(--bg)) 0%, var(--bg) 100%);
-}
-
-.balance-panel.has-result.unavailable {
-  border-color: color-mix(in srgb, var(--amber) 30%, var(--border));
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--amber) 8%, var(--bg)) 0%, var(--bg) 100%);
-}
-
-.balance-panel-head {
-  display: flex;
-  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
 }
 
-.balance-panel-title {
-  font-size: 0.9rem;
-  font-weight: 650;
-  color: var(--text);
+.section-head .panel-title,
+.panel > .panel-title {
+  margin-bottom: 12px;
 }
 
-.balance-panel-sub {
-  margin-top: 2px;
-  font-size: 0.75rem;
-  color: var(--text-dim);
-  line-height: 1.4;
+.section-head .panel-title {
+  margin-bottom: 0;
 }
 
-.balance-panel-body {
-  display: grid;
-  gap: 12px;
-}
-
-.balance-status {
-  display: inline-flex;
-  align-items: center;
-  width: fit-content;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 0.75rem;
-  font-weight: 600;
-}
-
-.balance-status.ok {
-  color: var(--green);
-  background: var(--green-soft);
-  border: 1px solid color-mix(in srgb, var(--green) 28%, var(--border));
-}
-
-.balance-status.warn {
-  color: var(--amber);
-  background: var(--amber-soft);
-  border: 1px solid color-mix(in srgb, var(--amber) 28%, var(--border));
-}
-
-.balance-currencies {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 10px;
-}
-
-.balance-currency {
-  display: grid;
-  gap: 4px;
-  padding: 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--bg-elevated) 72%, transparent);
-}
-
-.balance-currency-code {
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-}
-
-.balance-currency-total {
+.count {
+  margin-left: 6px;
   font-family: var(--mono);
-  font-size: 1.15rem;
-  font-weight: 650;
-  color: var(--text);
-  letter-spacing: -0.02em;
-}
-
-.balance-currency-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 0.72rem;
-  color: var(--text-dim);
-}
-
-.balance-panel-placeholder,
-.balance-empty-detail {
-  font-size: 0.8rem;
-  color: var(--text-dim);
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px dashed var(--border-subtle);
-  background: color-mix(in srgb, var(--bg-elevated) 50%, transparent);
-}
-
-/* Pricing */
-.pricing-block {
-  display: grid;
-  gap: 10px;
-  margin-top: 4px;
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--bg-elevated) 55%, transparent);
-}
-
-.pricing-block-label {
-  font-size: 0.72rem;
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-dim);
 }
 
-.pricing-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.pricing-grid label {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 0.78rem;
-  color: var(--text-dim);
-  font-weight: 500;
-}
-
-.pricing-grid input {
-  width: 100%;
-  font-family: var(--mono);
-  font-size: 0.84rem;
-}
-
-.pricing-hint {
-  margin: 14px 0 0;
+.field-hint,
+.quiet {
   color: var(--text-dim);
   font-size: 0.78rem;
   line-height: 1.5;
-  padding: 10px 14px;
-  background: var(--bg);
-  border-radius: var(--radius-sm);
-  border: 1px dashed var(--border-subtle);
 }
 
-/* Inventory section */
-.inventory-header {
-  align-items: flex-start;
-  margin-bottom: 16px;
+.quiet {
+  margin: 10px 0 0;
 }
 
-.inventory-header-text {
-  flex: 1;
-  min-width: 0;
+.field-hint {
+  margin-top: 4px;
 }
 
-.inventory-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.inventory-count {
-  font-family: var(--mono);
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--text-dim);
-  background: var(--bg-hover);
-  border: 1px solid var(--border-subtle);
+.key-stored {
+  width: fit-content;
+  margin-top: 6px;
+  padding: 2px 8px;
   border-radius: 999px;
-  padding: 1px 8px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: 0.75rem;
 }
 
-.inventory-actions {
+.toolbar {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  margin-left: auto;
-  flex-shrink: 0;
+  margin-top: 12px;
 }
 
-.inventory-section .section-sub code {
-  font-family: var(--mono);
-  font-size: 0.76em;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--bg-hover);
+.attach-select {
+  width: 220px;
+  flex: 0 0 220px;
+}
+
+.model-card-body {
+  padding-bottom: 8px;
+}
+
+.overrides {
+  margin: 0 12px 8px;
+}
+
+.overrides summary {
+  width: fit-content;
   color: var(--text-muted);
+  font-size: 0.75rem;
+  cursor: pointer;
 }
 
-.model-card-stack {
+.overrides .model-fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 8px 0 0;
+}
+
+.sync-btn {
+  margin-left: auto;
+}
+
+.group-label {
+  margin: 16px 0 8px;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.card-list {
   display: grid;
-  gap: 10px;
+  gap: 8px;
 }
 
 .model-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: var(--bg);
-  padding: 0;
-  overflow: hidden;
-  transition:
-    border-color var(--transition),
-    box-shadow var(--transition);
 }
 
-.model-card.is-published {
-  border-color: color-mix(in srgb, var(--green) 22%, var(--border-subtle));
+.model-card.dirty {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
 }
 
-.model-card.is-draft {
-  border-color: color-mix(in srgb, var(--amber) 18%, var(--border-subtle));
-}
-
-.model-card:hover {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
-  box-shadow: 0 2px 12px color-mix(in srgb, var(--accent) 8%, transparent);
-}
-
-.model-card-toolbar {
+.model-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
+  padding: 8px 12px;
 }
 
-.model-card.is-published .model-card-toolbar {
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--green) 7%, transparent) 0%,
-    color-mix(in srgb, var(--bg-elevated) 70%, transparent) 48%
-  );
-}
-
-.model-card.is-draft .model-card-toolbar {
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--amber) 7%, transparent) 0%,
-    color-mix(in srgb, var(--bg-elevated) 70%, transparent) 48%
-  );
-}
-
-.model-card-identity {
+.model-card-name {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex: 1;
-}
-
-.model-card-ord {
-  font-family: var(--mono);
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--text-dim);
-  letter-spacing: 0.02em;
-  flex-shrink: 0;
-}
-
-.model-card-ref {
-  font-family: var(--mono);
-  font-size: 0.84rem;
-  font-weight: 550;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.pub-pill {
-  flex-shrink: 0;
-  font-size: 0.7rem;
-  font-weight: 650;
-  letter-spacing: 0.02em;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid;
-}
-
-.pub-pill.on {
-  color: var(--green);
-  background: var(--green-soft);
-  border-color: color-mix(in srgb, var(--green) 28%, var(--border));
-}
-
-.pub-pill.off {
-  color: var(--amber);
-  background: var(--amber-soft);
-  border-color: color-mix(in srgb, var(--amber) 28%, var(--border));
-}
-
-.model-card-toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.publish-switch {
-  position: relative;
-  display: inline-flex;
   align-items: center;
   gap: 8px;
-  cursor: pointer;
-  user-select: none;
-  margin: 0;
-}
-
-.publish-switch input {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  margin: 0;
-  cursor: pointer;
-}
-
-.publish-switch-track {
-  position: relative;
-  width: 32px;
-  height: 18px;
-  border-radius: 999px;
-  background: var(--bg-hover);
-  border: 1px solid var(--border);
-  flex-shrink: 0;
-  transition:
-    background var(--transition),
-    border-color var(--transition);
-}
-
-.publish-switch-track::after {
-  content: "";
-  position: absolute;
-  top: 1px;
-  left: 1px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--text-muted);
-  transition:
-    transform var(--transition),
-    background var(--transition);
-}
-
-.publish-switch.active .publish-switch-track,
-.publish-switch:has(input:checked) .publish-switch-track {
-  background: color-mix(in srgb, var(--green) 28%, var(--bg));
-  border-color: color-mix(in srgb, var(--green) 45%, var(--border));
-}
-
-.publish-switch.active .publish-switch-track::after,
-.publish-switch:has(input:checked) .publish-switch-track::after {
-  transform: translateX(14px);
-  background: var(--green);
-}
-
-.publish-switch-label {
-  font-size: 0.78rem;
-  font-weight: 550;
-  color: var(--text-muted);
-}
-
-.publish-switch.active .publish-switch-label,
-.publish-switch:has(input:checked) .publish-switch-label {
-  color: var(--green);
-}
-
-.model-card-body {
-  display: grid;
-  gap: 14px;
-  padding: 14px 16px 16px;
   min-width: 0;
+  color: var(--text);
+  font-size: 0.86rem;
+  font-weight: 600;
 }
 
-.model-id-grid,
-.model-meta-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.model-meta-grid:not(.has-tier) {
-  grid-template-columns: minmax(0, 1fr);
-  max-width: 320px;
-}
-
-.model-id-grid label,
-.model-meta-grid label {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 0.8rem;
-  color: var(--text-dim);
+.model-card-name code,
+.probe-table code {
+  font-family: var(--mono);
+  font-size: 0.75rem;
   font-weight: 500;
-}
-
-.model-id-grid input,
-.model-id-grid select,
-.model-meta-grid input,
-.model-meta-grid select {
-  width: 100%;
-}
-
-.model-card-remove {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border-radius: var(--radius-sm);
-  border: 1px solid transparent;
-  background: transparent;
   color: var(--text-dim);
-  transition:
-    color var(--transition),
-    background var(--transition),
-    border-color var(--transition);
 }
 
-.model-card-remove:hover:not(:disabled) {
+.model-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.unsaved {
+  color: var(--amber);
+  font-size: 0.72rem;
+  font-weight: 650;
+}
+
+.model-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 12px 12px;
+}
+
+.model-fields label {
+  font-size: 0.75rem;
+}
+
+.btn-text {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+  box-shadow: none;
+}
+
+.btn-text:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--accent);
+  box-shadow: none;
+}
+
+.more-btn {
+  min-width: 32px;
+  padding-inline: 8px;
+  color: var(--text-muted);
+  letter-spacing: 0.08em;
+}
+
+.menu-root {
+  position: relative;
+}
+
+.menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  min-width: 168px;
+  padding: 4px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow);
+}
+
+.menu-left {
+  right: auto;
+  left: 0;
+  min-width: 200px;
+}
+
+.menu-label {
+  padding: 6px 12px 4px;
+  color: var(--text-dim);
+  font-size: 0.72rem;
+}
+
+.menu-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border-subtle);
+}
+
+.menu-item {
+  display: block;
+  width: 100%;
+  padding: 7px 12px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: 0.82rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-item:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.menu-item.danger {
   color: var(--rose);
-  background: var(--rose-soft);
-  border-color: color-mix(in srgb, var(--rose) 20%, transparent);
 }
 
-.model-card-remove:disabled {
-  opacity: 0.35;
+.menu-item:disabled {
+  opacity: 0.4;
   cursor: not-allowed;
 }
 
-/* Ghost button */
-.btn-ghost {
-  background: transparent;
-  border-color: transparent;
-  color: var(--text-dim);
+.fold {
+  margin-top: 12px;
 }
 
-.btn-ghost:hover:not(:disabled) {
+.fold summary {
+  width: fit-content;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.probe-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.probe-table {
+  margin-bottom: 8px;
+}
+
+.probe-table .ok-text {
+  color: var(--green);
+  font-weight: 650;
+}
+
+.probe-table .err-text,
+.probe-error {
   color: var(--rose);
-  background: var(--rose-soft);
-  border-color: transparent;
 }
 
-/* Accent ghost button */
-.btn-accent-ghost {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 25%, var(--border));
-  color: var(--accent);
-}
-
-.btn-accent-ghost:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 18%, var(--bg-elevated));
-  border-color: var(--accent);
-}
-
-.btn-row .btn-sm:hover:not(:disabled) {
-  background: var(--bg-elevated);
-  border-color: var(--border);
-}
-
-/* Checkbox */
-.checkbox-label {
-  font-size: 0.88rem;
-  color: var(--text);
-  font-weight: 500;
-}
-
-/* Save row */
-.save-row {
-  justify-content: flex-end;
-  margin-top: 20px;
-  padding-top: 20px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.btn-save {
-  min-width: 120px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-/* Spinner */
-.spinner {
-  display: inline-block;
-  width: 14px;
-  height: 14px;
-  border: 2px solid var(--accent-soft);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.6s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+.probe-error {
+  max-width: 280px;
+  white-space: normal;
 }
 
 @media (max-width: 860px) {
-  .inventory-header {
-    flex-wrap: wrap;
+  .model-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .inventory-actions {
-    width: 100%;
+  .sync-btn {
     margin-left: 0;
-    padding-left: 50px;
   }
 }
 
 @media (max-width: 700px) {
-  .edit-section {
-    padding: 16px;
-  }
-
-  .pricing-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .model-id-grid,
-  .model-meta-grid,
-  .model-meta-grid.has-tier {
+  .provider-edit :deep(.form-grid) {
     grid-template-columns: 1fr;
-    max-width: none;
   }
 
-  .model-card-toolbar {
-    flex-wrap: wrap;
+  .provider-edit :deep(.span-2) {
+    grid-column: auto;
+  }
+
+  .model-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .model-card-head {
     align-items: flex-start;
-  }
-
-  .model-card-toolbar-actions {
-    width: 100%;
-    justify-content: space-between;
-  }
-
-  .inventory-actions {
-    padding-left: 0;
-  }
-
-  .publish-switch-label {
-    display: none;
   }
 }
 </style>

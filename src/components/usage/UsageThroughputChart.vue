@@ -13,16 +13,29 @@ const props = withDefaults(
   { emptyText: "暂无数据" },
 );
 
-const { dualLinePair } = useChartTheme();
+const { series } = useChartTheme();
 const rows = computed(() => [...props.items].reverse());
+
+function inputTokens(row: DailyUsage) {
+  return row.input_tokens;
+}
+
+function cacheWrite(row: DailyUsage) {
+  return row.cache_write_tokens ?? 0;
+}
+
+function outputTokens(row: DailyUsage) {
+  return row.output_tokens;
+}
 
 const option = computed(() => {
   if (!rows.value.length) return {};
   const dates = rows.value.map((r) => r.date);
-  const requests = dualLinePair.value.cool;
-  const tokens = dualLinePair.value.warm;
+  const requests = series.value.requests;
+  const up = series.value.input;
+  const down = series.value.output;
   return {
-    color: [requests, tokens],
+    color: [requests, up, down],
     legend: {
       show: true,
       top: 0,
@@ -30,16 +43,23 @@ const option = computed(() => {
       itemHeight: 8,
       textStyle: { fontSize: 12 },
     },
-    grid: { top: 28, right: 48, bottom: 28, left: 48 },
+    grid: { top: 28, right: 52, bottom: 28, left: 48 },
     tooltip: {
       trigger: "axis",
       formatter(params: any[]) {
         const date = params[0]?.axisValue ?? "";
+        const row = rows.value.find((item) => item.date === date);
         const lines = params.map((p: any) => {
-          const val =
-            p.seriesName === "Token" ? formatTokens(p.value) : p.value;
+          const val = p.seriesName === "请求数" ? p.value : formatTokens(p.value);
           return `${p.marker} ${p.seriesName}: ${val}`;
         });
+        if (row && cacheWrite(row) > 0) {
+          lines.push(`缓存写: ${formatTokens(cacheWrite(row))}`);
+        }
+        const cacheRead = row?.cache_read_tokens ?? 0;
+        if (cacheRead > 0) {
+          lines.push(`缓存读: ${formatTokens(cacheRead)}（命中后不再上传）`);
+        }
         return `${date}<br/>${lines.join("<br/>")}`;
       },
     },
@@ -68,9 +88,8 @@ const option = computed(() => {
       {
         type: "value",
         name: "Token",
-        nameTextStyle: { color: tokens, fontSize: 10 },
+        nameTextStyle: { fontSize: 10 },
         axisLabel: {
-          color: tokens,
           formatter: (v: number) => formatTokens(v),
         },
         splitLine: { show: false },
@@ -86,20 +105,31 @@ const option = computed(() => {
         symbolSize: 6,
         itemStyle: { color: requests },
         lineStyle: { width: 2.5, color: requests },
-        areaStyle: { color: requests, opacity: 0.1 },
         data: rows.value.map((r) => r.request_count),
       },
       {
-        name: "Token",
+        name: "输入",
+        type: "line",
+        yAxisIndex: 1,
+        smooth: true,
+        symbol: "circle",
+        symbolSize: 5,
+        itemStyle: { color: up },
+        lineStyle: { width: 2, color: up },
+        areaStyle: { color: up, opacity: 0.08 },
+        data: rows.value.map(inputTokens),
+      },
+      {
+        name: "输出",
         type: "line",
         yAxisIndex: 1,
         smooth: true,
         symbol: "diamond",
-        symbolSize: 7,
-        itemStyle: { color: tokens },
-        lineStyle: { width: 2.5, color: tokens },
-        areaStyle: { color: tokens, opacity: 0.08 },
-        data: rows.value.map((r) => r.total_tokens),
+        symbolSize: 6,
+        itemStyle: { color: down },
+        lineStyle: { width: 2, color: down },
+        areaStyle: { color: down, opacity: 0.06 },
+        data: rows.value.map(outputTokens),
       },
     ],
   };

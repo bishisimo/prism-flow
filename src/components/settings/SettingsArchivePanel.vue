@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { NInputNumber, NSwitch, NSelect, NTabs, NTabPane, NTooltip, useMessage } from "naive-ui";
+import { NInputNumber, NSelect, NTabs, NTabPane, NTooltip, useMessage } from "naive-ui";
 import { api } from "../../api";
 
 const props = defineProps<{
   archiveAfterDays: number;
-  compressDetails: boolean;
 }>();
 const emit = defineEmits<{
   (e: "update", days: number): void;
-  (e: "toggle-compress", enabled: boolean): void;
 }>();
 
 const message = useMessage();
@@ -20,10 +18,11 @@ const breakdown = ref<{
   request_logs_bytes: number;
   detail_json_bytes: number;
   log_count: number;
+  freelist_bytes: number;
+  wal_bytes: number;
 } | null>(null);
-const compressing = ref(false);
-const compressProgress = ref(0);
 const archiving = ref(false);
+const vacuuming = ref(false);
 const lastArchiveCount = ref(0);
 
 const presetOptions = [
@@ -45,6 +44,11 @@ const manualPresetOptions = [
   { label: "30 天前", value: 30 },
 ];
 
+function reclaimableBytes(): number {
+  if (!breakdown.value) return 0;
+  return (breakdown.value.freelist_bytes ?? 0) + (breakdown.value.wal_bytes ?? 0);
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -64,31 +68,22 @@ async function refreshDbSize() {
   }
 }
 
-async function onCompressToggle(enabled: boolean) {
-  emit("toggle-compress", enabled);
-  if (enabled) {
-    compressing.value = true;
-    compressProgress.value = 0;
-    try {
-      let total = 0;
-      while (true) {
-        const count = await api.compressExistingDetailsBatch(200);
-        if (count === 0) break;
-        total += count;
-        compressProgress.value = total;
-        await new Promise(r => setTimeout(r, 0));
-      }
-      if (total > 0) {
-        await api.vacuumDb();
-        message.success(`已压缩 ${total} 条未压缩的日志明细`);
-        await refreshDbSize();
-      }
-    } catch (err) {
-      message.error(String(err));
-    } finally {
-      compressing.value = false;
-      compressProgress.value = 0;
+async function runVacuum() {
+  vacuuming.value = true;
+  const before = dbSizeBytes.value;
+  try {
+    await api.vacuumDb();
+    await refreshDbSize();
+    const saved = before - dbSizeBytes.value;
+    if (saved > 1024) {
+      message.success(`已回收 ${formatBytes(saved)}`);
+    } else {
+      message.info("没有可回收的空闲空间");
     }
+  } catch (err) {
+    message.error(String(err));
+  } finally {
+    vacuuming.value = false;
   }
 }
 
@@ -132,6 +127,7 @@ defineExpose({ refresh: refreshDbSize });
             <li>每次请求完成时，Token / 费用等统计元数据写入 request_logs，消息体等详情写入独立表</li>
             <li>归档只删除请求详情（消息体等），用量统计始终从元数据读取，不受归档影响</li>
             <li>设置为"不归档"时，请求详情将永久保留</li>
+            <li>删除或压缩明细后，SQLite 只把页面标成空闲，文件不会马上变小。点「回收空间」才会重写数据库并把空闲页还给系统</li>
           </ul>
         </NTooltip>
       </h2>
@@ -140,7 +136,17 @@ defineExpose({ refresh: refreshDbSize });
     <div class="archive-overview">
       <div class="archive-db-size">
         <span class="archive-db-label">数据库大小</span>
-        <span class="archive-db-value">{{ formatBytes(dbSizeBytes) }}</span>
+        <span class="archive-db-actions">
+          <span class="archive-db-value">{{ formatBytes(dbSizeBytes) }}</span>
+          <button
+            class="btn btn-sm"
+            type="button"
+            :disabled="vacuuming || archiving"
+            @click="runVacuum"
+          >
+            {{ vacuuming ? "整理中…" : "回收空间" }}
+          </button>
+        </span>
       </div>
       <div v-if="breakdown && breakdown.log_count > 0" class="archive-breakdown">
         <div class="archive-breakdown-row">
@@ -155,6 +161,13 @@ defineExpose({ refresh: refreshDbSize });
           <span class="archive-breakdown-value">{{ formatBytes(breakdown.request_logs_bytes) }}</span>
           <span class="archive-breakdown-pct">
             {{ (breakdown.request_logs_bytes / breakdown.total * 100).toFixed(1) }}%
+          </span>
+        </div>
+        <div class="archive-breakdown-row">
+          <span class="archive-breakdown-label">可回收空闲</span>
+          <span class="archive-breakdown-value">{{ formatBytes(reclaimableBytes()) }}</span>
+          <span class="archive-breakdown-pct">
+            {{ breakdown.total > 0 ? (reclaimableBytes() / breakdown.total * 100).toFixed(1) : "0.0" }}%
           </span>
         </div>
         <div class="archive-breakdown-row">
@@ -181,24 +194,6 @@ defineExpose({ refresh: refreshDbSize });
             class="archive-select"
             @update:value="onChange"
           />
-        </div>
-
-        <div class="archive-setting">
-          <label class="archive-label">日志压缩存储</label>
-          <p class="archive-hint">
-            启用后，新的请求日志明细将以 zstd 格式压缩存储（约节省 75% 空间）。
-            开启时会自动压缩已有数据。
-          </p>
-          <div class="archive-compress-row">
-            <NSwitch
-              :value="props.compressDetails"
-              :loading="compressing"
-              @update:value="onCompressToggle"
-            />
-            <span class="archive-compress-label">
-              {{ compressing ? (compressProgress > 0 ? `压缩中… (${compressProgress} 条)` : "压缩中…") : props.compressDetails ? "已启用" : "未启用" }}
-            </span>
-          </div>
         </div>
       </NTabPane>
 
@@ -282,10 +277,17 @@ defineExpose({ refresh: refreshDbSize });
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 10px 14px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   background: var(--bg);
+}
+
+.archive-db-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .archive-db-label {
@@ -360,17 +362,6 @@ defineExpose({ refresh: refreshDbSize });
 
 .archive-select {
   max-width: 200px;
-}
-
-.archive-compress-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.archive-compress-label {
-  font-size: 13px;
-  color: var(--text-muted);
 }
 
 .archive-manual-row {

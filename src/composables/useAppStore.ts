@@ -1,7 +1,7 @@
 import { computed, inject, provide, readonly, ref } from "vue";
 import { api } from "../api";
 import { formatBackendError, runningInTauri } from "../services/backend";
-import { applyAppearanceMode, readCachedAppearance } from "./useAppearance";
+import { applyAppearanceMode, applyAppearancePalette, readCachedAppearance } from "./useAppearance";
 import type {
   AppSettings,
   BootstrapSnapshot,
@@ -19,10 +19,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   bind_address: "127.0.0.1",
   appearance: readCachedAppearance(),
   archive_after_days: 0,
-  compress_details: false,
   gateway_debug_log: false,
   close_to_tray: true,
-  provider_switch_mode: "follow_default",
 };
 
 const DEFAULT_GATEWAY = (settings: AppSettings): GatewayStatus => ({
@@ -52,6 +50,7 @@ function createAppStore() {
     settings.value = snapshot.settings;
     gateway.value = snapshot.gateway;
     vault.value = snapshot.vault;
+    applyAppearancePalette(snapshot.settings.appearance_palette);
     applyAppearanceMode(snapshot.settings.appearance ?? readCachedAppearance());
   }
 
@@ -133,6 +132,7 @@ function createAppStore() {
     isReady,
     isConnecting,
     bootstrap,
+    applySettings: (next: AppSettings) => { settings.value = next; },
     applyGatewayStatus,
     refreshGateway,
     refreshVault,

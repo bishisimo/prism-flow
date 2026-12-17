@@ -1,216 +1,47 @@
 <script setup lang="ts">
+import { useAppearance } from "../../composables/useAppearance";
 import type { AppearanceMode } from "../../types";
-
-defineProps<{
-  appearance: AppearanceMode;
-  options: { value: AppearanceMode; label: string }[];
-}>();
-
-const emit = defineEmits<{
-  change: [mode: AppearanceMode];
-}>();
-
-const previewColors: Record<AppearanceMode, { bg: string; surface: string; text: string; accent: string; muted: string }> = {
-  light: { bg: "#f4f5f8", surface: "#ffffff", text: "#18181b", accent: "#4f46e5", muted: "#a1a1aa" },
-  dark: { bg: "#09090b", surface: "#141519", text: "#f4f4f5", accent: "#818cf8", muted: "#a1a1aa" },
-  system: { bg: "#09090b", surface: "#141519", text: "#f4f4f5", accent: "#818cf8", muted: "#a1a1aa" },
-};
+const { activePalette } = useAppearance();
+defineProps<{ appearance: AppearanceMode; options: { value: AppearanceMode; label: string }[] }>();
+const emit = defineEmits<{ change: [mode: AppearanceMode] }>();
 </script>
-
 <template>
-  <div class="settings-panel">
-    <header class="settings-panel-header">
-      <h2 class="settings-panel-title">外观</h2>
-      <p class="settings-panel-desc">主题与界面配色，变更后立即生效。</p>
+  <section class="settings-panel">
+    <header class="appearance-header">
+      <h2>{{ activePalette.name }}</h2>
+      <div class="swatches" aria-hidden="true">
+        <i v-for="key in (['bg', 'accent-soft', 'accent', 'ornament', 'text'] as const)" :key="key" :style="{ background: 'var(--' + key + ')' }" />
+      </div>
     </header>
-
-    <div class="theme-cards">
-      <button
-        v-for="option in options"
-        :key="option.value"
-        type="button"
-        class="theme-card"
-        :class="{ active: appearance === option.value }"
-        @click="emit('change', option.value)"
-      >
-        <div
-          class="theme-preview"
-          :style="{
-            '--pv-bg': previewColors[option.value].bg,
-            '--pv-surface': previewColors[option.value].surface,
-            '--pv-text': previewColors[option.value].text,
-            '--pv-accent': previewColors[option.value].accent,
-            '--pv-muted': previewColors[option.value].muted,
-          }"
-        >
-          <div class="pv-sidebar">
-            <div class="pv-dot" />
-            <div class="pv-line short" />
-            <div class="pv-line short" />
-          </div>
-          <div class="pv-main">
-            <div class="pv-topbar" />
-            <div class="pv-content">
-              <div class="pv-card" />
-              <div class="pv-row">
-                <div class="pv-card sm" />
-                <div class="pv-card sm" />
-              </div>
-            </div>
-          </div>
-        </div>
-        <span class="theme-label">{{ option.label }}</span>
+    <div class="modes" :style="{
+      '--light-bg': activePalette.light.border, '--dark-bg': activePalette.dark.bg,
+      '--light-pane': activePalette.light['bg-panel'], '--dark-pane': activePalette.dark.border,
+    }" aria-label="明暗模式">
+      <button v-for="option in options" :key="option.value" :class="{ active: appearance === option.value }" :aria-pressed="appearance === option.value" @click="emit('change', option.value)"><span class="preview" :class="option.value" aria-hidden="true"><i/><i/><i/></span>
+        <span class="choice">{{ option.label }}</span>
       </button>
     </div>
-  </div>
+    <p class="appearance-note">跟随系统时，界面会随系统自动切换浅色与深色。</p>
+  </section>
 </template>
-
 <style scoped>
-.settings-panel-header {
-  margin-bottom: 20px;
-}
-
-.settings-panel-title {
-  font-size: 1.15rem;
-  font-weight: 600;
-  margin-bottom: 6px;
-}
-
-.settings-panel-desc {
-  font-size: 13px;
-  color: var(--text-muted);
-  line-height: 1.5;
-}
-
-.theme-cards {
-  display: flex;
-  gap: 14px;
-}
-
-.theme-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding: 14px;
-  border: 2px solid var(--border-subtle);
-  border-radius: var(--radius);
-  background: var(--bg-panel);
-  cursor: pointer;
-  transition:
-    border-color var(--transition),
-    box-shadow var(--transition),
-    background var(--transition);
-  min-width: 140px;
-}
-
-.theme-card:hover {
-  border-color: var(--border);
-  background: var(--bg-hover);
-}
-
-.theme-card.active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-sm);
-}
-
-.theme-preview {
-  width: 120px;
-  height: 80px;
-  border-radius: 6px;
-  background: var(--pv-bg);
-  border: 1px solid rgba(128, 128, 128, 0.2);
-  display: grid;
-  grid-template-columns: 28px 1fr;
-  overflow: hidden;
-  position: relative;
-}
-
-.pv-sidebar {
-  background: var(--pv-surface);
-  padding: 6px 4px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  border-right: 1px solid rgba(128, 128, 128, 0.15);
-}
-
-.pv-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--pv-accent);
-  opacity: 0.8;
-}
-
-.pv-line {
-  height: 3px;
-  border-radius: 2px;
-  background: var(--pv-muted);
-  opacity: 0.3;
-}
-
-.pv-line.short {
-  width: 14px;
-}
-
-.pv-main {
-  display: flex;
-  flex-direction: column;
-}
-
-.pv-topbar {
-  height: 10px;
-  background: var(--pv-surface);
-  border-bottom: 1px solid rgba(128, 128, 128, 0.15);
-}
-
-.pv-content {
-  padding: 5px 5px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1;
-}
-
-.pv-card {
-  height: 18px;
-  border-radius: 3px;
-  background: var(--pv-surface);
-  border: 1px solid rgba(128, 128, 128, 0.12);
-}
-
-.pv-card.sm {
-  height: 14px;
-  flex: 1;
-}
-
-.pv-row {
-  display: flex;
-  gap: 4px;
-}
-
-.theme-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-muted);
-  transition: color var(--transition);
-}
-
-.theme-card.active .theme-label {
-  color: var(--accent);
-  font-weight: 600;
-}
-
-@media (max-width: 520px) {
-  .theme-cards {
-    flex-direction: column;
-  }
-
-  .theme-card {
-    flex-direction: row;
-    min-width: auto;
-  }
-}
+ .modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: 540px; }
+.modes button { padding: 6px; background: var(--bg-panel); color: var(--text-muted); border: 1px solid var(--border); border-radius: 8px; }
+.modes button.active, .modes button:hover { border-color: var(--accent); color: var(--accent); }
+.modes button.active { background: var(--accent-soft); }
+.preview { display: grid; grid-template-columns: 25% 1fr; grid-template-rows: 22% 1fr; gap: 4px; background: var(--light-bg); border-radius: 5px; aspect-ratio: 1.8; padding: 6%; }
+.preview i { background: var(--light-pane); border-radius: 2px; }
+.preview i:first-child { grid-row: span 2; background: var(--light-pane); }
+.preview.dark { background: var(--dark-bg); }
+.preview.dark i { background: var(--dark-pane); }
+.preview.system { background: linear-gradient(90deg, var(--light-bg) 50%, var(--dark-bg) 50%); }
+.preview.system i:not(:first-child) { background: linear-gradient(90deg, var(--light-pane) 31%, var(--dark-pane) 31%); }
+.choice { display: block; font-size: 13px; margin: 8px 0 2px; }
+@media (max-width: 520px) { .modes { gap: 6px; } .choice { font-size: 12px; } }
+.appearance-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
+.appearance-header h2 { font-size: 15px; }
+.swatches { display: flex; gap: 5px; }
+.swatches i { width: 16px; height: 16px; border: 1px solid var(--border-subtle); border-radius: 50%; }
+.appearance-note { font-size: 12px; color: var(--text-muted); }
+.appearance-note { margin-top: 16px; line-height: 1.6; }
 </style>

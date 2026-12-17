@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,9 +10,17 @@ use tauri::{AppHandle, Emitter};
 use crate::error::{AppError, AppResult};
 use crate::gateway::GatewayHandle;
 use crate::models::{
-    AppSettings, ClaudeModelTier, GatewayStatus, Provider, RequestLogEntry, ResolvedRoute,
+    AppSettings, CapturedHeader, GatewayStatus, Provider, RequestLogEntry, ResolvedRoute,
     RouteContext,
 };
+
+const RECENT_HEADER_LIMIT: usize = 10;
+
+struct RecentHeaders {
+    id: String,
+    request_headers: Vec<CapturedHeader>,
+    response_headers: Vec<CapturedHeader>,
+}
 use crate::sessions;
 use crate::store::{ConfigStore, DbSizeBreakdown, LogStore, SecretStore};
 
@@ -36,6 +44,8 @@ pub struct AppState {
     /// Provider API Key 的进程内缓存；写入/删除密钥时失效。
     api_key_cache: RwLock<HashMap<String, String>>,
     log_writer: Sender<(RequestLogEntry, crate::models::RequestLogDetailPayload)>,
+    /// 请求头不落盘。只留最近若干条，进程退出即丢。
+    recent_headers: RwLock<VecDeque<RecentHeaders>>,
     pub app_handle: RwLock<Option<AppHandle>>,
     filter_reloader: Arc<dyn crate::FilterReloader>,
     pub debug_log_buffer: Arc<crate::debug_log::DebugLogBuffer>,
@@ -50,7 +60,7 @@ impl AppState {
     ) -> AppResult<Self> {
         let config = ConfigStore::load(config_path)?;
         // Log any invalid registry references
-        let invalid = config.read(|c| c.model_registry.validate_references(&c.providers));
+        let invalid = config.read(|c| c.model_registry.invalid_upstream_providers(&c.providers));
         if !invalid.is_empty() {
             tracing::warn!("Invalid model registry references: {invalid:?}");
         }
@@ -84,6 +94,7 @@ impl AppState {
             proxy_clients: RwLock::new(HashMap::new()),
             api_key_cache: RwLock::new(HashMap::new()),
             log_writer: tx,
+            recent_headers: RwLock::new(VecDeque::with_capacity(RECENT_HEADER_LIMIT)),
             app_handle: RwLock::new(None),
             filter_reloader,
             debug_log_buffer,
@@ -157,16 +168,6 @@ impl AppState {
         }
     }
 
-    pub fn set_default_provider_id(&self, id: &str) -> AppResult<()> {
-        self.get_provider(id)?;
-        self.config.write(|config| {
-            config.default_provider_id = Some(id.to_string());
-            Ok(())
-        })?;
-        self.refresh_tray();
-        Ok(())
-    }
-
     pub fn set_debug_log(&self, enabled: bool) {
         self.filter_reloader.reload_debug(enabled);
     }
@@ -209,6 +210,50 @@ impl AppState {
         self.config.read(|c| c.client_model_maps.clone())
     }
 
+    pub fn save_client_route(&self, payload: crate::models::ClientRoutePayload) -> AppResult<crate::models::ClientModelMap> {
+        use crate::models::{ClientModelEntry, ClientModelMap, ModelProxy, ProxyTarget};
+        let client = payload.client.trim().to_string();
+        let name = payload.name.trim().to_string();
+        if client.is_empty() || !client.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || name.is_empty() {
+            return Err(AppError::Message("请填写有效的客户端和可见名称".into()));
+        }
+        self.config.write_transaction(|config| {
+            if payload.targets.is_empty() { return Err(AppError::Message("请选择主模型".into())); }
+            let mut seen = std::collections::HashSet::new();
+            for target in &payload.targets {
+                if !seen.insert(target) || config.model_registry.get(target).is_none() {
+                    return Err(AppError::Message(format!("模型不存在或重复: {target}")));
+                }
+            }
+            let mut map = config.client_model_maps.iter().find(|m| m.client == client).cloned().unwrap_or(ClientModelMap { client: client.clone(), entries: vec![] });
+            if let Some(original) = &payload.original_name {
+                if !map.entries.iter().any(|e| &e.client_model == original) { return Err(AppError::Message("路由已被删除，请刷新后重试".into())); }
+            }
+            if map.entries.iter().any(|e| e.client_model == name && Some(&e.client_model) != payload.original_name.as_ref()) {
+                return Err(AppError::Message("该客户端已有同名路由".into()));
+            }
+            let old_proxy = map.entries.iter().find(|e| Some(&e.client_model) == payload.original_name.as_ref()).map(|e| e.proxy_id.clone()).unwrap_or_default();
+            let mut proxy_id = String::new();
+            let mut model_ref = payload.targets[0].clone();
+            if payload.targets.len() > 1 {
+                // Shared groups remain unchanged: route editing uses a private copy.
+                let used_elsewhere = config.client_model_maps.iter().any(|m| m.entries.iter().any(|e| e.proxy_id == old_proxy && !(m.client == client && Some(&e.client_model) == payload.original_name.as_ref())));
+                proxy_id = if old_proxy.starts_with("route-") && !used_elsewhere { old_proxy } else { format!("route-{}", uuid::Uuid::new_v4()) };
+                let proxy = ModelProxy { id: proxy_id.clone(), display_name: format!("{client} / {name}"), enabled: true, targets: payload.targets.iter().enumerate().map(|(i, model_ref)| ProxyTarget { model_ref: model_ref.clone(), priority: i as u32 }).collect() };
+                config.model_proxies.retain(|p| p.id != proxy_id);
+                config.model_proxies.push(proxy);
+                model_ref.clear();
+            }
+            let entry = ClientModelEntry { client_model: name, model_ref, proxy_id, published: true, is_default: payload.is_default };
+            if payload.is_default { for e in &mut map.entries { e.is_default = false; } }
+            if let Some(index) = map.entries.iter().position(|e| Some(&e.client_model) == payload.original_name.as_ref()) { map.entries[index] = entry; } else { map.entries.push(entry); }
+            config.client_model_maps.retain(|m| m.client != client);
+            config.client_model_maps.push(map.clone());
+            crate::models::normalize_client_bindings(config);
+            Ok(map)
+        })
+    }
+
     pub fn upsert_client_model_map(
         &self,
         map: crate::models::ClientModelMap,
@@ -237,14 +282,21 @@ impl AppState {
                 if name.is_empty() || !seen.insert(name.clone()) {
                     continue;
                 }
-                let proxy_id = entry.proxy_id.trim().to_string();
-                if !proxy_id.is_empty() && !config.model_proxies.iter().any(|p| p.id == proxy_id) {
-                    return Err(AppError::Message(format!(
-                        "绑定的模型代理不存在: {proxy_id}"
-                    )));
+                let model_ref = entry.model_ref.trim().to_string();
+                let mut proxy_id = entry.proxy_id.trim().to_string();
+                if !model_ref.is_empty() {
+                    if config.model_registry.get(&model_ref).is_none() {
+                        return Err(AppError::Message(format!("绑定的模型不存在: {model_ref}")));
+                    }
+                    proxy_id.clear();
+                } else if !proxy_id.is_empty()
+                    && !config.model_proxies.iter().any(|p| p.id == proxy_id)
+                {
+                    return Err(AppError::Message(format!("绑定的混合组不存在: {proxy_id}")));
                 }
                 cleaned.entries.push(crate::models::ClientModelEntry {
                     client_model: name,
+                    model_ref,
                     proxy_id,
                     published: entry.published,
                     is_default: entry.is_default,
@@ -274,7 +326,7 @@ impl AppState {
             } else {
                 config.client_model_maps.push(cleaned.clone());
             }
-            crate::models::sync_model_routes_from_proxies_pub(config);
+            crate::models::normalize_client_bindings(config);
             Ok(cleaned)
         })?;
         Ok(saved)
@@ -309,7 +361,7 @@ impl AppState {
                     payload.display_name.trim().to_string()
                 },
                 enabled: payload.enabled,
-                candidates: payload.candidates,
+                targets: payload.targets,
             };
             if let Some(existing) = config.model_proxies.iter_mut().find(|p| p.id == id) {
                 *existing = proxy.clone();
@@ -320,7 +372,7 @@ impl AppState {
             if !aliases.is_empty() {
                 crate::models::apply_proxy_client_aliases(config, &id, &aliases);
             }
-            crate::models::ensure_model_proxy_config(config);
+            crate::models::normalize_client_bindings(config);
             Ok(proxy)
         })?;
         Ok(proxy)
@@ -332,7 +384,7 @@ impl AppState {
             for map in &mut config.client_model_maps {
                 map.entries.retain(|e| e.proxy_id != id);
             }
-            crate::models::ensure_model_proxy_config(config);
+            crate::models::normalize_client_bindings(config);
             Ok(())
         })
     }
@@ -380,16 +432,14 @@ impl AppState {
                 .ok_or_else(|| {
                     AppError::Message(format!("Provider not found: {}", resolution.provider_id))
                 })?;
-            let raw_upstream = {
+            let mapped = {
                 let trimmed = resolution.upstream_model.trim();
                 if trimmed.is_empty() {
-                    requested_model
+                    requested_model.to_string()
                 } else {
-                    trimmed
+                    trimmed.to_string()
                 }
             };
-            let mapped =
-                Self::resolve_provider_upstream_model(&provider, &c.model_registry, raw_upstream);
 
             tracing::debug!(
                 proxy_id = %resolution.proxy_id,
@@ -407,7 +457,7 @@ impl AppState {
                 client: ctx.client.clone(),
                 client_session_id: ctx.session_id.clone(),
                 thread_id: ctx.thread_id.clone(),
-                public_model: Some(resolution.public_id.clone()),
+                public_model: Some(resolution.proxy_id.clone()),
                 proxy_id: Some(resolution.proxy_id.clone()),
                 client_model: resolution.client_model.clone(),
                 upstream_model: Some(mapped),
@@ -438,51 +488,6 @@ impl AppState {
 
     pub fn forget_api_key(&self, provider_id: &str) {
         self.api_key_cache.write().remove(provider_id);
-    }
-
-    fn resolve_provider_upstream_model(
-        provider: &Provider,
-        registry: &crate::models::ModelRegistry,
-        requested: &str,
-    ) -> String {
-        let trimmed = requested.trim();
-        if trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-        if let Some(id) = Self::match_provider_model(provider, trimmed, registry) {
-            return id;
-        }
-        if let Some(tier) = ClaudeModelTier::from_discovery_id(trimmed) {
-            if let Some(id) = Self::provider_model_for_tier(provider, tier, registry) {
-                return id;
-            }
-        }
-        trimmed.to_string()
-    }
-
-    fn match_provider_model(
-        provider: &Provider,
-        requested: &str,
-        registry: &crate::models::ModelRegistry,
-    ) -> Option<String> {
-        for alias in &provider.models {
-            if alias.matches_name(requested, registry) {
-                return Some(alias.effective_upstream_id(registry).to_string());
-            }
-        }
-        None
-    }
-
-    fn provider_model_for_tier(
-        provider: &Provider,
-        tier: ClaudeModelTier,
-        registry: &crate::models::ModelRegistry,
-    ) -> Option<String> {
-        provider
-            .models
-            .iter()
-            .find(|m| m.tier.as_ref() == Some(&tier))
-            .map(|m| m.effective_upstream_id(registry).to_string())
     }
 
     pub fn install_claude_code_integration(
@@ -520,7 +525,7 @@ impl AppState {
     pub fn append_log(
         &self,
         mut entry: RequestLogEntry,
-        detail: crate::models::RequestLogDetailPayload,
+        mut detail: crate::models::RequestLogDetailPayload,
     ) {
         self.config.read(|config| {
             crate::pricing::apply_estimated_cost(
@@ -530,10 +535,47 @@ impl AppState {
             );
         });
 
+        self.remember_headers(
+            &entry.id,
+            std::mem::take(&mut detail.request_headers),
+            std::mem::take(&mut detail.response_headers),
+        );
+
         if let Err(err) = self.log_writer.send((entry.clone(), detail)) {
             tracing::error!("Failed to enqueue request log: {err}");
         }
         self.emit_log(&entry);
+    }
+
+    fn remember_headers(
+        &self,
+        id: &str,
+        request_headers: Vec<CapturedHeader>,
+        response_headers: Vec<CapturedHeader>,
+    ) {
+        if request_headers.is_empty() && response_headers.is_empty() {
+            return;
+        }
+        let mut ring = self.recent_headers.write();
+        ring.retain(|item| item.id != id);
+        ring.push_back(RecentHeaders {
+            id: id.to_string(),
+            request_headers,
+            response_headers,
+        });
+        while ring.len() > RECENT_HEADER_LIMIT {
+            ring.pop_front();
+        }
+    }
+
+    fn headers_for(&self, id: &str) -> (Vec<CapturedHeader>, Vec<CapturedHeader>) {
+        self.recent_headers
+            .read()
+            .iter()
+            .rev()
+            .find(|item| item.id == id)
+            .map(|item| (item.request_headers.clone(), item.response_headers.clone()))
+            .unwrap_or_default()
     }
 
     pub fn request_log_detail(&self, id: &str) -> AppResult<crate::models::RequestLogDetailView> {
@@ -548,22 +590,32 @@ impl AppState {
         };
 
         // 详情可能已被归档；元数据仍可用，用日志字段合成 analysis。
-        let (request_messages, response, analysis) = match self.logs.get_detail(id)? {
-            Some(detail) => (detail.request_messages, detail.response, detail.analysis),
-            None => (
-                Vec::new(),
-                None,
-                crate::models::ConversationAnalysis {
-                    conversation_key: log.conversation_key.clone(),
-                    message_count: log.message_count,
-                    turn_number: log.turn_number,
-                    is_multi_turn: log.is_multi_turn,
-                    has_system: false,
-                    has_tool_use: false,
-                    debug_client_session_id: log.client_session_id.clone(),
-                },
-            ),
-        };
+        let (request_messages, response, analysis, request_body, response_body) =
+            match self.logs.get_detail(id)? {
+                Some(detail) => (
+                    detail.request_messages,
+                    detail.response,
+                    detail.analysis,
+                    detail.request_body,
+                    detail.response_body,
+                ),
+                None => (
+                    Vec::new(),
+                    None,
+                    crate::models::ConversationAnalysis {
+                        conversation_key: log.conversation_key.clone(),
+                        message_count: log.message_count,
+                        turn_number: log.turn_number,
+                        is_multi_turn: log.is_multi_turn,
+                        has_system: false,
+                        has_tool_use: false,
+                        debug_client_session_id: log.client_session_id.clone(),
+                    },
+                    None,
+                    None,
+                ),
+            };
+        let (request_headers, response_headers) = self.headers_for(id);
 
         Ok(crate::models::RequestLogDetailView {
             log,
@@ -571,6 +623,10 @@ impl AppState {
             response,
             analysis,
             related_requests,
+            request_headers,
+            request_body,
+            response_headers,
+            response_body,
         })
     }
 
@@ -584,6 +640,16 @@ impl AppState {
             Vec::new()
         });
         (logs, count)
+    }
+
+    pub fn recent_failures(
+        &self,
+        start: Option<&str>,
+        end: Option<&str>,
+        provider_id: Option<&str>,
+        limit: usize,
+    ) -> AppResult<Vec<RequestLogEntry>> {
+        self.logs.list_failures(start, end, provider_id, limit)
     }
 
     /// 按对话（conversation_key）分页请求日志。
@@ -668,6 +734,13 @@ impl AppState {
         sessions::list_client_session_overviews(&self.logs, &providers, &registry, limit)
     }
 
+    pub fn session_composition(
+        &self,
+        session_id: &str,
+    ) -> AppResult<crate::models::SessionComposition> {
+        self.logs.session_composition(session_id)
+    }
+
     /// 删除 archive_after_days 天前的请求详情；`request_logs` 统计元数据保留。
     pub fn run_archive(&self) -> usize {
         let days = self.config.read(|c| c.settings.archive_after_days);
@@ -734,3 +807,51 @@ impl AppState {
 }
 
 pub type SharedState = Arc<AppState>;
+
+#[cfg(test)]
+mod route_workspace_tests {
+    use super::*;
+    use crate::models::{ClientRoutePayload, ModelDefinition};
+    struct NoopReload;
+    impl crate::FilterReloader for NoopReload { fn reload_debug(&self, _: bool) {} }
+
+    #[tokio::test]
+    async fn route_workspace_saves_order_and_rejects_invalid_targets_without_mutation() {
+        let dir = std::env::temp_dir().join(format!("prism-route-workspace-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::new(dir.join("config.json"), dir.join("logs.db"), Arc::new(NoopReload), crate::debug_log::DebugLogBuffer::new()).unwrap();
+        state.config.write(|c| { c.model_registry.models = vec![ModelDefinition::bare("primary", "Primary"), ModelDefinition::bare("backup", "Backup")]; Ok(()) }).unwrap();
+        let payload = |name: &str, targets: Vec<&str>| ClientRoutePayload { client: "codex".into(), original_name: None, name: name.into(), targets: targets.into_iter().map(str::to_string).collect(), is_default: true };
+        let map = state.save_client_route(payload("fast", vec!["primary", "backup"])).unwrap();
+        let entry = &map.entries[0];
+        assert!(entry.model_ref.is_empty());
+        assert!(entry.published);
+        let groups = state.list_model_proxies();
+        let group = groups.iter().find(|p| p.id == entry.proxy_id).unwrap();
+        assert_eq!(group.targets[0].model_ref, "primary");
+        assert_eq!(group.targets[1].model_ref, "backup");
+        assert_eq!(group.targets[1].priority, 1);
+        let before = std::fs::read(dir.join("config.json")).unwrap();
+        assert!(state.save_client_route(payload("invalid", vec!["primary", "missing"])).is_err());
+        assert!(state.save_client_route(payload("duplicate", vec!["primary", "primary"])).is_err());
+        assert_eq!(std::fs::read(dir.join("config.json")).unwrap(), before);
+        assert_eq!(state.list_client_model_maps()[0].entries.len(), 1);
+        // A group referenced by another client must not be changed by this route editor.
+        state.upsert_client_model_map(crate::models::ClientModelMap { client: "other".into(), entries: vec![crate::models::ClientModelEntry { client_model: "shared".into(), proxy_id: entry.proxy_id.clone(), model_ref: String::new(), published: true, is_default: true }] }).unwrap();
+        let mut updated = payload("renamed", vec!["backup", "primary"]);
+        updated.original_name = Some("fast".into());
+        let changed = state.save_client_route(updated).unwrap();
+        assert_ne!(changed.entries[0].proxy_id, entry.proxy_id);
+        let groups = state.list_model_proxies();
+        assert_eq!(groups.iter().find(|p| p.id == entry.proxy_id).unwrap().targets[0].model_ref, "primary");
+        assert_eq!(changed.entries[0].client_model, "renamed");
+        // Disk failure must not publish the staged route in memory either.
+        let before_maps = serde_json::to_value(state.list_client_model_maps()).unwrap();
+        std::fs::remove_file(dir.join("config.json")).unwrap();
+        std::fs::create_dir(dir.join("config.json")).unwrap();
+        assert!(state.save_client_route(payload("disk-failure", vec!["primary"])).is_err());
+        assert_eq!(serde_json::to_value(state.list_client_model_maps()).unwrap(), before_maps);
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

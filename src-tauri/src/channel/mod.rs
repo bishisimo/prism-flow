@@ -1,13 +1,16 @@
-//! 内置渠道驱动：简化预设与控制面能力（同步模型 / 查余额）。
-//! 日常请求转发不经过本模块。
+//! 渠道控制面：拉模型、查余额。请求转发不经过这里。
 
 mod deepseek;
 mod generic;
+mod headers;
+mod opencode;
+pub use headers::request_headers;
 
 use reqwest::Client;
 
-use crate::error::AppResult;
-use crate::models::{BalanceInfo, ChannelKind, Provider, RemoteModel};
+use crate::error::{AppError, AppResult};
+use crate::gateway::adapter::url::normalize_openai_base;
+use crate::models::{AccountInfo, ChannelKind, Provider, ProviderProtocol, RemoteModel};
 
 pub use deepseek::DEEPSEEK_DEFAULT_BASE_URL;
 
@@ -17,45 +20,110 @@ pub struct ChannelCtx<'a> {
     pub http: &'a Client,
 }
 
-/// 渠道控制面能力。
-#[allow(dead_code)]
-pub trait ChannelDriver: Send + Sync {
-    fn kind(&self) -> ChannelKind;
-    fn default_base_url(&self) -> &'static str;
-    fn supports_balance(&self) -> bool {
-        false
+enum Channel {
+    DeepSeek,
+    OpenAi,
+}
+
+impl Channel {
+    fn detect(provider: &Provider) -> Option<Self> {
+        match (provider.channel_kind.as_ref(), &provider.protocol) {
+            (Some(ChannelKind::DeepSeek), _) => Some(Self::DeepSeek),
+            (Some(ChannelKind::OpencodeGo | ChannelKind::OpencodeZen), _)
+            | (_, ProviderProtocol::OpenAiCompatible | ProviderProtocol::OpenAiResponses) => {
+                Some(Self::OpenAi)
+            }
+            _ => None,
+        }
+    }
+
+    async fn list_models(self, ctx: &ChannelCtx<'_>) -> AppResult<Vec<RemoteModel>> {
+        match self {
+            Self::DeepSeek => deepseek::list_models(ctx).await,
+            Self::OpenAi => {
+                let url = models_url(ctx.provider);
+                generic::list_openai_models_at(ctx, &url).await
+            }
+        }
     }
 }
 
-pub fn driver_for(kind: ChannelKind) -> &'static dyn ChannelDriver {
-    match kind {
-        ChannelKind::DeepSeek => &deepseek::DeepSeekDriver,
-    }
+fn models_url(provider: &Provider) -> String {
+    let base = match provider.channel_kind {
+        Some(ChannelKind::OpencodeGo | ChannelKind::OpencodeZen) => {
+            opencode::control_base(&provider.base_url)
+        }
+        _ => normalize_openai_base(&provider.base_url),
+    };
+    format!("{base}/models")
 }
 
-/// 内置渠道的默认 Base URL。
 pub fn default_base_url(kind: ChannelKind) -> &'static str {
-    driver_for(kind).default_base_url()
-}
-
-pub fn supports_balance(kind: Option<&ChannelKind>) -> bool {
-    kind.map(|k| driver_for(k.clone()).supports_balance())
-        .unwrap_or(false)
-}
-
-/// 从上游拉取模型列表。
-/// DeepSeek 始终走 API 根 `/models`（与 Anthropic 兼容 Base URL 解耦）。
-pub async fn list_remote_models(ctx: &ChannelCtx<'_>) -> AppResult<Vec<RemoteModel>> {
-    match ctx.provider.channel_kind {
-        Some(ChannelKind::DeepSeek) => deepseek::list_models(ctx).await,
-        _ => generic::list_openai_models(ctx).await,
+    match kind {
+        ChannelKind::DeepSeek => DEEPSEEK_DEFAULT_BASE_URL,
+        ChannelKind::Minimax => "https://api.minimax.cn/v1",
+        ChannelKind::Kimi => "https://api.moonshot.cn/v1",
+        ChannelKind::Mimo => "https://api.xiaomimimo.com/v1",
+        ChannelKind::Bailian => "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        ChannelKind::Siliconflow => "https://api.siliconflow.cn/v1",
+        ChannelKind::OpencodeGo => "https://opencode.ai/inference/go/openai/v1",
+        ChannelKind::OpencodeZen => "https://opencode.ai/inference/openai/v1",
+        ChannelKind::OpenAi => "https://api.openai.com/v1",
+        ChannelKind::OpenRouter => "https://openrouter.ai/api/v1",
+        ChannelKind::Anthropic => "https://api.anthropic.com/v1",
     }
 }
 
-/// 查询余额；无 Driver 或不支持时返回 Ok(None)。
-pub async fn get_balance(ctx: &ChannelCtx<'_>) -> AppResult<Option<BalanceInfo>> {
+pub fn supports_model_sync(provider: &Provider) -> bool {
+    Channel::detect(provider).is_some()
+}
+
+pub fn supports_model_sync_kind(kind: Option<&ChannelKind>, protocol: &ProviderProtocol) -> bool {
+    match (kind, protocol) {
+        (Some(ChannelKind::DeepSeek | ChannelKind::OpencodeGo | ChannelKind::OpencodeZen), _) => {
+            true
+        }
+        (_, ProviderProtocol::OpenAiCompatible | ProviderProtocol::OpenAiResponses) => true,
+        _ => false,
+    }
+}
+
+pub async fn list_remote_models(ctx: &ChannelCtx<'_>) -> AppResult<Vec<RemoteModel>> {
+    let Some(channel) = Channel::detect(ctx.provider) else {
+        return Err(AppError::Message("当前渠道不支持同步上游模型".into()));
+    };
+    channel.list_models(ctx).await
+}
+
+/// Billing capabilities are independent of the model protocol.
+pub async fn account_info(ctx: &ChannelCtx<'_>) -> AppResult<Option<AccountInfo>> {
     match ctx.provider.channel_kind {
-        Some(ChannelKind::DeepSeek) => deepseek::fetch_balance(ctx).await.map(Some),
-        None => Ok(None),
+        Some(ChannelKind::DeepSeek) => Ok(Some(AccountInfo::Balance(
+            deepseek::fetch_balance(ctx).await?,
+        ))),
+        Some(ChannelKind::OpencodeGo) => Ok(Some(AccountInfo::Quota {
+            meters: opencode::go_usage(ctx).await?,
+        })),
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    #[test]
+    fn domestic_presets_use_openai_model_discovery() {
+        for id in ["minimax", "kimi", "mimo", "bailian", "siliconflow"] {
+            let kind: ChannelKind = serde_json::from_value(serde_json::json!(id)).unwrap();
+            assert_eq!(serde_json::to_value(&kind).unwrap(), id);
+            assert!(supports_model_sync_kind(
+                Some(&kind),
+                &ProviderProtocol::OpenAiCompatible
+            ));
+            let base = default_base_url(kind);
+            assert!(base.starts_with("https://"));
+            assert_eq!(normalize_openai_base(base), base);
+        }
     }
 }

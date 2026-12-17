@@ -15,6 +15,7 @@ const kindLabels: Record<string, string> = {
   tool_result: "工具结果",
   thinking: "思考",
   response: "回复",
+  error: "错误",
 };
 
 function kindLabel(kind: string) {

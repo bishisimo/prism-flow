@@ -1,5 +1,6 @@
 mod cc_integration;
 mod channel;
+mod client_wire;
 mod codex_integration;
 mod commands;
 mod debug_log;
@@ -158,21 +159,20 @@ pub fn run() {
             commands::list_providers,
             commands::upsert_provider,
             commands::delete_provider,
-            commands::set_default_provider,
             commands::test_provider,
             commands::test_provider_draft,
             commands::sync_provider_models,
             commands::list_provider_remote_models_draft,
-            commands::get_provider_balance,
-            commands::get_provider_balance_draft,
-            commands::provider_supports_balance,
+            commands::get_provider_account,
             commands::channel_default_base_url,
             commands::get_request_logs,
+            commands::query_request_logs,
+            commands::save_client_route,
+            commands::get_recent_failures,
             commands::get_request_logs_grouped,
             commands::get_latest_test_logs,
             commands::get_request_log_detail,
             commands::get_client_setup,
-            commands::get_default_provider_id,
             commands::list_model_proxies,
             commands::list_client_model_maps,
             commands::upsert_client_model_map,
@@ -193,6 +193,7 @@ pub fn run() {
             commands::recalculate_costs,
             commands::get_recalculate_preview,
             commands::list_client_session_overviews,
+            commands::get_session_composition,
             commands::get_vault_status,
             commands::unlock_vault,
             commands::lock_vault,
@@ -201,9 +202,12 @@ pub fn run() {
             commands::change_vault_master_password,
             commands::get_model_registry,
             commands::list_model_definitions,
+            commands::test_model_definition,
             commands::upsert_model_definition,
             commands::auto_group_models,
             commands::delete_model_definition,
+            commands::duplicate_model_definition,
+            commands::delete_outdated_models,
             commands::run_log_archive,
             commands::run_log_archive_before,
             commands::get_db_size,

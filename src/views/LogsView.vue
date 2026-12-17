@@ -1,805 +1,904 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import WorkbenchSearch from "../components/WorkbenchSearch.vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { NSelect } from "naive-ui";
 import { api } from "../api";
+import LogContentTree from "../components/LogContentTree.vue";
 import { useNavigation } from "../composables/useNavigation";
+import { logWorkspaceState as state } from "../composables/useWorkspaceState";
 import { useDebouncedGatewayRefresh } from "../composables/useDebouncedGatewayRefresh";
-import LogConversationListItem from "../components/logs/LogConversationListItem.vue";
-import LogConversationPanel from "../components/logs/LogConversationPanel.vue";
 import {
-  conversationMatchesClientSession,
-  conversationMatchesConversationKey,
   groupLogsByConversation,
+  conversationTitle,
   latestTurn,
-  type LogConversation,
 } from "../utils/logConversations";
-import type { LogsFilter, Provider, RequestLogEntry } from "../types";
-
-type TurnTypeFilter = "all" | "multi" | "single";
-
-const nav = useNavigation();
-const logs = ref<RequestLogEntry[]>([]);
-const providers = ref<Provider[]>([]);
-const selectedConversationId = ref<string | null>(null);
-const selectedTurnId = ref<string | null>(null);
-const turnTypeFilter = ref<TurnTypeFilter>("all");
-const selectedProviderId = ref<string | null>(null);
-const selectedModel = ref<string | null>(null);
-
-const page = ref(1);
-const pageSize = ref(20);
-const totalConversations = ref(0);
-
-const pageSizeOptions = [10, 20, 50, 100].map((v) => ({ label: `${v} 个对话/页`, value: v }));
-
-const totalPages = computed(() => Math.max(1, Math.ceil(totalConversations.value / pageSize.value)));
-const pageStart = computed(() => (page.value - 1) * pageSize.value + 1);
-const pageEnd = computed(() => Math.min(page.value * pageSize.value, totalConversations.value));
-
-const conversations = computed(() => groupLogsByConversation(logs.value));
-
-const providerNameById = computed(
-  () => new Map(providers.value.map((provider) => [provider.id, provider.name])),
+import { extractLastUserMessage } from "../utils/logContentUtils";
+import {
+  humanErrorMessage,
+  formatErrorAttribution,
+} from "../utils/errorLabels";
+import { formatDurationMs } from "../utils/formatDuration";
+import { formatCost, formatTokens } from "../components/usage/chartUtils";
+import type {
+  Provider,
+  RequestLogEntry,
+  RequestLogDetailView,
+  RequestLogQuery,
+} from "../types";
+const nav = useNavigation(),
+  records = ref<RequestLogEntry[]>([]),
+  providers = ref<Provider[]>([]),
+  clientIds = ref<string[]>(["codex", "claude-code"]);
+const total = ref(0),
+  loading = ref(false),
+  error = ref(""),
+  mobileDetail = ref(false),
+  reader = ref<HTMLElement>();
+const cache = ref<Record<string, RequestLogDetailView>>({}),
+  detailErrors = ref<Record<string, string>>({}),
+  pending = ref(new Set<string>());
+const listScroll = ref<HTMLElement>();
+const rawTab = ref<"request" | "response" | "headers">("request"),
+  copied = ref(false),
+  turnLimit = ref(20);
+let sequence = 0,
+  timer: ReturnType<typeof setTimeout> | undefined;
+const scope = computed(() => nav.logsFilter.value);
+const groups = computed(() => groupLogsByConversation(records.value));
+const entries = computed(() =>
+  state.mode === "conversations"
+    ? groups.value.map((g) => ({
+        id: g.id,
+        rows: g.turns,
+        latest: latestTurn(g),
+        title: conversationTitle(g),
+      }))
+    : records.value.map((r) => ({
+        id: r.id,
+        rows: [r],
+        latest: r,
+        title: r.model || r.path,
+      })),
 );
-
-function providerLabel(id: string | null | undefined): string {
-  if (!id) {
-    return "—";
-  }
-  return providerNameById.value.get(id) ?? id;
-}
-
-const providerOptions = computed(() => {
-  const counts = new Map<string, number>();
-  for (const conversation of conversations.value) {
-    const id = latestTurn(conversation).provider_id;
-    if (!id) {
-      continue;
-    }
-    counts.set(id, (counts.get(id) ?? 0) + 1);
-  }
-
-  const seen = new Set<string>();
-  const options: { label: string; value: string }[] = [];
-
-  for (const provider of providers.value) {
-    seen.add(provider.id);
-    const count = counts.get(provider.id) ?? 0;
-    const label = count > 0 ? `${provider.name} (${count})` : provider.name;
-    options.push({ label, value: provider.id });
-  }
-
-  for (const [id, count] of counts) {
-    if (seen.has(id)) {
-      continue;
-    }
-    options.push({ label: `${providerLabel(id)} (${count})`, value: id });
-  }
-
-  options.sort((a, b) => a.label.localeCompare(b.label, "zh-CN"));
-  return options;
-});
-
-const modelOptions = computed(() => {
-  const models = new Set<string>();
-  for (const conversation of conversations.value) {
-    const model = latestTurn(conversation).model?.trim();
-    if (model) {
-      models.add(model);
-    }
-  }
-  return [...models].sort((a, b) => a.localeCompare(b)).map((value) => ({
-    label: value,
-    value,
-  }));
-});
-
-const hasActiveFilters = computed(
-  () =>
-    turnTypeFilter.value !== "all" ||
-    selectedProviderId.value !== null ||
-    selectedModel.value !== null ||
-    hasLogsScopeFilter.value,
+const selected = computed(() =>
+  records.value.find((r) => r.id === state.selected),
 );
-
-const logsScopeFilter = computed(() => nav.logsFilter.value);
-
-const hasLogsScopeFilter = computed(() => Boolean(logsScopeFilter.value));
-
-const logsScopeFilterLabel = computed(() => {
-  const filter = logsScopeFilter.value;
-  if (!filter) {
-    return "";
-  }
-  if (filter.label?.trim()) {
-    return filter.label.trim();
-  }
-  if (filter.client_session_id) {
-    return `Session ${filter.client_session_id}`;
-  }
-  if (filter.conversation_key) {
-    return `Conversation ${filter.conversation_key}`;
-  }
-  return "已选范围";
-});
-
-const logsScopeSourceLabel = computed(() => {
-  const source = logsScopeFilter.value?.source;
-  if (source === "sessions") return "来自会话";
-  if (source === "usage") return "来自用量统计";
-  return "范围筛选";
-});
-
-const scopedSessionId = computed(
-  () => logsScopeFilter.value?.client_session_id ?? null,
+const conversation = computed(() =>
+  groups.value.find((g) => g.turns.some((r) => r.id === state.selected)),
 );
-
-function conversationMatchesLogsScope(conversation: LogConversation, filter: LogsFilter) {
-  if (filter.client_session_id) {
-    return conversationMatchesClientSession(conversation, filter.client_session_id);
-  }
-  if (filter.conversation_key) {
-    return conversationMatchesConversationKey(conversation, filter.conversation_key);
-  }
-  return true;
-}
-
-const filteredConversations = computed(() => {
-  const scopeFilter = logsScopeFilter.value;
-  return conversations.value.filter((conversation) => {
-    if (scopeFilter && !conversationMatchesLogsScope(conversation, scopeFilter)) {
-      return false;
-    }
-
-    const latest = latestTurn(conversation);
-
-    if (turnTypeFilter.value === "multi" && !conversation.isMultiTurn) {
-      return false;
-    }
-    if (turnTypeFilter.value === "single" && conversation.isMultiTurn) {
-      return false;
-    }
-    if (selectedProviderId.value && latest.provider_id !== selectedProviderId.value) {
-      return false;
-    }
-    if (selectedModel.value && latest.model !== selectedModel.value) {
-      return false;
-    }
-    return true;
+const turns = computed(() => conversation.value?.turns ?? []);
+const visibleTurns = computed(() => turns.value.slice(-turnLimit.value));
+const detail = computed(() =>
+  state.selected ? cache.value[state.selected] : undefined,
+);
+const pages = computed(() => Math.max(1, Math.ceil(total.value / 20)));
+const index = computed(() =>
+  records.value.findIndex((r) => r.id === state.selected),
+);
+const providerName = (id: string | null | undefined) =>
+  providers.value.find((p) => p.id === id)?.name ?? id ?? "—";
+const time = (value: string) =>
+  new Date(value).toLocaleString(undefined, {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
   });
+const failed = (r: RequestLogEntry) =>
+  r.status >= 400 || (r.outcome && r.outcome !== "ok");
+const tokens = (rows: RequestLogEntry[]) =>
+  rows.reduce((s, r) => s + (r.total_tokens ?? 0), 0);
+const cost = (rows: RequestLogEntry[]) =>
+  rows.reduce((s, r) => s + (r.estimated_cost_usd ?? 0), 0);
+const query = computed<RequestLogQuery>(() => {
+  const since =
+    state.period === "today"
+      ? new Date(new Date().setHours(0, 0, 0, 0)).toISOString()
+      : state.period === "week"
+        ? new Date(Date.now() - 7 * 86400000).toISOString()
+        : null;
+  return {
+    ...scope.value,
+    search: state.search.trim() || null,
+    provider_id: state.provider,
+    client: state.client,
+    outcome: state.outcome,
+    start: scope.value?.start ?? since,
+    end: scope.value?.end ?? null,
+    grouped: state.mode === "conversations",
+    limit: 20,
+    offset: (state.page - 1) * 20,
+  };
 });
-
-const selectedConversation = computed(
-  () =>
-    filteredConversations.value.find((item) => item.id === selectedConversationId.value) ??
-    null,
-);
-
-watch(filteredConversations, (list) => {
-  if (
-    selectedConversationId.value &&
-    !list.some((item) => item.id === selectedConversationId.value)
-  ) {
-    selectedConversationId.value = null;
-    selectedTurnId.value = null;
+const raw = computed(() => {
+  const d = detail.value;
+  if (!d) return "";
+  if (rawTab.value === "headers")
+    return JSON.stringify(
+      { request: d.request_headers ?? [], response: d.response_headers ?? [] },
+      null,
+      2,
+    );
+  return (rawTab.value === "request" ? d.request_body : d.response_body) ?? "";
+});
+async function loadDetail(id: string) {
+  if (cache.value[id] || pending.value.has(id)) return;
+  pending.value.add(id);
+  delete detailErrors.value[id];
+  try {
+    cache.value[id] = await api.getRequestLogDetail(id);
+  } catch (e) {
+    detailErrors.value[id] = String(e);
+  } finally {
+    pending.value.delete(id);
   }
-});
-
-watch(providerOptions, (options) => {
-  if (
-    selectedProviderId.value &&
-    !options.some((option) => option.value === selectedProviderId.value)
-  ) {
-    selectedProviderId.value = null;
+}
+async function loadVisible() {
+  const ids =
+    state.tab === "conversation"
+      ? visibleTurns.value.map((r) => r.id)
+      : state.selected
+        ? [state.selected]
+        : [];
+  for (let i = 0; i < ids.length; i += 4)
+    await Promise.all(ids.slice(i, i + 4).map(loadDetail));
+}
+function revealSelection() {
+  void nextTick(() =>
+    listScroll.value
+      ?.querySelector<HTMLElement>(".log-entry.active")
+      ?.scrollIntoView({ block: "nearest" }),
+  );
+}
+function resetReader() {
+  void nextTick(() => reader.value?.scrollTo({ top: 0 }));
+}
+function choose(
+  r: RequestLogEntry,
+  tab = state.mode === "requests" ? "detail" : "conversation",
+) {
+  state.selected = r.id;
+  state.tab = tab as typeof state.tab;
+  mobileDetail.value = true;
+  turnLimit.value = 20;
+  resetReader();
+  void loadVisible();
+}
+function move(delta: number) {
+  const r = records.value[index.value + delta];
+  if (r) {
+    state.selected = r.id;
+    resetReader();
+    void loadVisible();
   }
-});
-
-watch(modelOptions, (options) => {
-  if (selectedModel.value && !options.some((option) => option.value === selectedModel.value)) {
-    selectedModel.value = null;
-  }
-});
-
+}
 async function refresh() {
-  const offset = (page.value - 1) * pageSize.value;
-  const [result, providerList] = await Promise.all([
-    api.getRequestLogsGrouped(pageSize.value, offset),
-    api.listProviders(),
-  ]);
-  logs.value = result.data;
-  totalConversations.value = result.total;
-  providers.value = providerList;
-  syncSelectionAfterRefresh();
-}
-
-function goToPage(target: number) {
-  if (target < 1 || target > totalPages.value) return;
-  page.value = target;
-  selectedConversationId.value = null;
-  selectedTurnId.value = null;
-  void refresh();
-}
-
-function changePageSize(size: number) {
-  pageSize.value = size;
-  page.value = 1;
-  void refresh();
-}
-
-function syncSelectionAfterRefresh() {
-  if (
-    selectedConversationId.value &&
-    !conversations.value.some((item) => item.id === selectedConversationId.value)
-  ) {
-    selectedConversationId.value = null;
-    selectedTurnId.value = null;
+  const seq = ++sequence;
+  loading.value = true;
+  error.value = "";
+  try {
+    const result = await api.queryRequestLogs(query.value);
+    if (seq !== sequence) return;
+    records.value = result.data;
+    total.value = result.total;
+    if (state.page > pages.value) {
+      state.page = pages.value;
+      return;
+    }
+    if (!records.value.some((r) => r.id === state.selected))
+      state.selected =
+        records.value.find((r) => r.id === scope.value?.focus_request_id)?.id ??
+        records.value[0]?.id ??
+        null;
+    void loadVisible();
+    revealSelection();
+  } catch (e) {
+    if (seq === sequence) error.value = String(e);
+  } finally {
+    if (seq === sequence) loading.value = false;
   }
 }
-
-function selectConversation(conversation: LogConversation) {
-  selectedConversationId.value = conversation.id;
-  selectedTurnId.value = null;
+function changePage(delta: number) {
+  state.page = Math.min(pages.value, Math.max(1, state.page + delta));
+  mobileDetail.value = false;
 }
-
-function clearLogsScopeFilter() {
+function clearScope() {
   nav.clearLogsFilter();
+  state.search = "";
+  state.provider = null;
+  state.client = null;
+  state.outcome = null;
+  state.page = 1;
 }
-
-function openScopedSession() {
-  const sessionId = scopedSessionId.value;
-  if (!sessionId) return;
-  nav.openSessions(sessionId);
+async function copyRaw() {
+  try {
+    await navigator.clipboard.writeText(raw.value);
+    copied.value = true;
+    setTimeout(() => (copied.value = false), 1500);
+  } catch (e) {
+    error.value = String(e);
+  }
 }
-
-function syncSelectionToScopeFilter() {
-  const filter = logsScopeFilter.value;
-  if (!filter) {
-    return;
-  }
-  const matches = filteredConversations.value;
-  if (!matches.length) {
-    selectedConversationId.value = null;
-    selectedTurnId.value = null;
-    return;
-  }
-  if (
-    selectedConversationId.value &&
-    matches.some((item) => item.id === selectedConversationId.value)
-  ) {
-    return;
-  }
-  selectedConversationId.value = matches[0].id;
-  selectedTurnId.value = null;
-}
-
-watch(logsScopeFilter, () => {
-  syncSelectionToScopeFilter();
+watch(
+  () => nav.logsFilter.value,
+  (filter) => {
+    if (filter) {
+      state.search = filter.search ?? "";
+      state.provider = filter.provider_id ?? null;
+      state.client = filter.client ?? null;
+      state.outcome = filter.outcome ?? null;
+      state.period = "all";
+      state.page = 1;
+      if (filter.focus_request_id || filter.request_id) {
+        state.selected = filter.focus_request_id ?? filter.request_id ?? null;
+        state.mode = "requests";
+        state.tab = "detail";
+        mobileDetail.value = true;
+      }
+    }
+  },
+  { immediate: true },
+);
+watch(
+  () => [
+    state.search,
+    state.provider,
+    state.client,
+    state.outcome,
+    state.period,
+    state.mode,
+  ],
+  () => {
+    state.page = 1;
+  },
+);
+watch(
+  () => state.mode,
+  (mode) => {
+    state.tab = mode === "requests" ? "detail" : "conversation";
+  },
+);
+watch(query, () => {
+  clearTimeout(timer);
+  sequence++;
+  timer = setTimeout(refresh, 180);
 });
-
-watch(filteredConversations, () => {
-  syncSelectionToScopeFilter();
+watch(
+  () => [state.selected, state.tab, turnLimit.value],
+  () => {
+    revealSelection();
+    resetReader();
+    void loadVisible();
+  },
+);
+onBeforeUnmount(() => {
+  sequence++;
+  clearTimeout(timer);
 });
-
-useDebouncedGatewayRefresh(() => refresh());
-
-defineExpose({ refresh });
+useDebouncedGatewayRefresh(async () => {
+  await refresh();
+  try {
+    const [channels, maps] = await Promise.all([
+      api.listProviders(),
+      api.listClientModelMaps(),
+    ]);
+    providers.value = channels;
+    clientIds.value = [
+      ...new Set(["codex", "claude-code", ...maps.map((m) => m.client)]),
+    ];
+  } catch (e) {
+    error.value = String(e);
+  }
+});
 </script>
-
 <template>
-  <div class="logs-page">
-    <div v-if="hasLogsScopeFilter" class="panel logs-scope-banner">
-      <div class="logs-scope-copy">
-        <span class="logs-scope-label">{{ logsScopeSourceLabel }}</span>
-        <span class="logs-scope-text">{{ logsScopeFilterLabel }}</span>
-      </div>
-      <div class="logs-scope-actions">
-        <button
-          v-if="scopedSessionId"
-          type="button"
-          class="btn btn-ghost btn-sm"
-          @click="openScopedSession"
-        >
-          查看会话
-        </button>
-        <button type="button" class="btn btn-ghost btn-sm" @click="clearLogsScopeFilter">
-          清除筛选
-        </button>
-      </div>
-    </div>
-
-    <div v-if="conversations.length" class="panel logs-toolbar">
-      <div class="toolbar-row toolbar-row-type">
-        <span class="toolbar-label">类型</span>
-        <div class="toolbar-controls">
-          <div class="filter-tabs">
-            <button
-              type="button"
-              class="filter-tab"
-              :class="{ active: turnTypeFilter === 'all' }"
-              @click="turnTypeFilter = 'all'"
-            >
-              全部
-            </button>
-            <button
-              type="button"
-              class="filter-tab"
-              :class="{ active: turnTypeFilter === 'multi' }"
-              @click="turnTypeFilter = 'multi'"
-            >
-              多轮
-            </button>
-            <button
-              type="button"
-              class="filter-tab"
-              :class="{ active: turnTypeFilter === 'single' }"
-              @click="turnTypeFilter = 'single'"
-            >
-              单轮
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div
-        v-if="providerOptions.length || modelOptions.length"
-        class="toolbar-row toolbar-divider toolbar-row-provider"
+  <div class="workbench-page logs-page">
+    <div v-if="scope" class="logs-scope">
+      <span
+        >{{ scope.source === "sessions" ? "会话" : "用量范围" }}：{{
+          scope.label || scope.client_session_id || scope.conversation_key
+        }}</span
       >
-        <span class="toolbar-label">{{ providerOptions.length ? "Provider" : "模型" }}</span>
-        <div class="toolbar-controls">
-          <NSelect
-            v-if="providerOptions.length"
-            v-model:value="selectedProviderId"
-            :options="providerOptions"
-            placeholder="全部 Provider"
-            clearable
-            filterable
-            size="small"
-            class="provider-select"
-          />
-          <NSelect
-            v-if="modelOptions.length"
-            v-model:value="selectedModel"
-            :options="modelOptions"
-            placeholder="全部模型"
-            clearable
-            filterable
-            size="small"
-            class="model-select"
-          />
-        </div>
+      <div>
+        <button
+          v-if="scope.client_session_id"
+          class="workbench-link"
+          @click="nav.openSessions(scope.client_session_id)"
+        >
+          返回会话</button
+        ><button
+          v-if="scope.request_id"
+          class="workbench-link"
+          @click="
+            nav.openLogs({ ...scope, request_id: null, focus_request_id: null })
+          "
+        >
+          显示范围内全部请求</button
+        ><button class="workbench-link" @click="clearScope">清除范围</button>
       </div>
     </div>
-
-    <div class="panel logs-shell">
-      <div v-if="conversations.length" class="logs-layout">
-        <aside class="logs-conversations">
-          <div class="column-title">
-            对话
-            <span class="column-subtitle">
-              {{ filteredConversations.length }}
-              <template v-if="hasActiveFilters">/ {{ conversations.length }}</template>
-            </span>
+    <div class="workbench-toolbar">
+      <WorkbenchSearch v-model="state.search" label="搜索请求" placeholder="搜索模型、项目或请求 ID" /><NSelect
+        v-model:value="state.period"
+        :disabled="!!scope?.start || !!scope?.end"
+        aria-label="日志时间范围"
+        :options="[
+          { label: '全部时间', value: 'all' },
+          { label: '今日', value: 'today' },
+          { label: '最近七天', value: 'week' },
+        ]"
+      /><NSelect
+        v-model:value="state.provider"
+        :options="providers.map((p) => ({ label: p.name, value: p.id }))"
+        clearable
+        filterable
+        placeholder="全部渠道"
+        aria-label="日志渠道"
+      /><NSelect
+        v-model:value="state.client"
+        :options="clientIds.map((c) => ({ label: c, value: c }))"
+        clearable
+        placeholder="全部客户端"
+        aria-label="日志客户端"
+      /><NSelect
+        v-model:value="state.outcome"
+        :options="[
+          { label: '成功', value: 'ok' },
+          { label: '异常', value: 'failed' },
+        ]"
+        clearable
+        placeholder="全部状态"
+        aria-label="日志状态"
+      />
+    </div>
+    <div v-if="error" class="workbench-error" role="alert">
+      {{ error }}<button class="btn btn-sm" @click="refresh">重试</button>
+    </div>
+    <section
+      class="workbench-surface workbench-split log-workspace"
+      :class="{ 'detail-open': mobileDetail }"
+    >
+      <aside class="workbench-list">
+        <div class="log-list-heading">
+          <div class="category-tabs">
+            <button
+              :class="{ active: state.mode === 'conversations' }"
+              :aria-pressed="state.mode === 'conversations'"
+              @click="state.mode = 'conversations'"
+            >
+              按对话</button
+            ><button
+              :class="{ active: state.mode === 'requests' }"
+              :aria-pressed="state.mode === 'requests'"
+              @click="state.mode = 'requests'"
+            >
+              按请求
+            </button>
           </div>
-
-          <div v-if="filteredConversations.length" class="conversation-list">
-            <LogConversationListItem
-              v-for="conversation in filteredConversations"
-              :key="conversation.id"
-              :conversation="conversation"
-              :active="selectedConversationId === conversation.id"
-              :provider-name="
-                latestTurn(conversation).provider_id
-                  ? providerLabel(latestTurn(conversation).provider_id)
-                  : null
-              "
-              @click="selectConversation(conversation)"
-            />
+          <span class="workbench-muted"
+            >{{ total }}
+            {{ state.mode === "conversations" ? "个对话" : "条请求" }}</span
+          >
+        </div>
+        <div ref="listScroll" class="workbench-list-scroll">
+          <button
+            v-for="entry in entries"
+            :key="entry.id"
+            class="workbench-entry log-entry"
+            :class="{ active: entry.rows.some((r) => r.id === state.selected) }"
+            @click="choose(entry.latest)"
+          >
+            <span class="entry-line"
+              ><span>{{ entry.latest.client || "未知客户端" }}</span
+              ><time>{{ time(entry.latest.timestamp) }}</time></span
+            ><strong>{{ entry.title }}</strong
+            ><small>{{ entry.latest.workspace || entry.latest.path }}</small
+            ><span class="entry-line"
+              ><span
+                >{{
+                  state.mode === "conversations"
+                    ? `${entry.rows.length} 次请求`
+                    : formatDurationMs(entry.latest.latency_ms)
+                }}
+                · {{ formatTokens(tokens(entry.rows)) }} Token</span
+              ><span
+                class="badge"
+                :class="entry.rows.some(failed) ? 'err' : 'ok'"
+                >{{ entry.rows.some(failed) ? "异常" : "成功" }}</span
+              ></span
+            >
+          </button>
+          <div v-if="!entries.length" class="workbench-empty">
+            {{ loading ? "加载中…" : "没有匹配的日志" }}
           </div>
-          <div v-else class="filter-empty">无匹配</div>
-
-          <div v-if="totalPages > 1" class="pagination-bar">
-            <div class="pagination-info">
-              对话 {{ pageStart }}–{{ pageEnd }} / {{ totalConversations }}
-            </div>
-            <div class="pagination-controls">
-              <button
-                type="button"
-                class="page-btn"
-                :disabled="page <= 1"
-                @click="goToPage(page - 1)"
+        </div>
+        <div class="workbench-pagination">
+          <span>{{ loading ? "更新中…" : `本页 ${entries.length} 项` }}</span>
+          <div>
+            <button
+              class="btn btn-sm"
+              aria-label="上一页日志"
+              :disabled="state.page === 1 || loading"
+              @click="changePage(-1)"
+            >
+              ‹</button
+            ><span>{{ state.page }} / {{ pages }}</span
+            ><button
+              class="btn btn-sm"
+              aria-label="下一页日志"
+              :disabled="state.page === pages || loading"
+              @click="changePage(1)"
+            >
+              ›
+            </button>
+          </div>
+        </div>
+      </aside>
+      <section class="workbench-reader">
+        <template v-if="selected"
+          ><header class="workbench-reader-head">
+            <button
+              class="workbench-link workbench-back"
+              @click="mobileDetail = false"
+            >
+              ‹ 返回日志列表
+            </button>
+            <div class="workbench-heading">
+              <span class="workbench-muted">{{
+                selected.workspace || selected.client || "请求记录"
+              }}</span
+              ><button
+                v-if="selected.client_session_id"
+                class="workbench-link"
+                @click="nav.openSessions(selected.client_session_id)"
               >
-                ‹
+                查看会话 →
               </button>
-              <span class="page-indicator">{{ page }} / {{ totalPages }}</span>
+            </div>
+            <h2 class="log-title">
+              {{
+                conversation ? conversationTitle(conversation) : selected.model
+              }}
+            </h2>
+            <p class="workbench-muted">
+              {{ selected.client }} · 当前范围 {{ turns.length }} 次请求 ·
+              {{ formatTokens(tokens(turns)) }} Token ·
+              {{ formatCost(cost(turns)) }}
+            </p>
+          </header>
+          <div class="workbench-tabs" role="tablist" aria-label="日志内容">
+            <button
+              v-for="t in [
+                { id: 'conversation', label: '对话内容' },
+                { id: 'detail', label: '请求详情' },
+                { id: 'raw', label: '原始数据' },
+              ] as const"
+              :key="t.id"
+              role="tab"
+              :aria-selected="state.tab === t.id"
+              :class="{ active: state.tab === t.id }"
+              @click="state.tab = t.id"
+            >
+              {{ t.label }}
+            </button>
+            <div v-if="state.tab !== 'conversation'" class="request-pager">
               <button
-                type="button"
-                class="page-btn"
-                :disabled="page >= totalPages"
-                @click="goToPage(page + 1)"
+                class="btn btn-sm"
+                :disabled="index <= 0"
+                aria-label="上一条请求"
+                @click="move(-1)"
+              >
+                ‹</button
+              ><span>{{ index + 1 }} / {{ records.length }}</span
+              ><button
+                class="btn btn-sm"
+                :disabled="index >= records.length - 1"
+                aria-label="下一条请求"
+                @click="move(1)"
               >
                 ›
               </button>
             </div>
-            <NSelect
-              :value="pageSize"
-              :options="pageSizeOptions"
-              size="tiny"
-              class="page-size-select"
-              @update:value="changePageSize"
-            />
           </div>
-        </aside>
-
-        <section class="logs-main">
-          <LogConversationPanel
-            v-model:selected-turn-id="selectedTurnId"
-            :conversation="selectedConversation"
-          />
-        </section>
-      </div>
-
-      <div v-else class="empty">暂无日志</div>
-    </div>
+          <div ref="reader" class="workbench-reader-body" role="tabpanel">
+            <template v-if="state.tab === 'conversation'"
+              ><p v-if="state.mode === 'requests'" class="workbench-muted">
+                当前按请求分页，对话内容仅包含本页记录。
+              </p>
+              <button
+                v-if="turnLimit < turns.length"
+                class="btn btn-sm"
+                @click="turnLimit += 20"
+              >
+                加载更早的请求
+              </button>
+              <article
+                v-for="(r, i) in visibleTurns"
+                :key="r.id"
+                class="log-turn"
+              >
+                <div class="workbench-heading">
+                  <strong
+                    >第 {{ r.turn_number || i + 1 }} 轮
+                    <time>{{ time(r.timestamp) }}</time></strong
+                  ><button
+                    class="workbench-link"
+                    :aria-label="`查看请求 ${r.id}`"
+                    @click="choose(r, 'detail')"
+                  >
+                    请求详情 ↗
+                  </button>
+                </div>
+                <div v-if="detailErrors[r.id]" class="workbench-error">
+                  {{ detailErrors[r.id]
+                  }}<button class="btn btn-sm" @click="loadDetail(r.id)">
+                    重试
+                  </button>
+                </div>
+                <template v-else-if="cache[r.id]"
+                  ><p v-if="r.detail_present === false" class="workbench-muted">
+                    内容已归档，统计信息保留。
+                  </p>
+                  <template v-else
+                    ><div class="message-label">用户</div>
+                    <p class="user-message">
+                      {{
+                        extractLastUserMessage(cache[r.id].request_messages) ||
+                        "未解析到本轮用户输入"
+                      }}
+                    </p>
+                    <div class="message-label">助手</div>
+                    <LogContentTree
+                      v-if="cache[r.id].response"
+                      :nodes="[cache[r.id].response!]"
+                    />
+                    <p v-else class="workbench-muted">
+                      未记录回复内容
+                    </p></template
+                  ></template
+                >
+                <p v-else class="workbench-muted">加载内容中…</p>
+                <p v-if="failed(r)" class="request-error">
+                  {{
+                    humanErrorMessage(r.error, r.error_detail) ||
+                    `HTTP ${r.status}`
+                  }}
+                </p>
+                <footer>
+                  {{ r.model }} · {{ formatDurationMs(r.latency_ms) }} ·
+                  {{ formatTokens(r.total_tokens ?? 0) }} Token ·
+                  {{ formatCost(r.estimated_cost_usd ?? 0) }}
+                </footer>
+              </article></template
+            >
+            <template v-else
+              ><div
+                v-if="state.selected && detailErrors[state.selected]"
+                class="workbench-error"
+                role="alert"
+              >
+                {{ detailErrors[state.selected]
+                }}<button
+                  class="btn btn-sm"
+                  @click="loadDetail(state.selected!)"
+                >
+                  重试
+                </button>
+              </div>
+              <p v-else-if="!detail" class="workbench-muted">加载详情中…</p>
+              <template v-else-if="state.tab === 'detail'"
+                ><div class="request-result">
+                  <span class="badge" :class="failed(selected) ? 'err' : 'ok'"
+                    >{{ failed(selected) ? "异常" : "成功" }}
+                    {{ selected.status }}</span
+                  ><code>{{ selected.method }} {{ selected.path }}</code>
+                </div>
+                <h3 class="workbench-subtitle">路由信息</h3>
+                <dl class="request-facts">
+                  <div>
+                    <dt>客户端请求模型</dt>
+                    <dd>{{ selected.requested_model || "—" }}</dd>
+                  </div>
+                  <div>
+                    <dt>实际模型</dt>
+                    <dd>{{ selected.model || "—" }}</dd>
+                  </div>
+                  <div>
+                    <dt>上游渠道</dt>
+                    <dd>{{ providerName(selected.provider_id) }}</dd>
+                  </div>
+                  <div>
+                    <dt>客户端</dt>
+                    <dd>{{ selected.client || "—" }}</dd>
+                  </div>
+                </dl>
+                <button
+                  class="workbench-link"
+                  @click="nav.navigate('model-proxies')"
+                >
+                  查看客户端与路由 →
+                </button>
+                <h3 class="workbench-subtitle">耗时与用量</h3>
+                <dl class="request-facts">
+                  <div>
+                    <dt>总耗时</dt>
+                    <dd>{{ formatDurationMs(selected.latency_ms) }}</dd>
+                  </div>
+                  <div>
+                    <dt>首 Token</dt>
+                    <dd>{{ formatDurationMs(selected.ttft_ms) }}</dd>
+                  </div>
+                  <div>
+                    <dt>上游连接</dt>
+                    <dd>
+                      {{ formatDurationMs(selected.upstream_connect_ms) }}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>输入 / 输出</dt>
+                    <dd>
+                      {{ formatTokens(selected.input_tokens ?? 0) }} /
+                      {{ formatTokens(selected.output_tokens ?? 0) }}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>缓存读取 / 写入</dt>
+                    <dd>
+                      {{ formatTokens(selected.cache_read_tokens ?? 0) }} /
+                      {{ formatTokens(selected.cache_write_tokens ?? 0) }}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>预估费用</dt>
+                    <dd>
+                      {{
+                        selected.estimated_cost_usd == null
+                          ? "未计价"
+                          : formatCost(selected.estimated_cost_usd)
+                      }}
+                    </dd>
+                  </div>
+                </dl>
+                <div v-if="failed(selected)" class="request-error">
+                  <strong>{{
+                    selected.error_detail
+                      ? formatErrorAttribution(selected.error_detail)
+                      : "请求异常"
+                  }}</strong>
+                  <p>
+                    {{
+                      humanErrorMessage(
+                        selected.error,
+                        selected.error_detail,
+                      ) || `HTTP ${selected.status}`
+                    }}
+                  </p>
+                </div>
+                <h3 class="workbench-subtitle">请求标识</h3>
+                <dl class="request-facts identifiers">
+                  <div>
+                    <dt>Request ID</dt>
+                    <dd>{{ selected.id }}</dd>
+                  </div>
+                  <div>
+                    <dt>Conversation</dt>
+                    <dd>{{ selected.conversation_key || "—" }}</dd>
+                  </div>
+                  <div>
+                    <dt>Session</dt>
+                    <dd>{{ selected.client_session_id || "—" }}</dd>
+                  </div>
+                  <div>
+                    <dt>发生时间</dt>
+                    <dd>{{ time(selected.timestamp) }}</dd>
+                  </div>
+                </dl>
+                <details class="full-context">
+                  <summary>完整请求上下文</summary>
+                  <LogContentTree :nodes="detail.request_messages" /></details
+              ></template>
+              <template v-else
+                ><div class="workbench-heading">
+                  <div class="category-tabs">
+                    <button
+                      v-for="r in [
+                        { id: 'request', label: '请求体' },
+                        { id: 'response', label: '响应体' },
+                        { id: 'headers', label: '请求 / 响应头' },
+                      ] as const"
+                      :key="r.id"
+                      :class="{ active: rawTab === r.id }"
+                      @click="
+                        rawTab = r.id;
+                        copied = false;
+                      "
+                    >
+                      {{ r.label }}
+                    </button>
+                  </div>
+                  <button class="btn btn-sm" :disabled="!raw" @click="copyRaw">
+                    {{ copied ? "已复制" : "复制" }}
+                  </button>
+                </div>
+                <p
+                  v-if="detail.log.detail_present === false"
+                  class="workbench-muted"
+                >
+                  报文已归档，统计信息保留。
+                </p>
+                <pre v-if="raw" class="raw-data">{{ raw }}</pre>
+                <p v-else class="workbench-empty">未保留此原始数据</p></template
+              ></template
+            >
+          </div></template
+        >
+        <div v-else class="workbench-empty">选择日志查看内容</div>
+      </section>
+    </section>
   </div>
 </template>
-
 <style scoped>
-.logs-page {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  gap: 0;
-}
-
-.logs-scope-banner {
+.logs-scope {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
   padding: 10px 14px;
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
 }
-
-.logs-scope-copy {
+.logs-scope > div {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+  gap: 12px;
+  flex-wrap: wrap;
 }
-
-.logs-scope-actions {
+.log-list-heading {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.logs-scope-label {
-  font-size: 0.72rem;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-dim);
-}
-
-.logs-scope-text {
-  font-size: 0.88rem;
-  color: var(--text);
-  word-break: break-all;
-}
-
-.logs-toolbar {
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-bottom: 16px;
-  padding-top: 12px;
-  padding-bottom: 12px;
-}
-
-.logs-shell {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.logs-layout {
-  display: grid;
-  grid-template-columns: minmax(200px, 30%) minmax(0, 1fr);
-  gap: 16px;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.logs-conversations,
-.logs-main {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.column-title {
-  padding: 12px 14px;
-  font-size: 0.78rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-dim);
-  border-bottom: 1px solid var(--border-subtle);
-  display: flex;
+  justify-content: space-between;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
 }
-
-.column-subtitle {
-  font-size: 0.72rem;
-  font-weight: 500;
-  text-transform: none;
-  letter-spacing: normal;
+.category-tabs {
+  margin: 0;
+}
+.category-tabs button {
+  padding: 5px 9px;
+  font-size: 12px;
+}
+.log-title {
+  font-size: 18px;
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+.request-pager {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 11px;
   color: var(--text-muted);
 }
-
-.toolbar-row {
-  display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
-  gap: 10px 12px;
-  align-items: center;
-}
-
-.toolbar-row-type {
-  flex-direction: row;
-  align-items: center;
-}
-
-.toolbar-row-type .toolbar-controls {
-  flex-wrap: nowrap;
-}
-
-.toolbar-row-type .filter-tabs {
-  flex-wrap: nowrap;
-}
-
-.toolbar-divider {
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-}
-
-.logs-toolbar .toolbar-label {
-  flex: 0 0 auto;
-  width: auto;
-  min-width: max-content;
-  padding-top: 0;
-  font-size: 0.78rem;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  color: var(--text-dim);
-  white-space: nowrap;
-  line-height: 1.2;
-  writing-mode: horizontal-tb;
-}
-
-.toolbar-controls {
-  display: flex;
-  flex: 1;
-  flex-wrap: wrap;
-  gap: 10px 12px;
-  align-items: center;
-  min-width: 0;
-}
-
-.filter-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.filter-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.request-pager button {
   border: 1px solid var(--border);
-  background: var(--bg-elevated);
+  padding: 3px 8px;
+  border-radius: 4px;
+}
+.log-turn {
+  padding: 0 0 20px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
+.log-turn > .workbench-heading strong {
+  font-size: 12px;
+}
+.log-turn time {
+  margin-left: 10px;
+  font-weight: 400;
   color: var(--text-muted);
-  border-radius: 999px;
-  padding: 5px 12px;
-  font-size: 0.82rem;
-  cursor: pointer;
-  transition:
-    background 0.15s ease,
-    color 0.15s ease,
-    border-color 0.15s ease;
+  font-size: 11px;
 }
-
-.filter-tab:hover {
-  color: var(--text);
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+.message-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin: 18px 0 8px;
 }
-
-.filter-tab.active {
-  background: color-mix(in srgb, var(--accent) 16%, var(--bg-elevated));
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  color: var(--text);
-}
-
-.provider-select,
-.model-select {
-  flex: 1 1 150px;
-  min-width: 120px;
-  max-width: 240px;
-}
-
-.conversation-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.filter-empty {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  place-items: center;
-  padding: 24px 16px;
-  text-align: center;
+.user-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg-elevated);
+  padding: 12px 14px;
+  border-radius: 6px;
   font-size: 13px;
+  line-height: 1.7;
+}
+.log-turn footer {
   color: var(--text-muted);
+  font-size: 11px;
+  margin-top: 18px;
 }
-
-.logs-main :deep(.conversation-panel),
-.logs-main :deep(.empty-column) {
-  flex: 1;
-  min-height: 0;
-}
-
-@media (min-width: 900px) {
-  .logs-toolbar {
-    flex-direction: row;
-    align-items: center;
-    flex-wrap: nowrap;
-    gap: 0;
-  }
-
-  .toolbar-row {
-    flex-direction: row;
-    flex-wrap: nowrap;
-    align-items: center;
-  }
-
-  .logs-toolbar .toolbar-label {
-    padding-top: 0;
-  }
-
-  .toolbar-row-type {
-    flex: 0 0 auto;
-  }
-
-  .toolbar-row-provider {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .toolbar-row-provider .toolbar-controls {
-    flex-wrap: wrap;
-    align-items: center;
-  }
-
-  .toolbar-divider {
-    padding-top: 0;
-    padding-left: 16px;
-    border-top: none;
-    border-left: 1px solid var(--border);
-  }
-}
-
-@media (max-width: 899px) {
-  .toolbar-row-type .toolbar-controls,
-  .toolbar-row-type .filter-tabs {
-    flex-wrap: wrap;
-  }
-}
-
-.pagination-bar {
-  flex-shrink: 0;
+.request-result {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: 0.72rem;
-  color: var(--text-muted);
+  gap: 12px;
+  flex-wrap: wrap;
 }
-
-.pagination-info {
-  flex: 1;
-  white-space: nowrap;
+.request-result code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
-
-.pagination-controls {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.page-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+.request-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding: 16px;
   background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin-bottom: 14px;
+}
+.request-facts dt {
+  font-size: 11px;
   color: var(--text-muted);
-  font-size: 0.82rem;
+  margin-bottom: 5px;
+}
+.request-facts dd {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.request-error {
+  background: var(--rose-soft);
+  color: var(--rose);
+  padding: 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.raw-data {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 16px;
+  margin-top: 16px;
+  font: 12px/1.7 var(--mono);
+}
+.full-context {
+  margin-top: 20px;
+  font-size: 12px;
+}
+.full-context summary {
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  margin-bottom: 12px;
 }
-
-.page-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg-elevated));
-  color: var(--text);
+.logs-page .workbench-toolbar > .n-select {
+  width: 140px;
 }
-
-.page-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.page-indicator {
-  min-width: 36px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
-.page-size-select {
-  flex: 0 0 90px;
-  width: 90px;
-}
-
-@media (max-width: 960px) {
-  .logs-page {
-    flex: none;
+@media (max-width: 800px) {
+  .logs-scope {
+    flex-wrap: wrap;
   }
-
-  .logs-shell {
-    overflow: visible;
+  .workbench-tabs {
+    flex-wrap: wrap;
+    gap: 10px;
   }
-
-  .logs-layout {
-    grid-template-columns: 1fr;
-    overflow: visible;
+  .request-pager {
+    padding-bottom: 6px;
   }
-
-  .logs-conversations {
-    max-height: 420px;
+  .workbench-tabs button {
+    font-size: 12px;
   }
-
-  .provider-select,
-  .model-select {
-    flex: 1 1 100%;
-    width: 100%;
-    max-width: none;
-  }
-
-  .page-size-select {
-    flex: 1;
-    width: 100%;
+  .log-turn time {
+    display: block;
+    margin: 4px 0 0;
   }
 }
 </style>

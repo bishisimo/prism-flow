@@ -1,6 +1,7 @@
 import { inject, provide, ref, type Ref } from "vue";
 import type { ProviderPresetId } from "../providerPresets";
 import type { LogsFilter, ViewId } from "../types";
+import { canLeave } from "./useLeaveGuard";
 
 const NAV_KEY = Symbol("prism-flow-navigation");
 
@@ -36,7 +37,13 @@ export function provideNavigation(): Navigation {
   const logsFilter = ref<LogsFilter | null>(null);
   const sessionFocusId = ref<string | null>(null);
 
+  function commit(apply: () => void) {
+    if (!canLeave()) return;
+    apply();
+  }
+
   function navigate(view: ViewId) {
+    commit(() => {
     if (view !== "provider-edit") {
       providerEditId.value = undefined;
       providerCreatePreset.value = null;
@@ -54,16 +61,21 @@ export function provideNavigation(): Navigation {
       sessionFocusId.value = null;
     }
     currentView.value = view;
+    });
   }
 
   function openLogs(filter?: LogsFilter | null) {
-    logsFilter.value = filter ?? null;
-    currentView.value = "logs";
+    commit(() => {
+      logsFilter.value = filter ?? null;
+      currentView.value = "logs";
+    });
   }
 
   function openSessions(sessionId?: string | null) {
-    sessionFocusId.value = sessionId ?? null;
-    currentView.value = "sessions";
+    commit(() => {
+      sessionFocusId.value = sessionId ?? null;
+      currentView.value = "sessions";
+    });
   }
 
   function clearLogsFilter() {
@@ -71,51 +83,69 @@ export function provideNavigation(): Navigation {
   }
 
   function openProviderCreate(preset?: ProviderPresetId) {
-    providerEditId.value = undefined;
-    providerCreatePreset.value = preset ?? null;
-    currentView.value = "provider-edit";
+    commit(() => {
+      providerEditId.value = undefined;
+      providerCreatePreset.value = preset ?? null;
+      currentView.value = "provider-edit";
+    });
   }
 
   function openProviderEdit(id: string) {
-    providerEditId.value = id;
-    providerCreatePreset.value = null;
-    currentView.value = "provider-edit";
+    commit(() => {
+      providerEditId.value = id;
+      providerCreatePreset.value = null;
+      currentView.value = "provider-edit";
+    });
   }
 
   function closeProviderEdit() {
-    providerEditId.value = undefined;
-    providerCreatePreset.value = null;
-    currentView.value = "providers";
+    commit(() => {
+      providerEditId.value = undefined;
+      providerCreatePreset.value = null;
+      currentView.value = "providers";
+    });
   }
 
   function openModelProxyCreate() {
-    modelProxyEditId.value = undefined;
-    currentView.value = "model-proxy-edit";
+    commit(() => {
+      modelProxyEditId.value = undefined;
+      currentView.value = "model-proxy-edit";
+    });
   }
 
   function openModelProxyEdit(id: string) {
-    modelProxyEditId.value = id;
-    currentView.value = "model-proxy-edit";
+    commit(() => {
+      modelProxyEditId.value = id;
+      currentView.value = "model-proxy-edit";
+    });
   }
 
   function closeModelProxyEdit() {
-    modelProxyEditId.value = undefined;
-    currentView.value = "model-proxies";
+    commit(() => {
+      modelProxyEditId.value = undefined;
+      currentView.value = "model-proxies";
+    });
   }
 
   function openModelRegistryCreate() {
-    modelRegistryEditId.value = undefined;
-    currentView.value = "model-registry-edit";
+    commit(() => {
+      modelRegistryEditId.value = undefined;
+      currentView.value = "model-registry-edit";
+    });
   }
 
   function openModelRegistryEdit(id: string) {
-    modelRegistryEditId.value = id;
-    currentView.value = "model-registry-edit";
+    commit(() => {
+      modelRegistryEditId.value = id;
+      currentView.value = "model-registry-edit";
+    });
   }
 
   function closeModelRegistryEdit() {
-    modelRegistryEditId.value = undefined;
-    currentView.value = "model-registry";
+    commit(() => {
+      modelRegistryEditId.value = undefined;
+      currentView.value = "model-registry";
+    });
   }
 
   const navigation: Navigation = {

@@ -4,8 +4,10 @@ import type {
   BootstrapSnapshot,
   ClientSetup,
   ClientSessionOverview,
+  SessionComposition,
   CostRecalcPreviewItem,
   GatewayStatus,
+  ModelConnectivityResult,
   ModelDefinition,
   ModelProxy,
   ModelRegistry,
@@ -19,6 +21,7 @@ import type {
   UsageSummary,
   UsageSummaryQuery,
   ProviderLatencyStat,
+  DuplicateModelPayload,
   UpsertModelDefinitionPayload,
   UpsertModelProxyPayload,
   CcIntegrationResult,
@@ -29,7 +32,21 @@ import type {
   ClientProxyAlias,
 } from "./types";
 
+// Serialize partial settings writes so independent modules cannot overwrite each other.
+let settingsWrite: Promise<unknown> = Promise.resolve();
+function patchSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+  const result = settingsWrite.catch(() => undefined).then(async () => {
+    const current = await backendInvoke<AppSettings>("get_settings");
+    return backendInvoke<AppSettings>("update_settings", { settings: { ...current, ...patch } });
+  });
+  settingsWrite = result;
+  return result;
+}
+
 export const api = {
+  queryRequestLogs: (query: import("./types").RequestLogQuery) => backendInvoke<PagedRequestLogs>("query_request_logs", { query }),
+  saveClientRoute: (payload: import("./types").ClientRoutePayload) => backendInvoke<ClientModelMap>("save_client_route", { payload }),
+  patchSettings,
   getBootstrap: () => backendInvoke<BootstrapSnapshot>("get_bootstrap", undefined, { timeoutMs: 8_000 }),
   getGatewayStatus: () => backendInvoke<GatewayStatus>("get_gateway_status"),
   startGateway: () => backendInvoke<GatewayStatus>("start_gateway"),
@@ -43,31 +60,37 @@ export const api = {
   upsertProvider: (payload: UpsertProviderPayload) =>
     backendInvoke<Provider>("upsert_provider", { payload }),
   deleteProvider: (id: string) => backendInvoke<void>("delete_provider", { id }),
-  setDefaultProvider: (id: string) =>
-    backendInvoke<void>("set_default_provider", { id }),
-  testProvider: (id: string, apiKey?: string) =>
-    backendInvoke<ProviderTestResult>("test_provider", { id, apiKey: apiKey || null }),
-  testProviderDraft: (payload: UpsertProviderPayload) =>
-    backendInvoke<ProviderTestResult>("test_provider_draft", { payload }),
-  syncProviderModels: (id: string, publishAll?: boolean) =>
-    backendInvoke<import("./types").SyncModelsResult>("sync_provider_models", {
+  testProvider: (id: string, options?: { apiKey?: string; models?: string[] }) =>
+    backendInvoke<ProviderTestResult>("test_provider", {
       id,
-      publishAll: publishAll ?? null,
+      apiKey: options?.apiKey ?? null,
+      models: options?.models ?? null,
     }),
+  testProviderDraft: (payload: UpsertProviderPayload, model?: string) =>
+    backendInvoke<ProviderTestResult>("test_provider_draft", { payload, model }),
+  syncProviderModels: (id: string) =>
+    backendInvoke<import("./types").SyncModelsResult>("sync_provider_models", { id }),
   listProviderRemoteModelsDraft: (payload: UpsertProviderPayload) =>
     backendInvoke<import("./types").RemoteModel[]>("list_provider_remote_models_draft", {
       payload,
     }),
-  getProviderBalance: (id: string) =>
-    backendInvoke<import("./types").BalanceInfo | null>("get_provider_balance", { id }),
-  getProviderBalanceDraft: (payload: UpsertProviderPayload) =>
-    backendInvoke<import("./types").BalanceInfo | null>("get_provider_balance_draft", {
-      payload,
-    }),
-  providerSupportsBalance: (id: string) =>
-    backendInvoke<boolean>("provider_supports_balance", { id }),
+  getProviderAccount: (source: string | UpsertProviderPayload) =>
+    backendInvoke<import("./types").AccountInfo | null>("get_provider_account",
+      typeof source === "string" ? { id: source } : { payload: source }),
   getRequestLogs: (limit?: number, offset?: number) =>
     backendInvoke<PagedRequestLogs>("get_request_logs", { limit: limit ?? null, offset: offset ?? null }),
+  getRecentFailures: (query?: {
+    start?: string | null;
+    end?: string | null;
+    providerId?: string | null;
+    limit?: number | null;
+  }) =>
+    backendInvoke<RequestLogEntry[]>("get_recent_failures", {
+      start: query?.start ?? null,
+      end: query?.end ?? null,
+      providerId: query?.providerId ?? null,
+      limit: query?.limit ?? null,
+    }),
   getRequestLogsGrouped: (limit?: number, offset?: number) =>
     backendInvoke<PagedRequestLogs>("get_request_logs_grouped", { limit: limit ?? null, offset: offset ?? null }),
   getRequestLogDetail: (id: string) =>
@@ -75,7 +98,6 @@ export const api = {
   getLatestTestLogs: () =>
     backendInvoke<RequestLogEntry[]>("get_latest_test_logs"),
   getClientSetup: () => backendInvoke<ClientSetup>("get_client_setup"),
-  getDefaultProviderId: () => backendInvoke<string | null>("get_default_provider_id"),
   listModelProxies: () => backendInvoke<ModelProxy[]>("list_model_proxies"),
   listClientModelMaps: () => backendInvoke<ClientModelMap[]>("list_client_model_maps"),
   upsertClientModelMap: (map: ClientModelMap) =>
@@ -113,6 +135,10 @@ export const api = {
     backendInvoke<ClientSessionOverview[]>("list_client_session_overviews", {
       limit: limit ?? null,
     }),
+  getSessionComposition: (sessionId: string) =>
+    backendInvoke<SessionComposition>("get_session_composition", {
+      session_id: sessionId,
+    }),
   runLogArchive: () => backendInvoke<number>("run_log_archive"),
   runLogArchiveBefore: (before: string) =>
     backendInvoke<number>("run_log_archive_before", { before }),
@@ -123,11 +149,9 @@ export const api = {
       request_logs_bytes: number;
       detail_json_bytes: number;
       log_count: number;
+      freelist_bytes: number;
+      wal_bytes: number;
     }>("get_db_size_breakdown"),
-  compressExistingDetails: () =>
-    backendInvoke<number>("compress_existing_details"),
-  compressExistingDetailsBatch: (batchSize?: number) =>
-    backendInvoke<number>("compress_existing_details_batch", { batchSize }),
   vacuumDb: () => backendInvoke<void>("vacuum_db"),
   recalculateCosts: () => backendInvoke<number>("recalculate_costs"),
   getRecalculatePreview: () =>
@@ -157,7 +181,15 @@ export const api = {
   listModelDefinitions: () => backendInvoke<ModelDefinition[]>("list_model_definitions"),
   upsertModelDefinition: (payload: UpsertModelDefinitionPayload) =>
     backendInvoke<ModelDefinition>("upsert_model_definition", { payload }),
+  testModelDefinition: (payload: UpsertModelDefinitionPayload) =>
+    backendInvoke<ModelConnectivityResult>("test_model_definition", { payload }),
   deleteModelDefinition: (id: string) =>
     backendInvoke<void>("delete_model_definition", { id }),
+  duplicateModelDefinition: (payload: DuplicateModelPayload) =>
+    backendInvoke<ModelDefinition>("duplicate_model_definition", { payload }),
+  deleteOutdatedModels: (providerId?: string) =>
+    backendInvoke<string[]>("delete_outdated_models", {
+      providerId: providerId ?? null,
+    }),
   autoGroupModels: () => backendInvoke<ModelDefinition[]>("auto_group_models"),
 };

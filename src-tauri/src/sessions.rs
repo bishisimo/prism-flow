@@ -274,33 +274,27 @@ fn context_usage_for_model(
     Some(((input as f64 / max_context as f64) * 100.0).min(100.0))
 }
 
-/// 解析模型的上下文窗口大小：通过 ModelAlias.resolve_max_context，
-/// 找不到匹配 alias 时查注册表，再降到 provider 兜底。
+/// 解析模型的上下文窗口：注册表定义优先，否则用 Provider 能力默认值。
 fn resolve_max_context(
     model_name: &str,
     provider: Option<&Provider>,
     registry: &ModelRegistry,
 ) -> u64 {
-    if let Some(p) = provider {
-        for alias in &p.models {
-            let names = alias.matchable_names(registry);
-            if names.iter().any(|n| n == model_name) {
-                return alias.resolve_max_context(p, registry);
-            }
-        }
-
-        // 兜底：按名称在注册表中查找
-        if let Some(def) = registry.find_by_name(model_name) {
+    if let Some(provider) = provider {
+        if let Some((def, _)) = registry.find_binding(&provider.id, model_name) {
             if let Some(ctx) = def.max_context {
                 return ctx as u64;
             }
         }
-
-        return p.capabilities.max_context as u64;
+        if let Some(def) = registry.find_by_ref_or_name(model_name) {
+            if let Some(ctx) = def.max_context {
+                return ctx as u64;
+            }
+        }
+        return provider.capabilities.max_context as u64;
     }
 
-    // No provider — try registry only
-    if let Some(def) = registry.find_by_name(model_name) {
+    if let Some(def) = registry.find_by_ref_or_name(model_name) {
         return def.max_context.unwrap_or(128_000) as u64;
     }
 
@@ -351,6 +345,10 @@ mod tests {
                 has_tool_use: false,
                 debug_client_session_id: None,
             },
+            request_headers: Vec::new(),
+            request_body: None,
+            response_headers: Vec::new(),
+            response_body: None,
         };
         assert_eq!(
             summarize_conversation(&detail, "conv-1"),

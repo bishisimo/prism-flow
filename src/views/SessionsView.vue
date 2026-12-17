@@ -1,729 +1,461 @@
 <script setup lang="ts">
+import WorkbenchSearch from "../components/WorkbenchSearch.vue";
 import { computed, ref, watch } from "vue";
+import { NSelect } from "naive-ui";
 import { api } from "../api";
-import { formatCost, formatTokens } from "../components/usage/chartUtils";
 import { useNavigation } from "../composables/useNavigation";
+import { sessionWorkspaceState as state } from "../composables/useWorkspaceState";
 import { useDebouncedGatewayRefresh } from "../composables/useDebouncedGatewayRefresh";
+import { formatCost, formatTokens } from "../components/usage/chartUtils";
+import { formatDurationMs } from "../utils/formatDuration";
 import type {
   ClientSessionOverview,
-  SessionActivityStatus,
-  SessionConversationOverview,
+  SessionComposition,
+  RequestLogEntry,
 } from "../types";
-
-type StatusFilter = "all" | SessionActivityStatus;
-
 const nav = useNavigation();
-const sessions = ref<ClientSessionOverview[]>([]);
-const loading = ref(false);
-const selectedId = ref<string | null>(null);
-const statusFilter = ref<StatusFilter>("all");
-const clientFilter = ref("");
-const copied = ref(false);
-
-const selectedSession = computed(
-  () => sessions.value.find((session) => session.session_id === selectedId.value) ?? null,
+const sessions = ref<ClientSessionOverview[]>([]),
+  composition = ref<SessionComposition | null>(null),
+  requests = ref<RequestLogEntry[]>([]);
+const loading = ref(false),
+  detailLoading = ref(false),
+  mobileDetail = ref(false),
+  error = ref(""),
+  detailError = ref("");
+const requestTotal = ref(0);
+let detailSequence = 0;
+const projects = computed(() =>
+  [
+    ...new Set(
+      sessions.value.map((s) => s.workspace).filter((v): v is string => !!v),
+    ),
+  ].map((v) => ({ label: v, value: v })),
 );
-
-const clientOptions = computed(() => {
-  const set = new Set<string>();
-  for (const session of sessions.value) {
-    if (session.client?.trim()) set.add(session.client.trim());
-  }
-  return [...set].sort((a, b) => a.localeCompare(b, "zh-CN"));
-});
-
-const filteredSessions = computed(() =>
-  sessions.value.filter((session) => {
-    if (statusFilter.value !== "all" && session.status !== statusFilter.value) return false;
-    if (clientFilter.value && session.client !== clientFilter.value) return false;
-    return true;
-  }),
+const clients = computed(() =>
+  [
+    ...new Set(
+      sessions.value.map((s) => s.client).filter((v): v is string => !!v),
+    ),
+  ].map((v) => ({ label: v, value: v })),
 );
-
-async function refresh() {
-  loading.value = true;
-  try {
-    sessions.value = await api.listClientSessionOverviews(200);
-    const stillVisible = filteredSessions.value.some((s) => s.session_id === selectedId.value);
-    if (!stillVisible) {
-      selectedId.value = filteredSessions.value[0]?.session_id ?? null;
-    } else if (!selectedId.value && filteredSessions.value.length) {
-      selectedId.value = filteredSessions.value[0].session_id;
-    }
-  } catch (err) {
-    console.error("Failed to load sessions:", err);
-  } finally {
-    loading.value = false;
-  }
-}
-
-function selectSession(sessionId: string) {
-  selectedId.value = sessionId;
-}
-
-function sessionTitle(session: ClientSessionOverview) {
-  return session.project_label ?? `${session.client ?? "client"} · ${session.session_id.slice(0, 8)}`;
-}
-
-function shortSessionId(id: string) {
-  if (id.length <= 14) return id;
-  return `${id.slice(0, 8)}…${id.slice(-4)}`;
-}
-
-function formatSeenAt(value: string | null | undefined) {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(undefined, {
+const filtered = computed(() =>
+  sessions.value.filter(
+    (s) =>
+      (!state.client || state.client === s.client) &&
+      (!state.project || state.project === s.workspace) &&
+      (!state.status || state.status === s.status) &&
+      [s.project_label, s.session_id, s.model, s.workspace]
+        .join(" ")
+        .toLowerCase()
+        .includes(state.search.trim().toLowerCase()),
+  ),
+);
+const current = computed(() =>
+  filtered.value.find((s) => s.session_id === state.selected),
+);
+const failures = computed(() =>
+  composition.value?.turns.reduce((n, t) => n + t.failed_count, 0),
+);
+const time = (value: string) =>
+  new Date(value).toLocaleString(undefined, {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    second: "2-digit",
   });
-}
-
-function formatContextPercent(value: number | null | undefined) {
-  if (value == null) return "—";
-  return `${value.toFixed(1)}%`;
-}
-
-function statusLabel(status: SessionActivityStatus) {
-  if (status === "active") return "活跃";
-  if (status === "idle") return "空闲";
-  return "归档";
-}
-
-function statusClass(status: SessionActivityStatus) {
-  return `status-pill status-${status}`;
-}
-
-function openSessionLogs() {
-  if (!selectedSession.value) return;
-  nav.openLogs({
-    client_session_id: selectedSession.value.session_id,
-    label: sessionTitle(selectedSession.value),
-    source: "sessions",
-  });
-}
-
-function openConversationLogs(conversation: SessionConversationOverview) {
-  if (!selectedSession.value) return;
-  nav.openLogs({
-    conversation_key: conversation.conversation_key,
-    label: conversation.summary || conversation.model || conversation.conversation_key,
-    source: "sessions",
-  });
-}
-
-async function copySessionId() {
-  if (!selectedSession.value) return;
+const title = (s: ClientSessionOverview) =>
+  s.project_label || s.workspace?.split("/").pop() || s.session_id;
+const status = (s: ClientSessionOverview) =>
+  s.status === "active"
+    ? "进行中"
+    : s.status === "archived"
+      ? "已归档"
+      : "空闲";
+async function loadDetail(more = false) {
+  if (!state.selected) return;
+  const id = state.selected,
+    seq = ++detailSequence;
+  detailLoading.value = true;
+  detailError.value = "";
+  if (!more) {
+    requests.value = [];
+    composition.value = null;
+    requestTotal.value = 0;
+  }
   try {
-    await navigator.clipboard.writeText(selectedSession.value.session_id);
-    copied.value = true;
-    window.setTimeout(() => {
-      copied.value = false;
-    }, 1200);
-  } catch {
-    // ignore
+    const [stats, result] = await Promise.all([
+      more ? Promise.resolve(composition.value) : api.getSessionComposition(id),
+      api.queryRequestLogs({
+        client_session_id: id,
+        limit: 50,
+        offset: more ? requests.value.length : 0,
+      }),
+    ]);
+    if (seq !== detailSequence || state.selected !== id) return;
+    composition.value = stats;
+    requests.value = more ? [...requests.value, ...result.data] : result.data;
+    requestTotal.value = result.total;
+  } catch (e) {
+    if (seq === detailSequence) detailError.value = String(e);
+  } finally {
+    if (seq === detailSequence) detailLoading.value = false;
   }
 }
-
+async function refresh() {
+  loading.value = true;
+  error.value = "";
+  try {
+    sessions.value = await api.listClientSessionOverviews(200);
+    const previousSelection = state.selected;
+    const focus = nav.sessionFocusId.value;
+    if (focus && sessions.value.some((s) => s.session_id === focus)) {
+      if (!filtered.value.some((s) => s.session_id === focus)) {
+        state.search = "";
+        state.client = null;
+        state.project = null;
+        state.status = null;
+      }
+      state.selected = focus;
+      mobileDetail.value = true;
+      nav.sessionFocusId.value = null;
+    }
+    if (!filtered.value.some((s) => s.session_id === state.selected))
+      state.selected = filtered.value[0]?.session_id ?? null;
+    // Selection changes load through the watcher. Keep the session list usable
+    // while an already-selected session's heavier detail query is running.
+    if (state.selected === previousSelection && state.selected) {
+      void loadDetail();
+    }
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    loading.value = false;
+  }
+}
+function choose(id: string) {
+  state.selected = id;
+  mobileDetail.value = true;
+}
+function openLogs(request?: RequestLogEntry) {
+  if (!current.value) return;
+  nav.openLogs({
+    client_session_id: current.value.session_id,
+    focus_request_id: request?.id,
+    request_id: request?.id,
+    label: title(current.value),
+    source: "sessions",
+  });
+}
 watch(
-  () => nav.sessionFocusId.value,
-  (sessionId) => {
-    if (sessionId) selectedId.value = sessionId;
+  () => state.selected,
+  () => {
+    requests.value = [];
+    composition.value = null;
+    if (state.selected) void loadDetail();
+    else detailSequence++;
   },
-  { immediate: true },
 );
-
-watch([statusFilter, clientFilter], () => {
-  if (
-    selectedId.value &&
-    !filteredSessions.value.some((s) => s.session_id === selectedId.value)
-  ) {
-    selectedId.value = filteredSessions.value[0]?.session_id ?? null;
+watch(filtered, (rows) => {
+  if (!rows.some((s) => s.session_id === state.selected)) {
+    state.selected = rows[0]?.session_id ?? null;
+    mobileDetail.value = false;
   }
 });
-
-useDebouncedGatewayRefresh(async () => {
-  await refresh();
-  if (nav.sessionFocusId.value) {
-    selectedId.value = nav.sessionFocusId.value;
-  }
-});
+useDebouncedGatewayRefresh(refresh);
 </script>
-
 <template>
-  <div class="sessions-page">
-    <div v-if="loading && !sessions.length" class="panel sessions-empty">加载中…</div>
-    <div v-else-if="!sessions.length" class="panel sessions-empty">
-      暂无会话记录。通过 Gateway 代理 Claude Code 或 Codex 发起请求后会自动采集。
+  <div class="workbench-page sessions-page">
+    <div class="workbench-toolbar">
+      <WorkbenchSearch v-model="state.search" label="搜索会话" placeholder="搜索会话、项目或 ID" /><NSelect
+        v-model:value="state.project"
+        :options="projects"
+        clearable
+        filterable
+        aria-label="会话项目"
+        placeholder="全部项目"
+      /><NSelect
+        v-model:value="state.client"
+        :options="clients"
+        clearable
+        aria-label="会话客户端"
+        placeholder="全部客户端"
+      /><NSelect
+        v-model:value="state.status"
+        :options="[
+          { label: '进行中', value: 'active' },
+          { label: '空闲', value: 'idle' },
+          { label: '已归档', value: 'archived' },
+        ]"
+        clearable
+        aria-label="会话状态"
+        placeholder="全部状态"
+      /><span class="workbench-muted">{{ filtered.length }} 个会话</span>
     </div>
-
-    <div v-else class="sessions-layout">
-      <aside class="panel sessions-list">
-        <div class="sessions-list-head">
-          <div class="panel-title sessions-list-title">会话 · {{ filteredSessions.length }}</div>
-          <div class="sessions-filters">
-            <select v-model="statusFilter" class="filter-select">
-              <option value="all">全部状态</option>
-              <option value="active">活跃</option>
-              <option value="idle">空闲</option>
-              <option value="archived">归档</option>
-            </select>
-            <select v-model="clientFilter" class="filter-select">
-              <option value="">全部 Client</option>
-              <option v-for="client in clientOptions" :key="client" :value="client">
-                {{ client }}
-              </option>
-            </select>
+    <div v-if="error" class="workbench-error" role="alert">
+      {{ error }}<button class="btn btn-sm" @click="refresh">重试</button>
+    </div>
+    <div
+      class="workbench-surface workbench-split session-split"
+      :class="{ 'detail-open': mobileDetail }"
+    >
+      <aside class="workbench-list">
+        <div class="workbench-list-scroll">
+          <button
+            v-for="s in filtered"
+            :key="s.session_id"
+            class="workbench-entry session-item"
+            :class="{ active: state.selected === s.session_id }"
+            @click="choose(s.session_id)"
+          >
+            <span class="entry-line"
+              ><span>{{ s.client || "未知客户端" }}</span
+              ><time>{{ time(s.last_seen_at) }}</time></span
+            ><strong>{{ title(s) }}</strong
+            ><small
+              >{{ s.workspace || "未记录项目" }} · {{ s.session_id }}</small
+            ><span class="entry-line"
+              ><span
+                >{{ s.request_count }} 次请求 ·
+                {{ formatCost(s.estimated_cost_usd) }}</span
+              ><span class="badge" :class="s.status === 'active' ? 'ok' : ''">{{
+                status(s)
+              }}</span></span
+            >
+          </button>
+          <div v-if="!filtered.length" class="workbench-empty">
+            {{ loading ? "加载中…" : "没有匹配的会话" }}
           </div>
         </div>
-
-        <div v-if="!filteredSessions.length" class="sessions-filter-empty">当前筛选无匹配会话</div>
-        <div v-else class="sessions-list-scroll">
-          <button
-            v-for="session in filteredSessions"
-            :key="session.session_id"
-            type="button"
-            class="session-item"
-            :class="{ active: session.session_id === selectedId }"
-            @click="selectSession(session.session_id)"
-          >
-            <div class="session-item-head">
-              <span class="session-title">{{ sessionTitle(session) }}</span>
-              <span :class="statusClass(session.status)">{{ statusLabel(session.status) }}</span>
-            </div>
-            <div class="session-item-sub">
-              <span class="mono">{{ shortSessionId(session.session_id) }}</span>
-              <span>{{ session.model ?? "—" }}</span>
-            </div>
-            <div class="session-item-bar">
-              <div
-                class="session-item-bar-fill"
-                :style="{ width: (session.context_usage_percent ?? 0) + '%' }"
-              />
-            </div>
-            <div class="session-item-meta">
-              <span>{{ session.request_count }} 请求 · {{ formatTokens(session.total_tokens) }}</span>
-              <span class="muted">{{ formatSeenAt(session.last_seen_at) }}</span>
-            </div>
-          </button>
+        <div v-if="sessions.length === 200" class="workbench-pagination">
+          最近 200 个会话
         </div>
       </aside>
-
-      <section v-if="selectedSession" class="sessions-detail">
-        <div class="panel detail-panel">
-          <div class="detail-accent-bar" />
-          <div class="detail-head">
-            <div class="detail-head-left">
-              <div class="detail-eyebrow">
-                <span :class="statusClass(selectedSession.status)">
-                  <span class="status-dot" />{{ statusLabel(selectedSession.status) }}
-                </span>
-                <span class="detail-eyebrow-sep">·</span>
-                <span>{{ selectedSession.client ?? "—" }}</span>
-              </div>
-              <h2 class="detail-title">{{ sessionTitle(selectedSession) }}</h2>
-              <div class="detail-id-row">
-                <code class="mono detail-id">{{ selectedSession.session_id }}</code>
-                <button type="button" class="btn btn-sm btn-ghost" @click="copySessionId">
-                  {{ copied ? "已复制" : "复制 ID" }}
-                </button>
-              </div>
-              <div class="detail-meta-row">
-                <span>{{ selectedSession.provider_name ?? selectedSession.provider_id ?? "—" }}</span>
-                <span class="detail-meta-sep">·</span>
-                <span>{{ selectedSession.model ?? "—" }}</span>
-                <span class="detail-meta-sep">·</span>
-                <span>最近 {{ formatSeenAt(selectedSession.last_seen_at) }}</span>
-              </div>
-            </div>
-            <button type="button" class="btn btn-sm btn-primary session-logs-btn" @click="openSessionLogs">
-              查看全部请求 →
-            </button>
-          </div>
-
-          <div class="metrics-grid">
-            <div class="metric-card metric-accent">
-              <div class="metric-card-body">
-                <div class="metric-val">{{ formatContextPercent(selectedSession.context_usage_percent) }}</div>
-                <div class="metric-label">上下文占用</div>
-              </div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-card-body">
-                <div class="metric-val">{{ selectedSession.conversation_count }}</div>
-                <div class="metric-label">对话</div>
-              </div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-card-body">
-                <div class="metric-val">{{ selectedSession.request_count }}</div>
-                <div class="metric-label">请求</div>
-              </div>
-            </div>
-            <div class="metric-card metric-cost">
-              <div class="metric-card-body">
-                <div class="metric-val">{{ formatCost(selectedSession.estimated_cost_usd) }}</div>
-                <div class="metric-label">预估花费</div>
-              </div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-card-body">
-                <div class="metric-val">{{ formatTokens(selectedSession.total_tokens) }}</div>
-                <div class="metric-label">总 Token</div>
-              </div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-card-body">
-                <div class="metric-val">{{ formatTokens(selectedSession.cache_read_tokens) }}</div>
-                <div class="metric-label">缓存读取</div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="panel conversations-panel">
-          <div class="panel-title conversations-title">
-            对话
-            <span class="conversations-count">{{ selectedSession.conversations.length }}</span>
-          </div>
-          <div v-if="!selectedSession.conversations.length" class="conversations-empty">
-            暂无对话记录
-          </div>
-          <div v-else class="conversation-list">
+      <section class="workbench-reader">
+        <template v-if="current"
+          ><header class="workbench-reader-head">
             <button
-              v-for="conversation in selectedSession.conversations"
-              :key="conversation.conversation_key"
-              type="button"
-              class="conversation-row"
-              @click="openConversationLogs(conversation)"
+              class="workbench-link workbench-back"
+              @click="mobileDetail = false"
             >
-              <div class="conversation-row-main">
-                <div class="conversation-summary">
-                  {{ conversation.summary || conversation.model || "未命名对话" }}
-                </div>
-                <div class="conversation-row-meta">
-                  <span>{{ conversation.model ?? "—" }}</span>
-                  <span>·</span>
-                  <span>{{ conversation.turn_count }} 轮</span>
-                  <span>·</span>
-                  <span>{{ formatTokens(conversation.total_tokens) }}</span>
-                </div>
-              </div>
-              <div class="conversation-row-aside">
-                <span class="muted">{{ formatSeenAt(conversation.last_seen_at) }}</span>
-                <span class="conversation-arrow">→</span>
-              </div>
+              ‹ 返回会话列表
             </button>
-          </div>
-        </div>
+            <div class="workbench-heading">
+              <h2>{{ title(current) }}</h2>
+              <button class="btn btn-sm" @click="openLogs()">
+                查看会话日志 →
+              </button>
+            </div>
+            <p class="workbench-muted">
+              {{ current.client }} · {{ current.workspace || "未记录项目" }} ·
+              {{ current.session_id }}
+            </p>
+          </header>
+          <div class="workbench-reader-body">
+            <div class="workbench-summary">
+              <div>
+                <small>请求 / 失败</small
+                ><strong
+                  >{{ current.request_count }}
+                  <span>/ {{ failures ?? "—" }}</span></strong
+                >
+              </div>
+              <div>
+                <small>Token 用量</small
+                ><strong>{{ formatTokens(current.total_tokens) }}</strong>
+              </div>
+              <div>
+                <small>累计费用</small
+                ><strong>{{ formatCost(current.estimated_cost_usd) }}</strong>
+              </div>
+            </div>
+            <div v-if="detailError" class="workbench-error" role="alert">
+              {{ detailError
+              }}<button class="btn btn-sm" @click="loadDetail()">重试</button>
+            </div>
+            <h3 class="workbench-subtitle">模型费用构成</h3>
+            <div
+              v-for="m in composition?.models ?? []"
+              :key="m.model"
+              class="session-cost"
+            >
+              <span>{{ m.model }}</span
+              ><span>{{ m.request_count }} 次</span
+              ><strong>{{ formatCost(m.estimated_cost_usd) }}</strong>
+            </div>
+            <p v-if="!composition?.models.length" class="workbench-muted">
+              {{ detailLoading ? "加载中…" : "暂无模型费用记录" }}
+            </p>
+            <div class="workbench-heading session-timeline-heading">
+              <h3>调用时间线</h3>
+              <span class="workbench-muted"
+                >最近发生在前 · {{ requests.length }} / {{ requestTotal }}</span
+              >
+            </div>
+            <button
+              v-for="r in requests"
+              :key="r.id"
+              class="session-event"
+              @click="openLogs(r)"
+            >
+              <time>{{ time(r.timestamp) }}</time
+              ><span
+                ><strong>{{ r.model || "未识别模型" }}</strong
+                ><small
+                  >{{ r.conversation_key || r.id }} ·
+                  {{ formatDurationMs(r.latency_ms) }} ·
+                  {{ formatTokens(r.total_tokens ?? 0) }} Token</small
+                ></span
+              ><span
+                class="badge"
+                :class="
+                  r.status < 400 && (!r.outcome || r.outcome === 'ok')
+                    ? 'ok'
+                    : 'err'
+                "
+                >{{
+                  r.status < 400 && (!r.outcome || r.outcome === "ok")
+                    ? "成功"
+                    : "异常"
+                }}
+                {{ r.status }}</span
+              ><span>›</span>
+            </button>
+            <p
+              v-if="!requests.length && !detailLoading"
+              class="workbench-muted"
+            >
+              暂无保留的请求记录
+            </p>
+            <button
+              v-if="requests.length < requestTotal"
+              class="btn btn-sm timeline-more"
+              :disabled="detailLoading"
+              @click="loadDetail(true)"
+            >
+              {{ detailLoading ? "加载中…" : "加载更多请求" }}
+            </button>
+            <details class="session-extra">
+              <summary>会话统计与对话索引</summary>
+              <p class="workbench-muted">
+                上下文占用
+                {{
+                  current.context_usage_percent == null
+                    ? "—"
+                    : current.context_usage_percent.toFixed(1) + "%"
+                }}
+                · 缓存读取 {{ formatTokens(current.cache_read_tokens) }} ·
+                {{ current.conversation_count }} 个对话
+              </p>
+              <button
+                v-for="c in current.conversations"
+                :key="c.conversation_key"
+                class="session-event"
+                @click="
+                  nav.openLogs({
+                    conversation_key: c.conversation_key,
+                    label: c.summary || c.model || c.conversation_key,
+                    source: 'sessions',
+                    client_session_id: current.session_id,
+                  })
+                "
+              >
+                <span>{{ c.summary || c.model || c.conversation_key }}</span
+                ><span>{{ c.turn_count }} 轮 →</span>
+              </button>
+            </details>
+          </div></template
+        >
+        <div v-else class="workbench-empty">选择会话查看详情</div>
       </section>
     </div>
   </div>
 </template>
-
 <style scoped>
-.sessions-page {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 16px;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.sessions-empty,
-.sessions-filter-empty,
-.conversations-empty {
-  color: var(--text-muted);
-  font-size: 0.88rem;
-}
-
-.sessions-filter-empty,
-.conversations-empty {
-  padding: 16px 4px;
-}
-
-.sessions-layout {
+.session-cost {
   display: grid;
-  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 70px 100px;
   gap: 16px;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
 }
-
-.sessions-list {
+.session-cost > span:first-child {
+  overflow-wrap: anywhere;
+}
+.session-cost > span:nth-child(2) {
+  color: var(--text-muted);
+}
+.session-cost strong {
+  text-align: right;
+}
+.session-timeline-heading {
+  margin: 26px 0 12px;
+}
+.session-event {
   display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-  margin-bottom: 0;
+  align-items: center;
+  width: 100%;
+  gap: 14px;
+  padding: 15px 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  text-align: left;
+  color: var(--text);
+  font-size: 12px;
 }
-
-.sessions-list-head {
+.session-event:hover {
+  background: var(--bg-hover);
+}
+.session-event time {
+  width: 110px;
+  color: var(--text-muted);
+  font-size: 11px;
   flex-shrink: 0;
+}
+.session-event > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.session-event strong {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.session-event small {
+  display: block;
+  color: var(--text-muted);
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+}
+.session-event .badge {
+  flex-shrink: 0;
+}
+.session-extra {
+  margin-top: 24px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+.session-extra summary {
+  font-size: 12px;
+  cursor: pointer;
+  color: var(--text-muted);
   margin-bottom: 12px;
 }
-
-.sessions-list-title {
-  margin-bottom: 10px;
+.timeline-more {
+  margin-top: 12px;
 }
-
-.sessions-filters {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.filter-select {
-  width: 100%;
-  min-width: 0;
-  font-size: 0.78rem;
-}
-
-.sessions-list-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding-right: 4px;
-  margin-right: -4px;
-}
-
-.session-item {
-  width: 100%;
-  text-align: left;
-  padding: 12px 14px;
-  margin-bottom: 6px;
-  border: 1px solid var(--border-subtle);
-  border-left: 3px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  cursor: pointer;
-  transition:
-    border-color var(--transition),
-    background var(--transition),
-    box-shadow var(--transition);
-}
-
-.session-item:hover {
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
-  border-left-color: color-mix(in srgb, var(--accent) 30%, var(--border));
-  background: color-mix(in srgb, var(--accent) 4%, transparent);
-}
-
-.session-item.active {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  border-left-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
-}
-
-.session-item-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.session-title {
-  font-weight: 600;
-  color: var(--text);
-  font-size: 0.88rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.session-item-sub {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 6px;
-  font-size: 0.72rem;
-  color: var(--text-dim);
-}
-
-.session-item-bar {
-  height: 3px;
-  margin-top: 10px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--accent) 10%, var(--border-subtle));
-  overflow: hidden;
-}
-
-.session-item-bar-fill {
-  height: 100%;
-  border-radius: 2px;
-  background: linear-gradient(90deg, var(--accent-muted), var(--accent));
-  transition: width 0.4s ease;
-}
-
-.session-item-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 8px;
-  font-size: 0.76rem;
-  color: var(--text-muted);
-}
-
-.muted {
-  color: var(--text-dim);
-}
-
-.mono {
-  font-family: var(--mono);
-}
-
-.sessions-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.detail-panel,
-.conversations-panel {
-  position: relative;
-  overflow: hidden;
-}
-
-.detail-accent-bar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 3px;
-  background: var(--gradient-brand);
-}
-
-.detail-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 18px;
-}
-
-.detail-eyebrow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-  font-size: 0.78rem;
-  color: var(--text-muted);
-}
-
-.detail-eyebrow-sep,
-.detail-meta-sep {
-  color: var(--border);
-}
-
-.detail-title {
-  margin: 0;
-  font-size: 1.25rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.3;
-}
-
-.detail-id-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.detail-id {
-  font-size: 0.72rem;
-  color: var(--text-dim);
-  max-width: min(420px, 60vw);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.detail-meta-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-  font-size: 0.78rem;
-  color: var(--text-muted);
-}
-
-.session-logs-btn {
-  flex-shrink: 0;
-}
-
-.metrics-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.metric-card {
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg);
-}
-
-.metric-card.metric-accent {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
-  background: color-mix(in srgb, var(--accent) 6%, var(--bg));
-}
-
-.metric-card.metric-cost {
-  border-color: color-mix(in srgb, var(--amber) 28%, var(--border));
-  background: color-mix(in srgb, var(--amber) 6%, var(--bg));
-}
-
-.metric-val {
-  font-size: 1.05rem;
-  font-weight: 700;
-  color: var(--text);
-  letter-spacing: -0.02em;
-}
-
-.metric-label {
-  margin-top: 4px;
-  font-size: 0.72rem;
-  color: var(--text-dim);
-}
-
-.conversations-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.conversations-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 6px;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.conversation-list {
-  display: grid;
-  gap: 8px;
-}
-
-.conversation-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  text-align: left;
-  padding: 12px 14px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  cursor: pointer;
-  transition:
-    border-color var(--transition),
-    background var(--transition);
-}
-
-.conversation-row:hover {
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
-  background: color-mix(in srgb, var(--accent) 5%, var(--bg));
-}
-
-.conversation-summary {
-  font-size: 0.88rem;
-  font-weight: 550;
-  color: var(--text);
-  line-height: 1.4;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.conversation-row-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-  font-size: 0.74rem;
-  color: var(--text-dim);
-}
-
-.conversation-row-aside {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  font-size: 0.74rem;
-}
-
-.conversation-arrow {
-  color: var(--accent);
-}
-
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 600;
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.status-active {
-  color: var(--green);
-  background: var(--green-soft);
-}
-
-.status-idle {
-  color: var(--amber);
-  background: var(--amber-soft);
-}
-
-.status-archived {
-  color: var(--text-dim);
-  background: color-mix(in srgb, var(--text-dim) 12%, transparent);
-}
-
-@media (max-width: 900px) {
-  .sessions-layout {
-    grid-template-columns: 1fr;
+@media (max-width: 600px) {
+  .session-event {
+    flex-wrap: wrap;
+    gap: 8px;
   }
-
-  .sessions-list {
-    max-height: 320px;
+  .session-event time {
+    width: 100%;
   }
-
-  .metrics-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .session-cost {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 8px;
   }
 }
 </style>

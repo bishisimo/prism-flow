@@ -1,26 +1,26 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { NDrawer, NDrawerContent, NSpin, NTag } from "naive-ui";
+import { NSpin, NTag } from "naive-ui";
 import { api } from "../../api";
+import RequestWireView from "./RequestWireView.vue";
 import LogContentTree from "../LogContentTree.vue";
 import {
   conversationCostTotal,
   conversationDurationLabel,
   conversationTokenBreakdown,
   conversationTitle,
-  maxTurnNumber,
   type LogConversation,
 } from "../../utils/logConversations";
 import {
   extractAssistantPreview,
   extractLastUserMessage,
+  truncateText,
 } from "../../utils/logContentUtils";
 import type { RequestLogDetailView, RequestLogEntry, RequestOutcome } from "../../types";
 import {
-  errorKindLabel,
-  errorLayerLabel,
+  errorRequestId,
   formatErrorAttribution,
-  isUpstreamFailure,
+  humanErrorMessage,
   requestOutcomeLabel,
   requestOutcomeTagType,
 } from "../../utils/errorLabels";
@@ -32,19 +32,14 @@ const props = defineProps<{
 const selectedTurnId = defineModel<string | null>("selectedTurnId", { default: null });
 
 const detail = ref<RequestLogDetailView | null>(null);
+const detailTab = ref<"content" | "wire">("content");
+let detailRequest = 0;
+let previewRequest = 0;
 const detailLoading = ref(false);
 const detailError = ref("");
 const previewCache = ref<Map<string, RequestLogDetailView>>(new Map());
 const previewsLoading = ref(false);
 
-const drawerOpen = computed({
-  get: () => selectedTurnId.value !== null,
-  set: (open: boolean) => {
-    if (!open) {
-      closeDetailDrawer();
-    }
-  },
-});
 
 const selectedTurn = computed(
   () => props.conversation?.turns.find((turn) => turn.id === selectedTurnId.value) ?? null,
@@ -102,6 +97,7 @@ watch(selectedTurnId, async (turnId) => {
 });
 
 async function loadTurnPreviews(conversation: LogConversation) {
+  const request = ++previewRequest;
   previewsLoading.value = true;
   try {
     const entries = await Promise.all(
@@ -120,13 +116,14 @@ async function loadTurnPreviews(conversation: LogConversation) {
         next.set(entry[0], entry[1]);
       }
     }
-    previewCache.value = next;
+    if (request === previewRequest && props.conversation?.id === conversation.id) previewCache.value = next;
   } finally {
-    previewsLoading.value = false;
+    if (request === previewRequest) previewsLoading.value = false;
   }
 }
 
 async function loadTurnDetail(turnId: string) {
+  const request = ++detailRequest;
   const cached = previewCache.value.get(turnId);
   if (cached) {
     detail.value = cached;
@@ -139,11 +136,12 @@ async function loadTurnDetail(turnId: string) {
   detailError.value = "";
   detail.value = null;
   try {
-    detail.value = await api.getRequestLogDetail(turnId);
+    const result = await api.getRequestLogDetail(turnId);
+    if (request === detailRequest && selectedTurnId.value === turnId) detail.value = result;
   } catch (err) {
-    detailError.value = err instanceof Error ? err.message : String(err);
+    if (request === detailRequest) detailError.value = err instanceof Error ? err.message : String(err);
   } finally {
-    detailLoading.value = false;
+    if (request === detailRequest) detailLoading.value = false;
   }
 }
 
@@ -152,6 +150,7 @@ function selectTurn(turnId: string) {
 }
 
 function closeDetailDrawer() {
+  detailRequest++;
   selectedTurnId.value = null;
   detail.value = null;
   detailError.value = "";
@@ -188,13 +187,8 @@ function formatCostTotal(value: number) {
   }).format(value);
 }
 
-function turnLabel(turn: RequestLogEntry, index: number, total: number) {
-  if (total > 1) {
-    return `请求 ${index + 1}`;
-  }
-  if (turn.turn_number > 0) {
-    return `第 ${turn.turn_number} 轮`;
-  }
+function turnLabel(_turn: RequestLogEntry, index: number, total: number) {
+  if (total > 1) return `请求 ${index + 1}`;
   return "请求";
 }
 
@@ -216,15 +210,34 @@ function turnOutcomeTagType(turn: RequestLogEntry) {
 
 function turnAssistantPreview(turnId: string): string | null {
   const cached = previewCache.value.get(turnId);
-  if (!cached) {
+  if (!cached || cached.response?.kind === "error") {
     return null;
   }
   return extractAssistantPreview(cached.response);
 }
+
+function turnErrorPreview(turn: RequestLogEntry): string | null {
+  const message = humanErrorMessage(turn.error, turn.error_detail);
+  if (!message) {
+    return null;
+  }
+  return truncateText(message, 240);
+}
+
+const detailErrorMessage = computed(() => {
+  if (!detail.value) return "";
+  return humanErrorMessage(detail.value.log.error, detail.value.log.error_detail);
+});
+
+const detailRequestId = computed(() => {
+  if (!detail.value) return null;
+  return errorRequestId(detail.value.log.error, detail.value.log.error_detail);
+});
 </script>
 
 <template>
-  <div v-if="!conversation" class="empty-column">请选择左侧对话查看轮次。</div>
+  <div class="request-workspace" :class="{ inspecting: selectedTurnId !== null }">
+  <div v-if="!conversation" class="empty-column">请选择左侧对话。</div>
   <div v-else class="conversation-panel">
     <header class="conversation-header">
       <div class="header-main">
@@ -237,10 +250,6 @@ function turnAssistantPreview(turnId: string): string | null {
         </div>
       </div>
       <div class="header-stats">
-        <div class="stat">
-          <span class="stat-val">{{ maxTurnNumber(conversation) }}</span>
-          <span class="stat-label">轮次</span>
-        </div>
         <div class="stat">
           <span class="stat-val">{{ conversation.turns.length }}</span>
           <span class="stat-label">请求</span>
@@ -258,19 +267,14 @@ function turnAssistantPreview(turnId: string): string | null {
 
     <section class="timeline-pane">
       <div class="pane-title">
-        {{ isMultiTurn ? "对话轮次" : "请求" }}
+        请求
         <span class="pane-subtitle">
-          {{ isMultiTurn ? `${turnGroups.length} 轮 · ${conversation.turns.length} 次请求` : `${conversation.turns.length} 条` }}
-          · 点击查看详情
+          {{ conversation.turns.length }} 次 · 点击查看详情
         </span>
       </div>
       <NSpin :show="previewsLoading">
         <div class="timeline">
           <template v-for="group in turnGroups" :key="group.turnNumber">
-            <div v-if="isMultiTurn && turnGroups.length > 1" class="turn-group-header">
-              <span class="turn-group-label">第 {{ group.turnNumber }} 轮</span>
-              <span v-if="group.requests.length > 1" class="turn-group-count">{{ group.requests.length }} 次请求</span>
-            </div>
             <button
               v-for="(turn, reqIndex) in group.requests"
               :key="turn.id"
@@ -302,6 +306,9 @@ function turnAssistantPreview(turnId: string): string | null {
                 <div v-if="turnAssistantPreview(turn.id)" class="timeline-assistant">
                   {{ turnAssistantPreview(turn.id) }}
                 </div>
+                <div v-if="turnErrorPreview(turn)" class="timeline-error">
+                  {{ turnErrorPreview(turn) }}
+                </div>
                 <div class="timeline-meta">
                   <span>{{ turn.model ?? "—" }}</span>
                   <span>{{ turn.total_tokens?.toLocaleString() ?? "—" }} tok</span>
@@ -319,11 +326,14 @@ function turnAssistantPreview(turnId: string): string | null {
     </section>
   </div>
 
-  <NDrawer v-model:show="drawerOpen" :width="640" placement="right">
-    <NDrawerContent closable :title="drawerTitle">
+  <section v-if="selectedTurnId !== null" class="request-inspector" aria-label="请求详情">
+    <header class="inspector-header"><strong>{{ drawerTitle }}</strong><button class="btn btn-sm" @click="closeDetailDrawer">收起详情</button></header>
       <NSpin :show="detailLoading">
-        <div v-if="detailError" class="detail-error">{{ detailError }}</div>
+        <div v-if="detailError" class="detail-error" role="alert">{{ detailError }}<button v-if="selectedTurnId" class="btn btn-sm" @click="loadTurnDetail(selectedTurnId)">重试</button></div>
         <template v-else-if="detail">
+          <div class="category-tabs" aria-label="请求详情视图"><button :class="{ active: detailTab === 'content' }" @click="detailTab = 'content'">内容与统计</button><button :class="{ active: detailTab === 'wire' }" @click="detailTab = 'wire'">原始报文</button></div>
+          <RequestWireView v-if="detailTab === 'wire'" :detail="detail" />
+          <div v-else>
           <div class="detail-meta">
             <div><span class="meta-label">时间</span>{{ formatTime(detail.log.timestamp) }}</div>
             <div><span class="meta-label">路径</span><code>{{ detail.log.path }}</code></div>
@@ -337,6 +347,7 @@ function turnAssistantPreview(turnId: string): string | null {
             <div>
               <span class="meta-label">预估花费</span>{{ formatLogCost(detail.log) }}
             </div>
+            <div><span class="meta-label">状态</span>{{ detail.log.status }}</div>
             <div><span class="meta-label">延迟</span>{{ detail.log.latency_ms }}ms</div>
             <div v-if="detail.log.outcome && detail.log.outcome !== 'ok'">
               <span class="meta-label">结果</span>
@@ -346,32 +357,36 @@ function turnAssistantPreview(turnId: string): string | null {
             </div>
           </div>
 
-          <div v-if="detail.log.error_detail" class="error-attribution">
-            <div class="error-attribution-head">
-              <NTag :type="isUpstreamFailure(detail.log.error_detail) ? 'warning' : 'error'" size="small">
-                {{ formatErrorAttribution(detail.log.error_detail) }}
-              </NTag>
-              <span v-if="detail.log.error_detail.upstream_status" class="error-meta">
-                上游 HTTP {{ detail.log.error_detail.upstream_status }}
+          <div v-if="detailErrorMessage || detail.log.error_detail" class="error-card">
+            <div class="error-card-top">
+              <span class="error-kicker">
+                {{ detail.log.error_detail ? formatErrorAttribution(detail.log.error_detail) : "错误" }}
+              </span>
+              <span v-if="detail.log.error_detail?.upstream_status" class="error-status">
+                HTTP {{ detail.log.error_detail.upstream_status }}
+              </span>
+              <span v-else-if="detail.log.status >= 400" class="error-status">
+                HTTP {{ detail.log.status }}
               </span>
             </div>
-            <div class="error-attribution-message">{{ detail.log.error_detail.message }}</div>
-            <div v-if="detail.log.error_detail.upstream_url" class="error-meta">
-              <span class="meta-label">上游</span>
+            <p v-if="detailErrorMessage" class="error-card-message">{{ detailErrorMessage }}</p>
+            <p v-if="detailRequestId" class="error-card-id">
+              <span>Request ID</span>
+              <code>{{ detailRequestId }}</code>
+            </p>
+            <p v-if="detail.log.error_detail?.upstream_url" class="error-card-id">
+              <span>上游</span>
               <code>{{ detail.log.error_detail.upstream_url }}</code>
-            </div>
-            <div v-if="detail.log.error_detail.bytes_sent_to_client != null" class="error-meta">
+            </p>
+            <p
+              v-if="detail.log.error_detail?.bytes_sent_to_client != null"
+              class="error-card-note"
+            >
               已向客户端发送 {{ detail.log.error_detail.bytes_sent_to_client.toLocaleString() }} 字节后中断
-            </div>
-            <div class="error-attribution-hint">
-              归因：{{ errorLayerLabel(detail.log.error_detail.layer) }} · {{ errorKindLabel(detail.log.error_detail.kind) }}
-            </div>
+            </p>
           </div>
 
           <div class="analysis-row">
-            <NTag :type="detail.analysis.is_multi_turn ? 'info' : 'default'" size="small">
-              {{ detail.analysis.is_multi_turn ? "多轮对话请求" : "单轮对话请求" }}
-            </NTag>
             <NTag size="small">消息 {{ detail.analysis.message_count }}</NTag>
             <NTag size="small">用户轮次 {{ detail.analysis.turn_number }}</NTag>
             <NTag v-if="detail.analysis.has_tool_use" size="small" type="success">含工具</NTag>
@@ -415,24 +430,28 @@ function turnAssistantPreview(turnId: string): string | null {
             </section>
 
             <section class="detail-section">
-              <h3 class="detail-heading">助手回复</h3>
+              <h3 class="detail-heading">
+                {{ detail.response?.kind === "error" ? "上游错误响应" : "助手回复" }}
+              </h3>
               <LogContentTree v-if="detail.response" :nodes="[detail.response]" />
               <div v-else class="empty-inline">无回复内容</div>
             </section>
           </template>
 
-          <section v-if="detail.log.error || detail.log.error_detail" class="detail-section">
-            <h3 class="detail-heading">错误</h3>
-            <pre v-if="detail.log.error" class="log-text error">{{ detail.log.error }}</pre>
-            <pre v-else-if="detail.log.error_detail" class="log-text error">{{ detail.log.error_detail.message }}</pre>
-          </section>
+          </div>
         </template>
       </NSpin>
-    </NDrawerContent>
-  </NDrawer>
+  </section>
+  </div>
 </template>
 
 <style scoped>
+.request-workspace { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.request-workspace.inspecting { grid-template-columns: minmax(220px, .8fr) minmax(320px, 1.2fr); }
+.request-inspector { min-width: 0; overflow-y: auto; border-left: 1px solid var(--border); padding: 16px; }
+.inspector-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; font-size: 13px; }
+@media(max-width: 1200px) { .request-workspace.inspecting { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }.inspecting .conversation-panel { max-height: 280px; flex: none; }.request-inspector { border-left: none; border-top: 1px solid var(--border); overflow: visible; } }
+
 .conversation-panel {
   display: flex;
   flex-direction: column;
@@ -666,6 +685,14 @@ function turnAssistantPreview(turnId: string): string | null {
   margin-bottom: 8px;
 }
 
+.timeline-error {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
+  margin-bottom: 8px;
+  word-break: break-word;
+}
+
 .timeline-meta {
   display: flex;
   flex-wrap: wrap;
@@ -764,42 +791,58 @@ function turnAssistantPreview(turnId: string): string | null {
   font-size: 13px;
 }
 
-.log-text.error {
-  color: var(--rose);
-  border-color: var(--rose-soft);
-  background: var(--rose-soft);
-}
-
-.error-attribution {
+.error-card {
   margin: 14px 0 16px;
   padding: 12px 14px;
   border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border-subtle));
-  background: color-mix(in srgb, var(--amber) 8%, var(--bg-elevated));
+  border: 1px solid color-mix(in srgb, var(--rose) 28%, var(--border-subtle));
+  background: color-mix(in srgb, var(--rose) 6%, var(--bg-elevated));
 }
 
-.error-attribution-head {
+.error-card-top {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
 }
 
-.error-attribution-message {
-  font-size: 13px;
-  color: var(--text);
-  line-height: 1.45;
-  margin-bottom: 8px;
+.error-kicker {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rose);
 }
 
-.error-attribution-hint,
-.error-meta {
+.error-status {
+  flex-shrink: 0;
+  font-family: var(--mono);
   font-size: 12px;
   color: var(--text-muted);
 }
 
-.error-meta + .error-meta {
-  margin-top: 4px;
+.error-card-message {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.error-card-id,
+.error-card-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.error-card-id code {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+  word-break: break-all;
 }
 </style>

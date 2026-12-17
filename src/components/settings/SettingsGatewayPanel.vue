@@ -1,11 +1,20 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { NButton, NCheckbox, NForm, NFormItem, NInput, NInputNumber, NSelect, NText } from "naive-ui";
-import type { AppSettings } from "../../types";
+import type { AppSettings, Provider } from "../../types";
 
-defineProps<{
+const props = defineProps<{
   settings: AppSettings;
   saving: boolean;
+  providers: Provider[];
 }>();
+
+const passthroughOptions = computed(() =>
+  props.providers.map((provider) => ({
+    label: provider.enabled ? provider.name : `${provider.name}（已停用）`,
+    value: provider.id,
+  })),
+);
 
 const emit = defineEmits<{
   save: [];
@@ -16,7 +25,7 @@ const emit = defineEmits<{
 <template>
   <div class="settings-panel">
     <header class="settings-panel-header">
-      <h2 class="settings-panel-title">Gateway</h2>
+      <h2 class="settings-panel-title">本地网关</h2>
       <p class="settings-panel-desc">本地代理监听地址与启动行为。</p>
     </header>
 
@@ -71,41 +80,22 @@ const emit = defineEmits<{
 
       <section class="gateway-section">
         <div class="section-header">
-          <svg class="section-icon" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/><path d="M12 8v8"/><path d="m8 12 4 4 4-4"/><path d="m8 12 4-4 4 4"/></svg>
-          <span class="section-title">Provider 切换模式</span>
+          <svg class="section-icon" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v4H4z"/><path d="M6 12h12"/><path d="M8 16h8"/><path d="M10 20h4"/></svg>
+          <span class="section-title">未登记模型</span>
         </div>
         <NForm label-placement="top" class="gateway-form">
-          <NFormItem label="会话与默认 Provider 的关系">
+          <NFormItem label="透传渠道">
             <NSelect
-              v-model:value="settings.provider_switch_mode"
-              :options="[
-                { label: '跟随默认（立即生效）', value: 'follow_default' },
-                { label: '会话绑定（推荐）', value: 'session_bind' },
-              ]"
+              v-model:value="settings.passthrough_provider_id"
+              :options="passthroughOptions"
+              clearable
+              placeholder="关闭。未登记模型将被拒绝"
             />
           </NFormItem>
         </NForm>
-        <NText depth="3" class="settings-hint">
-          会话绑定模式下，同一 session_id 将固定使用首次命中的 Provider，不会因为默认 Provider 变更而切换。
-        </NText>
-      </section>
-
-      <section class="gateway-section">
-        <div class="section-header">
-          <svg class="section-icon" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-          <span class="section-title">调试</span>
-        </div>
-        <label class="checkbox-card">
-          <NCheckbox
-            :checked="settings.gateway_debug_log"
-            @update:checked="emit('toggle-debug', $event)"
-          >
-            启用 Gateway 调试日志
-          </NCheckbox>
-          <span class="checkbox-hint">
-            开启后，左侧菜单会出现「调试日志」入口，实时查看请求路由决策。
-          </span>
-        </label>
+        <span class="checkbox-hint">
+          模型目录和客户端映射均未命中时，才会把原模型名转发到这里指定的渠道。
+        </span>
       </section>
 
       <div class="gateway-actions">

@@ -7,9 +7,11 @@ use crate::models::{
     DailyErrorTrend,
 };
 use crate::models::{
-    DailyUsage, ErrorAnalysis, ErrorKindBreakdown, Provider, ProviderErrorStats, RequestLogEntry,
-    TimeGranularity, UsageBreakdown, UsageFact, UsageSummary, UsageTotals,
+    DailyUsage, ErrorAnalysis, ErrorKindBreakdown, Provider, ProviderErrorStats, TimeGranularity,
+    UsageBreakdown, UsageFact, UsageSummary, UsageTotals,
 };
+#[cfg(test)]
+use crate::models::RequestLogEntry;
 use crate::pricing;
 use crate::util;
 
@@ -35,7 +37,8 @@ pub fn summarize_logs(
     )
 }
 
-pub fn summarize_logs_with_granularity(
+#[cfg(test)]
+fn summarize_logs_with_granularity(
     logs: &[RequestLogEntry],
     providers: &[Provider],
     registry: &crate::models::ModelRegistry,
@@ -939,9 +942,7 @@ fn fill_time_buckets(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{
-        ModelAlias, ModelPricing, ModelRegistry, Provider, ProviderCapabilities, ProviderProtocol,
-    };
+    use crate::models::{ModelRegistry, Provider, ProviderCapabilities, ProviderProtocol};
 
     fn empty_registry() -> ModelRegistry {
         ModelRegistry { models: Vec::new() }
@@ -988,26 +989,12 @@ mod tests {
             name: "Test".into(),
             protocol: ProviderProtocol::OpenAiCompatible,
             base_url: "https://example.com".into(),
-            models: vec![ModelAlias {
-                registry_id: "gpt-4o".into(),
-                tier: None,
-                is_customized: true,
-                pricing: Some(ModelPricing {
-                    input_per_million: 1.0,
-                    output_per_million: 1.0,
-                    cache_read_per_million: None,
-                    cache_write_per_million: None,
-                }),
-                max_context: None,
-                published: true,
-            }],
             capabilities: ProviderCapabilities::default(),
             enabled: true,
             has_api_key: true,
             proxy_url: None,
             channel_kind: None,
-            allow_passthrough: false,
-            openai_upstream_api: None,
+            request_headers: vec![],
         }
     }
 

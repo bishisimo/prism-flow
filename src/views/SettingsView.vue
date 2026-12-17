@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, onBeforeUnmount, reactive, ref } from "vue";
 import { useMessage } from "naive-ui";
 import SettingsAppearancePanel from "../components/settings/SettingsAppearancePanel.vue";
 import SettingsArchivePanel from "../components/settings/SettingsArchivePanel.vue";
 import SettingsGatewayPanel from "../components/settings/SettingsGatewayPanel.vue";
 import SettingsStoragePanel from "../components/settings/SettingsStoragePanel.vue";
 import SettingsVaultPanel from "../components/settings/SettingsVaultPanel.vue";
-import { useAppearance } from "../composables/useAppearance";
+import { registerLeaveGuard } from "../composables/useLeaveGuard";
+import { useAppStore } from "../composables/useAppStore";
+import { useAppearance, applyAppearancePalette } from "../composables/useAppearance";
 import { api } from "../api";
-import type { AppearanceMode, AppSettings, GatewayStatus, VaultStatus } from "../types";
+import type { AppearanceMode, AppSettings, GatewayStatus, Provider, VaultStatus } from "../types";
 
 type SettingsSection = "appearance" | "gateway" | "vault" | "archive" | "storage";
 
@@ -25,10 +27,10 @@ const menuItems: {
   label: string;
   desc: string;
 }[] = [
-  { id: "appearance", label: "外观", desc: "主题与配色" },
-  { id: "gateway", label: "Gateway", desc: "地址与启动" },
+  { id: "appearance", label: "外观配色", desc: "主题与配色" },
+  { id: "gateway", label: "本地网关", desc: "地址与启动" },
   { id: "vault", label: "安全与凭证", desc: "API Key 加密" },
-  { id: "archive", label: "日志归档", desc: "清理过期请求详情" },
+  { id: "archive", label: "日志与归档", desc: "清理过期请求详情" },
   { id: "storage", label: "数据存储", desc: "文件位置" },
 ];
 
@@ -39,11 +41,19 @@ const settings = reactive<AppSettings>({
   bind_address: "127.0.0.1",
   appearance: "dark",
   archive_after_days: 0,
-  compress_details: false,
   gateway_debug_log: false,
   close_to_tray: true,
-  provider_switch_mode: "follow_default",
+  passthrough_provider_id: null,
 });
+function gatewayDraft() {
+  return { gateway_port: settings.gateway_port, bind_address: settings.bind_address, auto_start_gateway: settings.auto_start_gateway, close_to_tray: settings.close_to_tray, passthrough_provider_id: settings.passthrough_provider_id ?? null };
+}
+const savedGateway = ref("");
+const gatewayDirty = computed(() => savedGateway.value !== "" && JSON.stringify(gatewayDraft()) !== savedGateway.value);
+registerLeaveGuard(() => !gatewayDirty.value || window.confirm("网关设置尚未保存，放弃修改？"));
+function beforeUnload(event: BeforeUnloadEvent) { if (gatewayDirty.value) { event.preventDefault(); event.returnValue = ""; } }
+onMounted(() => window.addEventListener("beforeunload", beforeUnload));
+onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
 const gateway = ref<GatewayStatus | null>(null);
 const vaultStatus = ref<VaultStatus>({
   locked: false,
@@ -51,8 +61,10 @@ const vaultStatus = ref<VaultStatus>({
   ready: false,
 });
 const saving = ref(false);
+const providers = ref<Provider[]>([]);
 const vaultPanelRef = ref<InstanceType<typeof SettingsVaultPanel> | null>(null);
 
+const store = useAppStore();
 const { appearance, setAppearance } = useAppearance();
 const message = useMessage();
 
@@ -71,8 +83,15 @@ async function refreshVaultStatus() {
 }
 
 async function refresh() {
-  Object.assign(settings, await api.getSettings());
+  const [nextSettings, nextProviders] = await Promise.all([
+    api.getSettings(),
+    api.listProviders(),
+  ]);
+  Object.assign(settings, nextSettings);
+  savedGateway.value = JSON.stringify(gatewayDraft());
+  providers.value = nextProviders;
   appearance.value = settings.appearance;
+  applyAppearancePalette(settings.appearance_palette);
   gateway.value = await api.getGatewayStatus();
   await refreshVaultStatus();
   await vaultPanelRef.value?.refresh();
@@ -81,7 +100,10 @@ async function refresh() {
 async function saveGatewaySettings() {
   saving.value = true;
   try {
-    await api.updateSettings({ ...settings });
+    if (!Number.isInteger(settings.gateway_port) || settings.gateway_port < 1024 || settings.gateway_port > 65535 || !settings.bind_address.trim()) throw new Error("请填写有效地址和 1024–65535 的端口");
+    const saved = await api.patchSettings({ gateway_port: settings.gateway_port, bind_address: settings.bind_address.trim(), auto_start_gateway: settings.auto_start_gateway, close_to_tray: settings.close_to_tray, passthrough_provider_id: settings.passthrough_provider_id });
+    store.applySettings(saved);
+    savedGateway.value = JSON.stringify(gatewayDraft());
     message.success("Gateway 设置已保存。若 Gateway 正在运行，请重启以应用新端口。");
     gateway.value = await api.getGatewayStatus();
   } catch (err) {
@@ -98,7 +120,6 @@ async function onAppearanceChange(mode: AppearanceMode) {
     message.success("外观已更新");
   } catch (err) {
     message.error(String(err));
-    await refresh();
   }
 }
 
@@ -107,30 +128,21 @@ function onVaultUpdated(status: VaultStatus) {
 }
 
 async function onArchiveUpdate(days: number) {
+  const previous = settings.archive_after_days;
   settings.archive_after_days = days;
   try {
-    await api.updateSettings({ ...settings });
+    store.applySettings(await api.patchSettings({ archive_after_days: days }));
     message.success(days === 0 ? "已关闭自动归档" : `已设置 ${days} 天后自动归档`);
   } catch (err) {
     message.error(String(err));
-    await refresh();
-  }
-}
-
-async function onCompressToggle(enabled: boolean) {
-  settings.compress_details = enabled;
-  try {
-    await api.updateSettings({ ...settings });
-  } catch (err) {
-    message.error(String(err));
-    settings.compress_details = !enabled;
+    settings.archive_after_days = previous;
   }
 }
 
 async function onDebugToggle(enabled: boolean) {
   settings.gateway_debug_log = enabled;
   try {
-    await api.updateSettings({ ...settings });
+    store.applySettings(await api.patchSettings({ gateway_debug_log: enabled }));
     message.success(enabled ? "已启用调试日志" : "已关闭调试日志");
   } catch (err) {
     message.error(String(err));
@@ -138,7 +150,7 @@ async function onDebugToggle(enabled: boolean) {
   }
 }
 
-onMounted(refresh);
+onMounted(() => refresh().catch(err => message.error(String(err))));
 
 defineExpose({ refresh });
 </script>
@@ -146,12 +158,13 @@ defineExpose({ refresh });
 <template>
   <div class="settings-layout">
     <nav class="settings-menu" aria-label="设置模块">
-      <div class="settings-menu-header">设置</div>
+
       <button
         v-for="item in menuItems"
         :key="item.id"
         type="button"
         class="settings-menu-item"
+        :aria-current="activeSection === item.id ? 'page' : undefined"
         :class="{ active: activeSection === item.id }"
         @click="selectSection(item.id)"
       >
@@ -166,7 +179,7 @@ defineExpose({ refresh });
               已锁定
             </span>
           </span>
-          <span class="settings-menu-desc">{{ item.desc }}</span>
+
         </span>
       </button>
     </nav>
@@ -182,6 +195,7 @@ defineExpose({ refresh });
         v-else-if="activeSection === 'gateway'"
         :settings="settings"
         :saving="saving"
+        :providers="providers"
         @save="saveGatewaySettings"
         @toggle-debug="onDebugToggle"
       />
@@ -190,27 +204,30 @@ defineExpose({ refresh });
         ref="vaultPanelRef"
         @updated="onVaultUpdated"
       />
+      <div v-else-if="activeSection === 'archive'">
+      <label class="debug-toggle"><input type="checkbox" :checked="settings.gateway_debug_log" @change="onDebugToggle(($event.target as HTMLInputElement).checked)" />启用调试日志</label>
       <SettingsArchivePanel
-        v-else-if="activeSection === 'archive'"
         :archive-after-days="settings.archive_after_days"
-        :compress-details="settings.compress_details"
         @update="onArchiveUpdate"
-        @toggle-compress="onCompressToggle"
       />
+      </div>
       <SettingsStoragePanel v-else-if="activeSection === 'storage'" />
     </div>
   </div>
 </template>
 
 <style scoped>
+.debug-toggle { display: flex; gap: 8px; align-items: center; font-size: 13px; margin-bottom: 20px; }
+
 .settings-layout {
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
-  gap: 0;
-  min-height: 360px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius);
-  background: var(--bg-panel);
+  grid-template-columns: 170px minmax(0, 1fr);
+  gap: 14px;
+  width: 100%;
+  max-width: 1180px;
+  margin-inline: auto;
+  flex: 1;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -218,19 +235,15 @@ defineExpose({ refresh });
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 14px 10px;
-  border-right: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
+  min-height: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-panel);
+  align-self: start;
+  overflow-y: auto;
 }
 
-.settings-menu-header {
-  font-size: 0.72rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-dim);
-  padding: 4px 14px 10px;
-}
 
 .settings-menu-item {
   display: flex;
@@ -330,34 +343,41 @@ defineExpose({ refresh });
 }
 
 .settings-content {
-  padding: 24px 28px;
+  align-self: start;
+  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-panel);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
 @media (max-width: 1080px) {
   .settings-layout {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
   .settings-menu {
+    width: 100%;
+    min-width: 0;
     flex-direction: row;
-    overflow-x: auto;
+    flex-wrap: wrap;
     border-right: none;
     border-bottom: 1px solid var(--border-subtle);
     padding: 8px;
     gap: 4px;
   }
 
-  .settings-menu-header {
-    display: none;
-  }
 
   .settings-menu-item {
     flex: 0 0 auto;
-    min-width: 100px;
-    padding: 8px 12px;
+    width: auto;
+    min-width: 0;
+    padding: 8px 10px;
   }
 
   .settings-menu-item.active::before {
@@ -373,6 +393,9 @@ defineExpose({ refresh });
   }
 
   .settings-content {
+  align-self: start;
+  max-height: 100%;
+  min-width: 0;
     padding: 16px;
   }
 }

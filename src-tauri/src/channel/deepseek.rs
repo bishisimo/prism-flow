@@ -1,28 +1,12 @@
-use crate::channel::{generic, ChannelCtx, ChannelDriver};
+use crate::channel::{generic, ChannelCtx};
 use crate::error::{AppError, AppResult};
-use crate::models::{BalanceEntry, BalanceInfo, ChannelKind, RemoteModel};
+use crate::models::{BalanceEntry, BalanceInfo, RemoteModel};
 
 /// Claude Code / Anthropic 兼容默认 Base URL。
 pub const DEEPSEEK_DEFAULT_BASE_URL: &str = "https://api.deepseek.com/anthropic";
 
 /// OpenAI 兼容与控制面（/models、/user/balance）所用的 API 根。
 pub const DEEPSEEK_API_ROOT: &str = "https://api.deepseek.com";
-
-pub struct DeepSeekDriver;
-
-impl ChannelDriver for DeepSeekDriver {
-    fn kind(&self) -> ChannelKind {
-        ChannelKind::DeepSeek
-    }
-
-    fn default_base_url(&self) -> &'static str {
-        DEEPSEEK_DEFAULT_BASE_URL
-    }
-
-    fn supports_balance(&self) -> bool {
-        true
-    }
-}
 
 /// 从 Provider Base URL 还原 DeepSeek API 根（去掉 `/anthropic`、`/v1` 等后缀）。
 pub fn api_root(base_url: &str) -> String {
@@ -50,7 +34,7 @@ pub fn api_root(base_url: &str) -> String {
 /// `GET {api_root}/models`
 pub async fn list_models(ctx: &ChannelCtx<'_>) -> AppResult<Vec<RemoteModel>> {
     let url = format!("{}/models", api_root(&ctx.provider.base_url));
-    generic::list_openai_models_at(ctx.http, &url, ctx.api_key).await
+    generic::list_openai_models_at(ctx, &url).await
 }
 
 /// `GET {api_root}/user/balance`
@@ -60,6 +44,7 @@ pub async fn fetch_balance(ctx: &ChannelCtx<'_>) -> AppResult<BalanceInfo> {
         .http
         .get(&url)
         .bearer_auth(ctx.api_key)
+        .headers(super::request_headers(&ctx.provider.request_headers, None)?)
         .send()
         .await
         .map_err(|e| AppError::Message(format!("DeepSeek 余额请求失败: {e}")))?;

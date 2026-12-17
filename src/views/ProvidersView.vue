@@ -1,89 +1,119 @@
 <script setup lang="ts">
+import WorkbenchSearch from "../components/WorkbenchSearch.vue";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { NPopover } from "naive-ui";
+import ChannelIcon from "../components/ChannelIcon.vue";
+import AppIcon from "../components/AppIcon.vue";
 import { api } from "../api";
+import ProviderAccount from "../components/ProviderAccount.vue";
+import ModelProbeDialog from "../components/ModelProbeDialog.vue";
 import { useNavigation } from "../composables/useNavigation";
-import { BUILTIN_PROVIDER_PRESETS, providerModelDisplayItems, type ProviderPresetId } from "../providerPresets";
-import { formatDurationMs } from "../utils/formatDuration";
-import type { Provider, ProviderProtocol, ProviderTestResult, RequestLogEntry } from "../types";
+import { channelOrigin, BUILTIN_PROVIDER_PRESETS, modelsForProvider, providerModelDisplayItems, type ProviderPresetId } from "../providerPresets";
+import { probeKey, snapshotsFromLogs, upstreamModelName, type ProbeTarget } from "../utils/probeTargets";
+import type { ModelDefinition, ModelTestResult, Provider, ProviderProtocol, RequestLogEntry } from "../types";
 
 const nav = useNavigation();
 const providers = ref<Provider[]>([]);
-const defaultId = ref<string | null>(null);
-const testingId = ref<string | null>(null);
-const openMenuId = ref<string | null>(null);
-const addMenuOpen = ref(false);
-const testResults = ref<Record<string, ProviderTestResult>>({});
-const rawTestLogs = ref<RequestLogEntry[]>([]);
-
-const lastTestMap = computed(() => {
-  const map = new Map<string, RequestLogEntry>();
-  for (const log of rawTestLogs.value) {
-    const pid = log.provider_id;
-    if (pid && !map.has(pid)) map.set(pid, log);
-  }
-  return map;
+const search = ref("");
+const loading = ref(false);
+const loadError = ref("");
+const origins = ["全部", "内置", "自定义"] as const;
+const origin = ref<(typeof origins)[number]>("全部");
+const filteredProviders = computed(() => {
+  const query = search.value.trim().toLowerCase();
+  return providers.value.filter((p) => {
+    const source = channelOrigin(p.channel_kind);
+    if (origin.value !== "全部" && !source.startsWith(origin.value)) return false;
+    return [p.name, source, p.base_url, protocolLabel(p.protocol)].join(" ").toLowerCase().includes(query);
+  });
 });
+const registryModels = ref<ModelDefinition[]>([]);
+const addMenuOpen = ref(false);
+const rawTestLogs = ref<RequestLogEntry[]>([]);
+const sessionResults = ref<Record<string, ModelTestResult>>({});
+const probeProviderId = ref<string | null>(null);
+const testingKey = ref<string | null>(null);
+const probeNotice = ref("");
+
+const probeResults = computed(() => ({
+  ...snapshotsFromLogs(rawTestLogs.value),
+  ...sessionResults.value,
+}));
+const probeProvider = computed(
+  () => providers.value.find((provider) => provider.id === probeProviderId.value) ?? null,
+);
+const probeTargets = computed(() =>
+  probeProvider.value ? probeTargetsFor(probeProvider.value) : [],
+);
 
 async function refresh() {
-  providers.value = await api.listProviders();
-  defaultId.value = await api.getDefaultProviderId();
+  loading.value = true;
+  loadError.value = "";
+  try {
+  const [providerList, definitions] = await Promise.all([
+    api.listProviders(),
+    api.listModelDefinitions().catch(() => [] as ModelDefinition[]),
+  ]);
+  providers.value = providerList;
+  registryModels.value = definitions;
   rawTestLogs.value = await api.getLatestTestLogs().catch(() => []);
+  } catch (err) { loadError.value = String(err); } finally { loading.value = false; }
 }
 
 async function removeProvider(id: string) {
-  await api.deleteProvider(id);
-  await refresh();
+  if (!window.confirm("删除这个渠道？关联模型的绑定可能失效。")) return;
+  try { await api.deleteProvider(id); await refresh(); } catch (err) { loadError.value = String(err); }
 }
 
-async function makeDefault(id: string) {
-  await api.setDefaultProvider(id);
-  defaultId.value = id;
-}
-
-function formatTestSummary(result: ProviderTestResult) {
-  return `${formatDurationMs(result.latency_ms)} · ${result.message}`;
-}
-
-function formatLastTestTooltip(log: RequestLogEntry, result?: ProviderTestResult): string {
-  const time = new Date(log.timestamp).toLocaleString();
-  const status = log.status >= 200 && log.status < 300 ? "成功" : `失败 (HTTP ${log.status})`;
-  const parts = [`状态: ${status}`, `时间: ${time}`];
-  if (log.upstream_connect_ms != null) parts.push(`连接耗时: ${formatDurationMs(log.upstream_connect_ms)}`);
-  if (log.ttft_ms != null) parts.push(`首 Token: ${formatDurationMs(log.ttft_ms)}`);
-  parts.push(`总延迟: ${formatDurationMs(log.latency_ms)}`);
-
-  if (result?.model_results?.length) {
-    parts.push("--- 各模型结果 ---");
-    for (const mr of result.model_results) {
-      const mrStatus = mr.ok ? "✓" : "✗";
-      const latency = formatDurationMs(mr.latency_ms);
-      const connect = mr.upstream_connect_ms != null ? ` (连接${formatDurationMs(mr.upstream_connect_ms)})` : "";
-      parts.push(`${mrStatus} ${mr.model}: ${latency}${connect}`);
-    }
-  }
-
-  return parts.join("\n");
-}
-
-async function testProvider(id: string) {
-  testingId.value = id;
-  try {
-    const result = await api.testProvider(id);
-    testResults.value = { ...testResults.value, [id]: result };
-  } catch (err) {
-    testResults.value = {
-      ...testResults.value,
-      [id]: {
-        ok: false,
-        latency_ms: 0,
-        message: err instanceof Error ? err.message : String(err),
-        models: [],
-      },
+function probeTargetsFor(provider: Provider): ProbeTarget[] {
+  return modelsForProvider(registryModels.value, provider.id).map((def) => {
+    const upstream = (def.upstreams ?? []).find((item) => item.provider_id === provider.id);
+    const model = upstream ? upstreamModelName(def, upstream) : def.name;
+    const sameName = model === def.name;
+    return {
+      key: probeKey(provider.id, model),
+      providerId: provider.id,
+      model,
+      title: def.name || def.model_ref,
+      subtitle: sameName ? def.model_ref : `${def.model_ref} · 上游 ${model}`,
+      active: def.lifecycle !== "outdated",
     };
-  } finally {
-    testingId.value = null;
+  });
+}
+
+function openProbe(id: string) {
+  probeProviderId.value = id;
+  probeNotice.value = "";
+}
+
+async function runProbe(models?: string[]) {
+  const provider = probeProvider.value;
+  if (!provider) return;
+  testingKey.value = models?.length === 1 ? probeKey(provider.id, models[0]) : "all";
+  probeNotice.value = "";
+  try {
+    const result = await api.testProvider(provider.id, { models });
+    const next = { ...sessionResults.value };
+    for (const item of result.model_results ?? []) {
+      next[probeKey(provider.id, item.model)] = item;
+    }
+    sessionResults.value = next;
+    if (!(result.model_results ?? []).length) probeNotice.value = result.message;
     rawTestLogs.value = await api.getLatestTestLogs().catch(() => rawTestLogs.value);
+  } catch (err) {
+    probeNotice.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    testingKey.value = null;
   }
+}
+
+function testOne(target: ProbeTarget) {
+  void runProbe([target.model]);
+}
+
+function testAllActive() {
+  const models = probeTargets.value.filter((target) => target.active).map((target) => target.model);
+  void runProbe(models);
 }
 
 function protocolLabel(protocol: ProviderProtocol) {
@@ -93,7 +123,10 @@ function protocolLabel(protocol: ProviderProtocol) {
 }
 
 function configuredModels(provider: Provider) {
-  return providerModelDisplayItems(provider).filter((item) => item.configured);
+  const testable = modelsForProvider(registryModels.value, provider.id).filter(
+    (model) => model.lifecycle !== "outdated",
+  );
+  return providerModelDisplayItems(testable).filter((item) => item.configured);
 }
 
 watch(
@@ -106,7 +139,6 @@ watch(
 );
 
 function closeAllMenus() {
-  openMenuId.value = null;
   addMenuOpen.value = false;
 }
 
@@ -133,13 +165,17 @@ defineExpose({ refresh });
 </script>
 
 <template>
-  <div class="panel providers-panel">
+  <div class="providers-panel">
     <div class="panel-header">
-      <div class="panel-title">已注册 Provider</div>
+      <WorkbenchSearch v-model="search" class="search-box" label="搜索渠道" placeholder="搜索渠道、协议或地址" />
+      <div class="filters" role="group" aria-label="渠道来源">
+        <button v-for="item in origins" :key="item" :aria-pressed="origin === item" @click="origin = item">{{ item }}</button>
+      </div>
+      <span class="catalog-count">{{ filteredProviders.length }} 个渠道</span>
       <div class="panel-header-actions">
-        <div class="add-menu-wrap">
-          <button class="btn btn-primary" @click.stop="addMenuOpen = !addMenuOpen">
-            添加
+        <div class="add-menu-wrap" @keydown.esc="closeAllMenus">
+          <button class="btn btn-primary" :aria-expanded="addMenuOpen" @click.stop="addMenuOpen = !addMenuOpen">
+            <AppIcon name="plus" :size="16" />添加渠道
             <svg class="add-menu-chevron" width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
               <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
@@ -153,218 +189,115 @@ defineExpose({ refresh });
               type="button"
               @click="createFromPreset(preset.id)"
             >
+              <ChannelIcon :kind="preset.id === 'deepseek' ? 'deep_seek' : preset.id" />
               <span class="add-menu-item-label">{{ preset.label }}</span>
-              <span class="add-menu-item-desc">{{ preset.description }}</span>
+              <span v-if="preset.billing" class="billing">{{ preset.billing }}</span>
             </button>
-            <div class="add-menu-divider" />
-            <button class="add-menu-item" type="button" @click="createCustom">
-              <span class="add-menu-item-label">自定义</span>
-              <span class="add-menu-item-desc">自行填写协议、地址与模型</span>
+            <button class="add-menu-item custom-entry" type="button" @click="createCustom">
+              <ChannelIcon />
+              <span class="add-menu-item-label">自定义渠道</span>
             </button>
           </div>
         </div>
       </div>
     </div>
-    <table v-if="providers.length">
-      <thead>
-        <tr>
-          <th>名称</th>
-          <th>协议</th>
-          <th>Base URL</th>
-          <th>模型</th>
-          <th>操作</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="provider in providers" :key="provider.id">
-          <td>
-            <strong style="color: var(--text)">{{ provider.name }}</strong>
-            <span v-if="defaultId === provider.id" class="badge default" style="margin-left: 8px">默认</span>
-            <span v-if="!provider.has_api_key" class="badge err" style="margin-left: 8px">无 Key</span>
-          </td>
-          <td>{{ protocolLabel(provider.protocol) }}</td>
-          <td>{{ provider.base_url }}</td>
-          <td class="provider-models-cell">
-            <div
-              v-if="configuredModels(provider).length"
-              class="model-inline-wrap"
-              :class="{ 'has-more': configuredModels(provider).length > 1 }"
-            >
-              <div class="model-inline-preview">
-                <span
-                  v-if="configuredModels(provider)[0].tierLabel"
-                  class="model-chip-tier"
-                >
-                  {{ configuredModels(provider)[0].tierLabel }}
-                </span>
-                <code class="model-chip-id" :title="configuredModels(provider)[0].id">
-                  {{ configuredModels(provider)[0].id }}
-                </code>
-                <span v-if="configuredModels(provider).length > 1" class="model-more-count">
-                  +{{ configuredModels(provider).length - 1 }}
-                </span>
-              </div>
-              <div v-if="configuredModels(provider).length > 1" class="model-popover">
-                <div
-                  v-for="item in configuredModels(provider)"
-                  :key="item.key"
-                  class="model-chip"
-                >
-                  <div class="model-chip-top">
-                    <span v-if="item.tierLabel" class="model-chip-tier">{{ item.tierLabel }}</span>
-                    <code class="model-chip-id">{{ item.id }}</code>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <span v-else class="model-empty">—</span>
-          </td>
-          <td class="provider-actions-cell">
-            <div class="provider-actions">
-              <button class="btn btn-sm" @click="nav.openProviderEdit(provider.id)">编辑</button>
-              <span class="test-btn-wrap">
-                <button
-                  class="btn btn-sm"
-                  :disabled="testingId === provider.id"
-                  @click="testProvider(provider.id)"
-                >
-                  {{ testingId === provider.id ? "测试中…" : "测试" }}
-                </button>
-                <span
-                  v-if="lastTestMap.get(provider.id)"
-                  class="test-tooltip"
-                  :class="lastTestMap.get(provider.id)!.status >= 200 && lastTestMap.get(provider.id)!.status < 300 ? 'test-ok' : 'test-err'"
-                >
-                  {{ formatLastTestTooltip(lastTestMap.get(provider.id)!, testResults[provider.id]) }}
-                </span>
-              </span>
-              <div class="more-menu-wrap">
-                <button
-                  class="btn btn-sm btn-icon more-btn"
-                  @click.stop="openMenuId = openMenuId === provider.id ? null : provider.id; addMenuOpen = false"
-                >
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-                    <circle cx="3" cy="8" r="1.5" />
-                    <circle cx="8" cy="8" r="1.5" />
-                    <circle cx="13" cy="8" r="1.5" />
-                  </svg>
-                </button>
-                <div v-if="openMenuId === provider.id" class="more-menu">
-                  <button
-                    v-if="defaultId !== provider.id"
-                    class="more-menu-item"
-                    @click="makeDefault(provider.id); openMenuId = null"
-                  >设为默认</button>
-                  <button
-                    class="more-menu-item more-menu-item--danger"
-                    @click="removeProvider(provider.id)"
-                  >删除</button>
-                </div>
-              </div>
-            </div>
-            <div
-              v-if="testResults[provider.id]"
-              class="provider-test-result compact"
-              :class="testResults[provider.id].ok ? 'ok' : 'err'"
-            >
-              <span class="provider-test-status">
-                {{ testResults[provider.id].ok ? "成功" : "失败" }}
-              </span>
-              <span>{{ formatTestSummary(testResults[provider.id]) }}</span>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-    <div v-else class="empty">还没有 Provider。添加一个上游 API 以开始代理。</div>
+    <div v-if="loadError" class="system-status warn" role="alert">{{ loadError }}<button class="btn btn-sm" @click="refresh">重试</button></div>
+    <div v-if="loading && !providers.length" class="empty">加载中…</div>
+    <div v-else-if="filteredProviders.length" class="catalog-grid">
+      <article v-for="provider in filteredProviders" :key="provider.id" class="catalog-card">
+        <div class="catalog-card-head">
+          <span class="channel-icon" :class="{ custom: !provider.channel_kind }">
+            <ChannelIcon :kind="provider.channel_kind" :size="23" />
+          </span>
+          <div class="identity">
+            <button class="catalog-card-title" :title="provider.name" @click="nav.openProviderEdit(provider.id)">{{ provider.name }}</button>
+            <span class="catalog-meta">{{ channelOrigin(provider.channel_kind) }}</span>
+          </div>
+          <span class="state" :class="{ enabled: provider.enabled }">{{ provider.enabled ? '已启用' : '已停用' }}</span>
+        </div>
+        <code class="endpoint" :title="provider.base_url">{{ provider.base_url }}</code>
+        <dl class="catalog-facts">
+          <div><dt>协议</dt><dd>{{ protocolLabel(provider.protocol) }}</dd></div>
+          <div><dt>活跃模型</dt><dd>{{ configuredModels(provider).length }}</dd></div>
+          <div><dt>凭证</dt><dd :class="{ missing: !provider.has_api_key }">{{ provider.has_api_key ? '已配置' : '未配置' }}</dd></div>
+        </dl>
+        <div class="catalog-card-footer">
+          <button class="action primary" @click="nav.openProviderEdit(provider.id)">
+            <AppIcon name="settings" :size="15" />{{ configuredModels(provider).length ? "配置" : "配置与测试" }}
+          </button>
+          <button v-if="configuredModels(provider).length" class="action" @click="openProbe(provider.id)">测试连接</button>
+          <NPopover v-if="provider.has_api_key && (provider.channel_kind === 'deep_seek' || provider.channel_kind === 'opencode_go')"
+            trigger="click" placement="bottom" :width="290" :show-arrow="false">
+            <template #trigger>
+              <button class="action">{{ provider.channel_kind === 'deep_seek' ? '查询余额' : '查询套餐额度' }}</button>
+            </template>
+            <ProviderAccount compact :kind="provider.channel_kind" :source="provider.id" :has-key="true" />
+          </NPopover>
+          <button class="action delete" :aria-label="'删除渠道 ' + provider.name" title="删除渠道" @click="removeProvider(provider.id)">
+            <AppIcon name="trash" :size="16" />
+          </button>
+        </div>
+      </article>
+    </div>
+    <div v-else-if="!loadError" class="empty">
+      {{ providers.length ? '没有匹配的渠道' : '尚未添加上游渠道' }}
+      <button v-if="providers.length" class="workbench-link" @click="search = ''; origin = '全部'">清除筛选</button>
+      <button v-else class="workbench-link" @click.stop="addMenuOpen = true">添加首个渠道</button>
+    </div>
   </div>
+
+  <ModelProbeDialog
+    v-if="probeProvider"
+    :title="`测试 ${probeProvider.name}`"
+    :targets="probeTargets"
+    :results="probeResults"
+    :testing-key="testingKey"
+    :notice="probeNotice"
+    all-label="测试全部活跃模型"
+    @close="probeProviderId = null"
+    @test-one="testOne"
+    @test-all="testAllActive"
+  />
 </template>
 
 <style scoped>
-.providers-panel {
-  overflow-x: visible;
+.providers-panel { container-type: inline-size; }
+.panel-header, .filters, .search-box, .action, .state, .channel-icon { display: flex; align-items: center; }
+.panel-header { gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+.search-box { position: relative; flex: 1; max-width: 330px; min-width: 0; color: var(--text-muted); }
+.filters { border: 1px solid var(--border); background: var(--bg-panel); border-radius: 7px; padding: 3px; }
+.filters button, .action { border: 0; color: var(--text-muted); font-size: 13px; background: transparent; border-radius: 5px; padding: 5px 10px; }
+.filters button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.panel-header-actions { margin-left: auto; }
+.catalog-card { gap: 15px; transition: border-color var(--transition); }
+.catalog-card:hover { border-color: color-mix(in srgb, var(--accent) 36%, var(--border)); }
+.catalog-card-head { align-items: center; }
+.channel-icon { width: 38px; height: 38px; flex: none; justify-content: center; border-radius: 10px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
+.channel-icon.custom { color: var(--cyan); background: color-mix(in srgb, var(--cyan) 10%, transparent); }
+.identity { flex: 1; min-width: 0; }
+.identity .catalog-card-title { display: block; white-space: nowrap; max-width: 100%; text-overflow: ellipsis; margin-bottom: 3px; }
+.state { flex: none; gap: 6px; color: var(--text-muted); font-size: 12px; }
+.state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.enabled { color: var(--green); }
+.endpoint { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--bg); padding: 8px 10px; border-radius: 6px; color: var(--text-muted); font: 12px/1.4 var(--mono); }
+.catalog-facts { grid-template-columns: minmax(0, 1fr) auto auto; gap: 16px; }
+.catalog-facts dd { overflow-wrap: anywhere; font-weight: 500; }
+.catalog-card-footer { gap: 2px; margin-inline: -4px; padding-top: 10px; }
+.action { gap: 5px; min-height: 30px; padding: 4px 6px; font-size: 12px; }
+.action:hover, .filters button:hover { background: var(--bg-hover); color: var(--text); }
+.primary { color: var(--text); font-weight: 600; }
+.delete { margin-left: auto; }
+.missing, .delete:hover { color: var(--rose); }
+.delete:hover { background: var(--rose-soft); }
+.empty { display: grid; justify-items: center; gap: 10px; }
+@container (max-width: 585px) {
+  .panel-header { gap: 8px; }
+  .filters { order: 3; }
+  .catalog-count { order: 4; }
+  .panel-header-actions { margin-left: 0; }
+  .search-box { max-width: none; flex-basis: calc(100% - 138px); }
+  .catalog-facts { gap: 10px; }
 }
-
-.provider-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.provider-actions .btn {
-  text-align: center;
-  padding-left: 6px;
-  padding-right: 6px;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.more-menu-wrap {
-  position: relative;
-}
-
-.more-btn {
-  padding: 4px 6px !important;
-  line-height: 1;
-  color: var(--text-muted);
-}
-
-.more-btn:hover {
-  color: var(--text);
-  background: var(--bg-hover, var(--bg-panel));
-}
-
-.more-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  min-width: 100px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow);
-  z-index: 100;
-  padding: 4px 0;
-}
-
-.more-menu-item {
-  display: block;
-  width: 100%;
-  padding: 6px 14px;
-  border: none;
-  background: none;
-  color: var(--text);
-  font-size: 0.8rem;
-  text-align: left;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.more-menu-item:hover {
-  background: var(--bg-hover, var(--bg-panel));
-}
-
-.more-menu-item--danger {
-  color: var(--rose);
-}
-
-.more-menu-item--danger:hover {
-  background: rgba(244, 63, 94, 0.1);
-}
-
-.panel-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-}
-
-.panel-header-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .add-menu-wrap {
   position: relative;
 }
@@ -383,13 +316,16 @@ defineExpose({ refresh });
   position: absolute;
   top: calc(100% + 4px);
   right: 0;
-  min-width: 240px;
+  width: min(254px, 100cqw);
+  max-height: calc(100dvh - 235px);
+  overflow-y: auto;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow);
   z-index: 100;
-  padding: 4px 0;
+  padding: 4px 0 0;
+  scroll-padding-bottom: 42px;
 }
 
 .add-menu-section {
@@ -399,18 +335,19 @@ defineExpose({ refresh });
   letter-spacing: 0.02em;
 }
 
-.add-menu-divider {
-  height: 1px;
-  margin: 4px 0;
-  background: var(--border);
+.add-menu-item.custom-entry {
+  position: sticky;
+  bottom: 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
 }
 
 .add-menu-item {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 11px;
   width: 100%;
-  padding: 8px 14px;
+  padding: 10px 14px;
   border: none;
   background: none;
   color: var(--text);
@@ -427,58 +364,11 @@ defineExpose({ refresh });
   font-weight: 500;
 }
 
-.add-menu-item-desc {
+.billing {
+  margin-left: auto;
   font-size: 0.72rem;
   color: var(--text-muted);
   line-height: 1.35;
 }
 
-.test-btn-wrap {
-  position: relative;
-  display: inline-block;
-}
-
-.test-tooltip {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  width: max-content;
-  max-width: 280px;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow);
-  color: var(--text-muted);
-  font-size: 0.75rem;
-  line-height: 1.6;
-  white-space: pre-line;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity var(--transition);
-  z-index: 100;
-}
-
-.test-tooltip::after {
-  content: "";
-  position: absolute;
-  top: 100%;
-  left: 50%;
-  transform: translateX(-50%);
-  border: 5px solid transparent;
-  border-top-color: var(--border);
-}
-
-.test-btn-wrap:hover .test-tooltip {
-  opacity: 1;
-}
-
-.test-tooltip.test-ok {
-  border-color: var(--green);
-}
-
-.test-tooltip.test-err {
-  border-color: var(--rose);
-}
 </style>

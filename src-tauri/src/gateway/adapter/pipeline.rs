@@ -31,6 +31,7 @@ pub async fn forward(
     shape: ClientShape,
     protocol: &ProviderProtocol,
     base_url: &str,
+    request_headers: HeaderMap,
     api_key: &str,
     body: &Value,
     mapped_model: &str,
@@ -43,27 +44,13 @@ pub async fn forward(
         ClientShape::AnthropicMessages => StreamErrorFormat::AnthropicMessages,
     };
 
-    // Codex Responses → OpenAI Responses：同形透传（只改 model）。
-    if shape == ClientShape::Responses && *protocol == ProviderProtocol::OpenAiResponses {
-        return responses_openai_responses_passthrough(
-            client,
-            base_url,
-            api_key,
-            body,
-            mapped_model,
-            stream,
-            error_format,
-            metrics,
-        )
-        .await;
-    }
-
-    // Chat / Anthropic 同协议：只改 model、stream，以及 Chat 的 developer→system。
+    // 同协议：只改 model、stream，以及 Chat 的 developer→system。
     if same_protocol_passthrough(shape, protocol) {
         return passthrough_same_protocol(
             client,
             shape,
             base_url,
+            request_headers,
             api_key,
             body,
             mapped_model,
@@ -88,7 +75,12 @@ pub async fn forward(
     for (k, v) in &upstream_req.headers {
         builder = builder.header(k, v);
     }
-    let upstream = match builder.body(upstream_req.body).send().await {
+    let upstream = match builder
+        .headers(request_headers)
+        .body(upstream_req.body)
+        .send()
+        .await
+    {
         Ok(resp) => resp,
         Err(err) => {
             let detail = classify_upstream_error(&err.to_string(), Some(base_url));
@@ -126,7 +118,8 @@ pub async fn forward(
             .map_err(|e| AppError::Gateway(e.to_string()))?);
     }
 
-    let response_ir = outbound.decode_response(&bytes, mapped_model)?;
+    let mut response_ir = outbound.decode_response(&bytes, mapped_model)?;
+    crate::gateway::adapter::dsml::lift_response(&mut response_ir);
     let encoded = inbound.encode_response(&response_ir)?;
     Ok(Response::builder()
         .status(StatusCode::OK)
@@ -135,59 +128,11 @@ pub async fn forward(
         .unwrap_or_else(|_| Response::new(Body::empty())))
 }
 
-/// Responses 客户端 → OpenAI `/v1/responses` 上游：改写 model 后原样转发。
-async fn responses_openai_responses_passthrough(
-    client: &Client,
-    base_url: &str,
-    api_key: &str,
-    body: &Value,
-    mapped_model: &str,
-    stream: bool,
-    error_format: StreamErrorFormat,
-    metrics: Option<&mut ProxyMetrics>,
-) -> Result<Response, AppError> {
-    let mut upstream_body = body.clone();
-    if let Some(obj) = upstream_body.as_object_mut() {
-        obj.insert("model".into(), Value::String(mapped_model.to_string()));
-        obj.insert("stream".into(), Value::Bool(stream));
-    }
-
-    let url = openai_responses_url(base_url);
-    let connect_start = Instant::now();
-    let upstream = match client
-        .post(&url)
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Content-Type", "application/json")
-        .body(serde_json::to_vec(&upstream_body)?)
-        .send()
-        .await
-    {
-        Ok(resp) => resp,
-        Err(err) => {
-            let detail = classify_upstream_error(&err.to_string(), Some(base_url));
-            return Ok(build_upstream_error_json_response(error_format, &detail));
-        }
-    };
-    let connect_ms = connect_start.elapsed().as_millis() as u64;
-    if let Some(m) = metrics {
-        m.upstream_connect_ms = connect_ms;
-    }
-
-    passthrough_response(
-        upstream,
-        stream,
-        error_format,
-        base_url,
-        connect_start,
-        ClientShape::Responses,
-    )
-    .await
-}
-
 async fn passthrough_same_protocol(
     client: &Client,
     shape: ClientShape,
     base_url: &str,
+    request_headers: HeaderMap,
     api_key: &str,
     body: &Value,
     mapped_model: &str,
@@ -204,6 +149,7 @@ async fn passthrough_same_protocol(
         builder = builder.header(*k, v);
     }
     let upstream = match builder
+        .headers(request_headers)
         .body(serde_json::to_vec(&upstream_body)?)
         .send()
         .await
@@ -408,6 +354,9 @@ async fn stream_via_ir(
 
     let decoder = Arc::new(Mutex::new(outbound.new_stream_decoder(model)));
     let encoder = Arc::new(Mutex::new(inbound.new_stream_encoder(model)));
+    let dsml = Arc::new(Mutex::new(
+        crate::gateway::adapter::dsml::DsmlTextFilter::default(),
+    ));
     let tracker = Arc::new(UpstreamErrorTracker::default());
     let tracker_chunk = tracker.clone();
     let tracker_err = tracker.clone();
@@ -416,8 +365,10 @@ async fn stream_via_ir(
     let ttft_stream = ttft.clone();
     let decoder_chunk = decoder.clone();
     let encoder_chunk = encoder.clone();
+    let dsml_chunk = dsml.clone();
     let decoder_done = decoder;
     let encoder_done = encoder;
+    let dsml_done = dsml;
 
     let byte_stream = upstream
         .bytes_stream()
@@ -436,9 +387,10 @@ async fn stream_via_ir(
                 };
                 let frames = {
                     let mut enc = encoder_chunk.lock().expect("stream encoder lock");
+                    let mut dsml = dsml_chunk.lock().expect("dsml filter lock");
                     let mut out = Vec::new();
-                    for ev in &events {
-                        out.extend(enc.encode(ev));
+                    for ev in rewrite_dsml(&mut dsml, &events) {
+                        out.extend(enc.encode(&ev));
                     }
                     out
                 };
@@ -464,9 +416,10 @@ async fn stream_via_ir(
         };
         let frames = {
             let mut enc = encoder_done.lock().expect("stream encoder lock");
+            let mut dsml = dsml_done.lock().expect("dsml filter lock");
             let mut out = Vec::new();
-            for ev in &events {
-                out.extend(enc.encode(ev));
+            for ev in rewrite_dsml(&mut dsml, &events) {
+                out.extend(enc.encode(&ev));
             }
             out.extend(enc.drain_finish());
             out
@@ -491,6 +444,30 @@ async fn stream_via_ir(
     attach_tracker(&mut response, tracker);
     response.extensions_mut().insert(ttft);
     Ok(response)
+}
+
+fn rewrite_dsml(
+    filter: &mut crate::gateway::adapter::dsml::DsmlTextFilter,
+    events: &[crate::gateway::adapter::StreamEvent],
+) -> Vec<crate::gateway::adapter::StreamEvent> {
+    use crate::gateway::adapter::{FinishReason, StreamEvent};
+    let mut out = Vec::new();
+    for ev in events {
+        match ev {
+            StreamEvent::TextDelta(text) => out.extend(filter.push(text)),
+            StreamEvent::MessageEnd { finish_reason } => {
+                out.extend(filter.finish());
+                let finish_reason = if filter.lifted_any() {
+                    FinishReason::ToolCalls
+                } else {
+                    finish_reason.clone()
+                };
+                out.push(StreamEvent::MessageEnd { finish_reason });
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    out
 }
 
 fn is_hop_by_hop(name: &str) -> bool {

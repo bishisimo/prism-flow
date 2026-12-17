@@ -4,12 +4,12 @@ use crate::diagnostics;
 use crate::error::AppResult;
 use crate::models::{
     AppSettings, BootstrapSnapshot, ChangeVaultMasterPasswordPayload, ClientModelMap,
-    ClientSessionOverview, DisableVaultMasterPasswordPayload, GatewayStatus, ModelDefinition,
-    ModelProxy, ModelRegistry, PagedRequestLogs, Provider, ProviderTestResult,
-    RequestLogDetailView, RequestLogEntry, SelfCheckCommand, SelfCheckReport,
+    ClientSessionOverview, DisableVaultMasterPasswordPayload, GatewayStatus,
+    ModelConnectivityResult, ModelDefinition, ModelProxy, ModelRegistry, ModelUpstreamTestResult,
+    PagedRequestLogs, Provider, ProviderLatencyStat, ProviderTestResult, RequestLogDetailView,
+    RequestLogEntry, SelfCheckCommand, SelfCheckReport, SessionComposition,
     SetVaultMasterPasswordPayload, UnlockVaultPayload, UpsertModelDefinitionPayload,
-    UpsertModelProxyPayload, UpsertProviderPayload, ProviderLatencyStat, UsageSummary,
-    UsageSummaryQuery, VaultStatus,
+    UpsertModelProxyPayload, UpsertProviderPayload, UsageSummary, UsageSummaryQuery, VaultStatus,
 };
 use crate::state::SharedState;
 use crate::store::SecretStore;
@@ -86,6 +86,7 @@ pub async fn upsert_provider(
     state: tauri::State<'_, SharedState>,
     payload: UpsertProviderPayload,
 ) -> AppResult<Provider> {
+    crate::channel::request_headers(&payload.request_headers, None)?;
     let provider_id = payload
         .id
         .clone()
@@ -138,14 +139,12 @@ pub async fn upsert_provider(
             name: payload.name,
             protocol: payload.protocol,
             base_url: payload.base_url,
-            models: payload.models,
             capabilities: payload.capabilities.unwrap_or_default(),
             enabled: payload.enabled,
             has_api_key: false,
             proxy_url: payload.proxy_url,
             channel_kind: payload.channel_kind,
-            allow_passthrough: payload.allow_passthrough,
-            openai_upstream_api: None,
+            request_headers: payload.request_headers,
         };
         provider.has_api_key = has_stored_key;
 
@@ -153,12 +152,7 @@ pub async fn upsert_provider(
             config.providers[index] = provider.clone();
         } else {
             config.providers.push(provider.clone());
-            if config.default_provider_id.is_none() {
-                config.default_provider_id = Some(provider_id);
-            }
         }
-
-        crate::models::rebuild_model_routes(config);
 
         Ok(provider)
     })?;
@@ -176,10 +170,9 @@ pub async fn delete_provider(state: tauri::State<'_, SharedState>, id: String) -
 
     state.config.write(|config| {
         config.providers.retain(|p| p.id != id);
-        if config.default_provider_id.as_deref() == Some(id.as_str()) {
-            config.default_provider_id = config.providers.first().map(|p| p.id.clone());
+        if config.settings.passthrough_provider_id.as_deref() == Some(id.as_str()) {
+            config.settings.passthrough_provider_id = None;
         }
-        crate::models::rebuild_model_routes(config);
         Ok(())
     })?;
     state.refresh_tray();
@@ -187,38 +180,56 @@ pub async fn delete_provider(state: tauri::State<'_, SharedState>, id: String) -
 }
 
 #[tauri::command]
-pub fn set_default_provider(state: tauri::State<'_, SharedState>, id: String) -> AppResult<()> {
-    state.set_default_provider_id(&id)
-}
-
-#[tauri::command]
 pub async fn test_provider(
     state: tauri::State<'_, SharedState>,
     id: String,
     api_key: Option<String>,
+    models: Option<Vec<String>>,
 ) -> AppResult<ProviderTestResult> {
     let provider = state.get_provider(&id)?;
     let api_key = match resolve_provider_api_key(&id, api_key, &state) {
         Ok(key) => key,
         Err(err) => return Ok(failed_provider_test(err.to_string())),
     };
+    let probe_models = probe_model_selection(&state, &id, models);
     let outcome = diagnostics::probe_provider_upstream(
         &provider,
         &api_key,
         false,
         state.http_client_for_provider(&provider).as_ref(),
+        &probe_models,
     )
     .await;
-    if let Some((log, detail)) = outcome.log {
+    for (log, detail) in outcome.logs {
         state.append_log(log, detail);
     }
     Ok(outcome.result)
+}
+
+/// 指定模型时只测这些上游名；否则测该 Provider 上的全部活跃模型。
+fn probe_model_selection(
+    state: &SharedState,
+    provider_id: &str,
+    models: Option<Vec<String>>,
+) -> Vec<String> {
+    let requested: Vec<String> = models
+        .unwrap_or_default()
+        .into_iter()
+        .map(|model| model.trim().to_string())
+        .filter(|model| !model.is_empty())
+        .collect();
+    if requested.is_empty() {
+        state.model_registry().current_probe_models(provider_id)
+    } else {
+        requested
+    }
 }
 
 #[tauri::command]
 pub async fn test_provider_draft(
     state: tauri::State<'_, SharedState>,
     payload: UpsertProviderPayload,
+    model: Option<String>,
 ) -> AppResult<ProviderTestResult> {
     // 使用表单当前协议/地址探测，而不是已落盘配置（避免改协议未保存时仍测旧线缆）。
     let provider_id = payload.id.clone().unwrap_or_else(|| "draft".into());
@@ -234,40 +245,42 @@ pub async fn test_provider_draft(
     };
 
     let provider = Provider {
-        id: provider_id,
+        id: provider_id.clone(),
         name: payload.name,
         protocol: payload.protocol,
         base_url: payload.base_url,
-        models: payload.models,
         capabilities: payload.capabilities.unwrap_or_default(),
         enabled: payload.enabled,
         has_api_key: true,
         proxy_url: payload.proxy_url,
         channel_kind: payload.channel_kind,
-        allow_passthrough: payload.allow_passthrough,
-        openai_upstream_api: None,
+        request_headers: payload.request_headers,
     };
+    let probe_models = probe_model_selection(&state, &provider_id, model.map(|id| vec![id]));
 
     let outcome = diagnostics::probe_provider_upstream(
         &provider,
         &api_key,
         true,
         state.http_client_for_provider(&provider).as_ref(),
+        &probe_models,
     )
     .await;
     Ok(outcome.result)
 }
 
-/// 从上游同步模型到 Provider 库存，并重建公开 ModelRoute。
-///
-/// 默认同步入库但 `published=false`，避免中转站目录污染下游；已存在的模型保留原 published。
+/// 从上游同步模型到注册表，并为该 Provider 追加绑定。已有定义只补绑定，不覆盖定价或生命周期。
 #[tauri::command]
 pub async fn sync_provider_models(
     state: tauri::State<'_, SharedState>,
     id: String,
-    publish_all: Option<bool>,
 ) -> AppResult<crate::models::SyncModelsResult> {
     let provider = state.get_provider(&id)?;
+    if !crate::channel::supports_model_sync(&provider) {
+        return Err(crate::error::AppError::Message(
+            "当前渠道不支持同步上游模型".into(),
+        ));
+    }
     let api_key = state.provider_api_key(&id)?;
     let http = state.http_client_for_provider(&provider);
     let ctx = crate::channel::ChannelCtx {
@@ -276,75 +289,39 @@ pub async fn sync_provider_models(
         http: http.as_ref(),
     };
     let remote = crate::channel::list_remote_models(&ctx).await?;
-    let publish = publish_all.unwrap_or(false);
 
     let result = state.config.write(|config| {
-        let provider_index = config
-            .providers
-            .iter()
-            .position(|p| p.id == id)
-            .ok_or_else(|| crate::error::AppError::Message(format!("Provider 不存在: {id}")))?;
+        if !config.providers.iter().any(|provider| provider.id == id) {
+            return Err(crate::error::AppError::Message(format!(
+                "Provider 不存在: {id}"
+            )));
+        }
 
         let mut imported = 0usize;
         let mut model_ids = Vec::new();
-        let mut new_aliases = Vec::new();
 
         for remote_model in &remote {
             model_ids.push(remote_model.id.clone());
-            if config.providers[provider_index]
-                .models
-                .iter()
-                .any(|m| m.registry_id == remote_model.id)
-            {
-                continue;
+            if crate::models::bind_remote_model(
+                &mut config.model_registry.models,
+                &id,
+                &remote_model.id,
+            ) {
+                imported += 1;
             }
-            if config.model_registry.get(&remote_model.id).is_none() {
-                config
-                    .model_registry
-                    .models
-                    .push(crate::models::ModelDefinition {
-                        model_ref: remote_model.id.clone(),
-                        name: remote_model.id.clone(),
-                        group: None,
-                        tags: vec![],
-                        pricing: None,
-                        max_context: None,
-                        max_output: None,
-                        supports_streaming: None,
-                        supports_tools: None,
-                        supports_vision: None,
-                    });
-            }
-            new_aliases.push(crate::models::ModelAlias {
-                registry_id: remote_model.id.clone(),
-                tier: None,
-                is_customized: false,
-                pricing: None,
-                max_context: None,
-                published: publish,
-            });
-            imported += 1;
         }
 
-        config.providers[provider_index].models.extend(new_aliases);
-        let published = config.providers[provider_index]
-            .models
-            .iter()
-            .filter(|m| m.published)
-            .count();
-
-        crate::models::rebuild_model_routes(config);
+        let current = config.model_registry.current_probe_models(&id).len();
 
         Ok(crate::models::SyncModelsResult {
             ok: true,
             message: format!(
-                "同步完成：上游 {} 个，新导入 {} 个，已发布 {} 个",
+                "同步完成：上游 {} 个，新导入 {} 个，活跃 {} 个",
                 remote.len(),
                 imported,
-                published
+                current
             ),
             imported,
-            published,
             models: model_ids,
         })
     })?;
@@ -352,12 +329,17 @@ pub async fn sync_provider_models(
     Ok(result)
 }
 
-/// 按表单草稿拉取上游模型列表（不落盘）；用于新建时填入 Key 后预览/导入库存。
+/// 按表单草稿拉取内置渠道的上游模型列表（不落盘）。
 #[tauri::command]
 pub async fn list_provider_remote_models_draft(
     state: tauri::State<'_, SharedState>,
     payload: UpsertProviderPayload,
 ) -> AppResult<Vec<crate::models::RemoteModel>> {
+    if !crate::channel::supports_model_sync_kind(payload.channel_kind.as_ref(), &payload.protocol) {
+        return Err(crate::error::AppError::Message(
+            "当前渠道不支持同步上游模型".into(),
+        ));
+    }
     let (provider, api_key) = draft_provider_with_key(payload, &state)?;
     let http = state.http_client_for_provider(&provider);
     let ctx = crate::channel::ChannelCtx {
@@ -368,55 +350,29 @@ pub async fn list_provider_remote_models_draft(
     crate::channel::list_remote_models(&ctx).await
 }
 
-/// 查询渠道余额（仅内置 Driver 支持时有值）。
+/// Query a saved account or the current unsaved connection settings.
 #[tauri::command]
-pub async fn get_provider_balance(
+pub async fn get_provider_account(
     state: tauri::State<'_, SharedState>,
-    id: String,
-) -> AppResult<Option<crate::models::BalanceInfo>> {
-    let provider = state.get_provider(&id)?;
-    if !crate::channel::supports_balance(provider.channel_kind.as_ref()) {
-        return Ok(None);
-    }
-    let api_key = state.provider_api_key(&id)?;
+    id: Option<String>,
+    payload: Option<UpsertProviderPayload>,
+) -> AppResult<Option<crate::models::AccountInfo>> {
+    let (provider, api_key) = match (id, payload) {
+        (None, Some(draft)) => draft_provider_with_key(draft, &state)?,
+        (Some(id), None) => (state.get_provider(&id)?, state.provider_api_key(&id)?),
+        _ => {
+            return Err(crate::error::AppError::Message(
+                "请选择一个渠道或提供当前草稿".into(),
+            ))
+        }
+    };
     let http = state.http_client_for_provider(&provider);
-    let ctx = crate::channel::ChannelCtx {
+    crate::channel::account_info(&crate::channel::ChannelCtx {
         provider: &provider,
         api_key: &api_key,
         http: http.as_ref(),
-    };
-    crate::channel::get_balance(&ctx).await
-}
-
-/// 按表单草稿查询余额（不落盘）。
-#[tauri::command]
-pub async fn get_provider_balance_draft(
-    state: tauri::State<'_, SharedState>,
-    payload: UpsertProviderPayload,
-) -> AppResult<Option<crate::models::BalanceInfo>> {
-    if !crate::channel::supports_balance(payload.channel_kind.as_ref()) {
-        return Ok(None);
-    }
-    let (provider, api_key) = draft_provider_with_key(payload, &state)?;
-    let http = state.http_client_for_provider(&provider);
-    let ctx = crate::channel::ChannelCtx {
-        provider: &provider,
-        api_key: &api_key,
-        http: http.as_ref(),
-    };
-    crate::channel::get_balance(&ctx).await
-}
-
-/// 是否支持余额查询。
-#[tauri::command]
-pub fn provider_supports_balance(
-    state: tauri::State<'_, SharedState>,
-    id: String,
-) -> AppResult<bool> {
-    let provider = state.get_provider(&id)?;
-    Ok(crate::channel::supports_balance(
-        provider.channel_kind.as_ref(),
-    ))
+    })
+    .await
 }
 
 /// 返回内置渠道默认 Base URL（供前端预设使用）。
@@ -447,14 +403,12 @@ fn draft_provider_with_key(
         name: payload.name,
         protocol: payload.protocol,
         base_url: payload.base_url,
-        models: payload.models,
         capabilities: payload.capabilities.unwrap_or_default(),
         enabled: payload.enabled,
         has_api_key: true,
         proxy_url: payload.proxy_url,
         channel_kind: payload.channel_kind,
-        allow_passthrough: payload.allow_passthrough,
-        openai_upstream_api: None,
+        request_headers: payload.request_headers,
     };
     Ok((provider, api_key))
 }
@@ -493,6 +447,22 @@ pub fn get_request_logs(
 ) -> PagedRequestLogs {
     let (data, total) = state.request_logs(limit.unwrap_or(50), offset.unwrap_or(0));
     PagedRequestLogs { data, total }
+}
+
+#[tauri::command]
+pub fn get_recent_failures(
+    state: tauri::State<'_, SharedState>,
+    start: Option<String>,
+    end: Option<String>,
+    provider_id: Option<String>,
+    limit: Option<usize>,
+) -> AppResult<Vec<RequestLogEntry>> {
+    state.recent_failures(
+        start.as_deref(),
+        end.as_deref(),
+        provider_id.as_deref(),
+        limit.unwrap_or(20).clamp(1, 50),
+    )
 }
 
 #[tauri::command]
@@ -541,11 +511,6 @@ pub fn get_client_setup(state: tauri::State<'_, SharedState>) -> AppResult<serde
             "X-Prism-Flow-Workspace": "/absolute/path/to/project (optional, logging only)"
         }
     }))
-}
-
-#[tauri::command]
-pub fn get_default_provider_id(state: tauri::State<'_, SharedState>) -> Option<String> {
-    state.config.read(|c| c.default_provider_id.clone())
 }
 
 #[tauri::command]
@@ -768,6 +733,17 @@ pub async fn list_client_session_overviews(
 }
 
 #[tauri::command]
+pub async fn get_session_composition(
+    state: tauri::State<'_, SharedState>,
+    session_id: String,
+) -> AppResult<SessionComposition> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.session_composition(&session_id))
+        .await
+        .map_err(|err| crate::error::AppError::Message(err.to_string()))?
+}
+
+#[tauri::command]
 pub fn get_model_registry(state: tauri::State<'_, SharedState>) -> ModelRegistry {
     state.model_registry()
 }
@@ -775,6 +751,140 @@ pub fn get_model_registry(state: tauri::State<'_, SharedState>) -> ModelRegistry
 #[tauri::command]
 pub fn list_model_definitions(state: tauri::State<'_, SharedState>) -> Vec<ModelDefinition> {
     state.model_registry().models
+}
+
+/// 按当前表单探测模型绑定的上游渠道。使用已保存的密钥，不把定义写入注册表。
+#[tauri::command]
+pub async fn test_model_definition(
+    state: tauri::State<'_, SharedState>,
+    payload: UpsertModelDefinitionPayload,
+) -> AppResult<ModelConnectivityResult> {
+    let name = payload.name.trim().to_string();
+    if name.is_empty() {
+        return Ok(failed_model_connectivity("上游模型名称不能为空".into()));
+    }
+
+    let upstreams = match normalize_upstreams(payload.upstreams) {
+        Ok(upstreams) if !upstreams.is_empty() => upstreams,
+        Ok(_) => {
+            return Ok(failed_model_connectivity(
+                "还没有上游绑定，无法验证连通性".into(),
+            ));
+        }
+        Err(err) => return Ok(failed_model_connectivity(err.to_string())),
+    };
+    if upstreams.len() > 1 {
+        return Ok(failed_model_connectivity(
+            "一条模型只能测试一个上游渠道。请编辑模型，清理旧的多渠道绑定后再测试。".into(),
+        ));
+    }
+
+    let mut def = ModelDefinition::bare(payload.model_ref.trim(), name);
+    def.upstreams = upstreams;
+
+    let started = std::time::Instant::now();
+    let mut upstream_results = Vec::with_capacity(def.upstreams.len());
+    for upstream in &def.upstreams {
+        let model_name = upstream.effective_model(&def).to_string();
+        let provider = match state.get_provider(&upstream.provider_id) {
+            Ok(provider) => provider,
+            Err(err) => {
+                upstream_results.push(failed_upstream_test(
+                    &upstream.provider_id,
+                    &upstream.provider_id,
+                    &model_name,
+                    err.to_string(),
+                ));
+                continue;
+            }
+        };
+        let api_key = match state.provider_api_key(&provider.id) {
+            Ok(key) => key,
+            Err(err) => {
+                upstream_results.push(failed_upstream_test(
+                    &provider.id,
+                    &provider.name,
+                    &model_name,
+                    err.to_string(),
+                ));
+                continue;
+            }
+        };
+
+        let outcome = diagnostics::probe_provider_upstream(
+            &provider,
+            &api_key,
+            false,
+            state.http_client_for_provider(&provider).as_ref(),
+            std::slice::from_ref(&model_name),
+        )
+        .await;
+        for (log, detail) in outcome.logs {
+            state.append_log(log, detail);
+        }
+
+        upstream_results.push(match outcome.result.model_results.into_iter().next() {
+            Some(item) => ModelUpstreamTestResult {
+                provider_id: provider.id,
+                provider_name: provider.name,
+                upstream_model: model_name,
+                ok: item.ok,
+                latency_ms: item.latency_ms,
+                status: item.status,
+                upstream_connect_ms: item.upstream_connect_ms,
+                ttft_ms: item.ttft_ms,
+                error: item.error,
+                probe_url: item.probe_url,
+                probe_kind: item.probe_kind,
+            },
+            None => failed_upstream_test(
+                &provider.id,
+                &provider.name,
+                &model_name,
+                outcome.result.message,
+            ),
+        });
+    }
+
+    let ok_count = upstream_results.iter().filter(|item| item.ok).count();
+    let ok = ok_count == upstream_results.len();
+    let message = format!("上游 {}/{} 连通", ok_count, upstream_results.len());
+    Ok(ModelConnectivityResult {
+        ok,
+        latency_ms: started.elapsed().as_millis() as u64,
+        message,
+        upstream_results,
+    })
+}
+
+fn failed_model_connectivity(message: String) -> ModelConnectivityResult {
+    ModelConnectivityResult {
+        ok: false,
+        latency_ms: 0,
+        message,
+        upstream_results: Vec::new(),
+    }
+}
+
+fn failed_upstream_test(
+    provider_id: &str,
+    provider_name: &str,
+    upstream_model: &str,
+    message: String,
+) -> ModelUpstreamTestResult {
+    ModelUpstreamTestResult {
+        provider_id: provider_id.to_string(),
+        provider_name: provider_name.to_string(),
+        upstream_model: upstream_model.to_string(),
+        ok: false,
+        latency_ms: 0,
+        status: 0,
+        upstream_connect_ms: None,
+        ttft_ms: None,
+        error: Some(message),
+        probe_url: None,
+        probe_kind: None,
+    }
 }
 
 #[tauri::command]
@@ -786,11 +896,13 @@ pub fn upsert_model_definition(
     if model_ref.is_empty() {
         return Err(crate::error::AppError::Message("模型引用键不能为空".into()));
     }
-    let name = if payload.name.trim().is_empty() {
-        model_ref.clone()
-    } else {
-        payload.name.trim().to_string()
-    };
+    let name = payload.name.trim().to_string();
+    if name.is_empty() {
+        return Err(crate::error::AppError::Message(
+            "上游模型名称不能为空".into(),
+        ));
+    }
+    let upstreams = normalize_upstreams(payload.upstreams)?;
 
     state.config.write(|config| {
         let def = ModelDefinition {
@@ -804,8 +916,22 @@ pub fn upsert_model_definition(
             supports_streaming: payload.supports_streaming,
             supports_tools: payload.supports_tools,
             supports_vision: payload.supports_vision,
+            upstreams,
+            lifecycle: payload.lifecycle,
         };
 
+        let old_provider_ids: Vec<String> = config
+            .model_registry
+            .get(&model_ref)
+            .map(|model| {
+                model
+                    .upstreams
+                    .iter()
+                    .map(|upstream| upstream.provider_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        ensure_single_provider(&old_provider_ids, &def.upstreams)?;
         if let Some(index) = config
             .model_registry
             .models
@@ -824,9 +950,93 @@ pub fn upsert_model_definition(
 #[tauri::command]
 pub fn delete_model_definition(state: tauri::State<'_, SharedState>, id: String) -> AppResult<()> {
     state.config.write(|config| {
-        config.model_registry.models.retain(|m| m.model_ref != id);
+        crate::models::purge_model_refs(config, &[id]);
         Ok(())
     })
+}
+
+#[tauri::command]
+pub fn duplicate_model_definition(
+    state: tauri::State<'_, SharedState>,
+    payload: crate::models::DuplicateModelPayload,
+) -> AppResult<ModelDefinition> {
+    state.config.write(|config| {
+        crate::models::duplicate_model_definition(config, &payload)
+            .map_err(crate::error::AppError::Message)
+    })
+}
+
+/// 删除已标为过时的模型。`provider_id` 有值时只删除绑到该账号的过时模型。
+#[tauri::command]
+pub fn delete_outdated_models(
+    state: tauri::State<'_, SharedState>,
+    provider_id: Option<String>,
+) -> AppResult<Vec<String>> {
+    state.config.write(|config| {
+        let refs: Vec<String> = config
+            .model_registry
+            .models
+            .iter()
+            .filter(|model| model.lifecycle == crate::models::ModelLifecycle::Outdated)
+            .filter(|model| match provider_id.as_deref() {
+                Some(id) if !id.is_empty() => model
+                    .upstreams
+                    .iter()
+                    .any(|upstream| upstream.provider_id == id),
+                _ => true,
+            })
+            .map(|model| model.model_ref.clone())
+            .collect();
+        crate::models::purge_model_refs(config, &refs);
+        Ok(refs)
+    })
+}
+
+fn normalize_upstreams(
+    upstreams: Vec<crate::models::ModelUpstream>,
+) -> AppResult<Vec<crate::models::ModelUpstream>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut normalized = Vec::new();
+    for mut upstream in upstreams {
+        let provider_id = upstream.provider_id.trim().to_string();
+        if provider_id.is_empty() {
+            continue;
+        }
+        if !seen.insert(provider_id.clone()) {
+            return Err(crate::error::AppError::Message(format!(
+                "同一模型不能重复绑定 Provider: {provider_id}"
+            )));
+        }
+        upstream.provider_id = provider_id;
+        upstream.upstream_model = upstream
+            .upstream_model
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        normalized.push(upstream);
+    }
+    Ok(normalized)
+}
+
+/// 新的绑定只能有一个 Provider。已有的多条绑定可以原样保存或减少，不能再增加账号。
+fn ensure_single_provider(
+    old_provider_ids: &[String],
+    upstreams: &[crate::models::ModelUpstream],
+) -> AppResult<()> {
+    if upstreams.len() <= 1 {
+        return Ok(());
+    }
+    let old_ids: std::collections::HashSet<&str> =
+        old_provider_ids.iter().map(String::as_str).collect();
+    let new_ids: std::collections::HashSet<&str> = upstreams
+        .iter()
+        .map(|upstream| upstream.provider_id.as_str())
+        .collect();
+    if !old_ids.is_empty() && new_ids.is_subset(&old_ids) {
+        return Ok(());
+    }
+    Err(crate::error::AppError::Message(
+        "一条模型只能绑定一个 Provider。多个账号请分别建模型，再放进混合组。".into(),
+    ))
 }
 
 /// 按模型名称的第一段（以 `-` 或 `_` 分割）自动分组
@@ -892,4 +1102,20 @@ pub fn vacuum_db(state: tauri::State<'_, SharedState>) -> Result<(), String> {
     state
         .vacuum_db()
         .map_err(|e: crate::error::AppError| e.to_string())
+}
+
+#[tauri::command]
+pub fn query_request_logs(
+    state: tauri::State<'_, SharedState>,
+    query: crate::models::RequestLogQuery,
+) -> AppResult<PagedRequestLogs> {
+    state.logs.query_workspace(&query)
+}
+
+#[tauri::command]
+pub fn save_client_route(
+    state: tauri::State<'_, SharedState>,
+    payload: crate::models::ClientRoutePayload,
+) -> AppResult<ClientModelMap> {
+    state.save_client_route(payload)
 }

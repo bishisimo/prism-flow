@@ -165,6 +165,14 @@ async fn proxy_messages(
         shape,
         &provider.protocol,
         &provider.base_url,
+        crate::channel::request_headers(
+            &provider.request_headers,
+            headers
+                .get("x-opencode-session")
+                .and_then(|v| v.to_str().ok())
+                .or(ctx.session_id.as_deref())
+                .or(ctx.thread_id.as_deref()),
+        )?,
         &api_key,
         &parsed,
         &mapped_model,
@@ -183,6 +191,7 @@ async fn proxy_messages(
         Some(requested_model),
         stream,
         parsed,
+        crate::gateway::log_capture::capture_http_headers(&headers),
         result,
         &proxy_metrics,
     )
@@ -199,6 +208,7 @@ async fn finish_request(
     requested_model: Option<String>,
     stream: bool,
     request_body: Value,
+    request_headers: Vec<crate::models::CapturedHeader>,
     result: Result<Response, AppError>,
     proxy_metrics: &ProxyMetrics,
 ) -> Result<Response, AppError> {
@@ -223,6 +233,7 @@ async fn finish_request(
                 entry,
                 route,
                 request_body,
+                request_headers,
                 path,
                 stream,
                 response,
@@ -241,7 +252,14 @@ async fn finish_request(
                 Some(err.to_string()),
                 proxy_metrics,
             );
-            response_log::persist_failed_request(state, entry, route, request_body, path);
+            response_log::persist_failed_request(
+                state,
+                entry,
+                route,
+                request_body,
+                request_headers,
+                path,
+            );
             Err(err)
         }
     }

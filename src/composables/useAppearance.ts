@@ -1,94 +1,54 @@
 import { computed, ref, watch } from "vue";
 import { darkTheme, type GlobalTheme, type GlobalThemeOverrides } from "naive-ui";
+import { palettes } from "../design/palettes";
 import { api } from "../api";
 import type { AppearanceMode } from "../types";
 
 export const APPEARANCE_CACHE_KEY = "prism-flow:appearance";
 
-function themeColors(isDark: boolean) {
-  if (isDark) {
-    return {
-      bodyColor: "#09090b",
-      cardColor: "#141519",
-      modalColor: "#141519",
-      popoverColor: "#141519",
-      tableColor: "#141519",
-      inputColor: "#09090b",
-      borderColor: "#2a2b35",
-      dividerColor: "#1e1f27",
-      textColor1: "#f4f4f5",
-      textColor2: "#a1a1aa",
-      textColor3: "#71717a",
-      primaryColor: "#818cf8",
-      primaryColorHover: "#a5b4fc",
-      primaryColorPressed: "#6366f1",
-      primaryColorSuppl: "#6366f1",
-      successColor: "#34d399",
-      warningColor: "#fbbf24",
-      errorColor: "#f87171",
-      infoColor: "#818cf8",
-    };
-  }
-  return {
-    bodyColor: "#f4f5f8",
-    cardColor: "#ffffff",
-    modalColor: "#ffffff",
-    popoverColor: "#ffffff",
-    tableColor: "#ffffff",
-    inputColor: "#ffffff",
-    borderColor: "#e2e4ea",
-    dividerColor: "#eceef3",
-    textColor1: "#18181b",
-    textColor2: "#52525b",
-    textColor3: "#71717a",
-    primaryColor: "#4f46e5",
-    primaryColorHover: "#6366f1",
-    primaryColorPressed: "#4338ca",
-    primaryColorSuppl: "#4338ca",
-    successColor: "#059669",
-    warningColor: "#d97706",
-    errorColor: "#dc2626",
-    infoColor: "#4f46e5",
-  };
-}
-
 /** 与 global.css 设计令牌对齐，避免 Naive 首次挂载时覆盖 body 字号。 */
 export function buildNaiveThemeOverrides(isDark: boolean): GlobalThemeOverrides {
-  const c = themeColors(isDark);
+  const p = activePalette.value[isDark ? "dark" : "light"];
   return {
     common: {
-      fontSize: "16px",
+      fontSize: "13px",
       fontSizeMini: "12px",
       fontSizeTiny: "12px",
       fontSizeSmall: "14px",
-      fontSizeMedium: "16px",
+      fontSizeMedium: "13px",
       fontSizeLarge: "18px",
       fontSizeHuge: "20px",
       fontFamily: '"Inter", "PingFang SC", "Noto Sans SC", system-ui, sans-serif',
       fontFamilyMono: '"SF Mono", "JetBrains Mono", ui-monospace, monospace',
-      borderRadius: "10px",
+      borderRadius: "6px",
       borderRadiusSmall: "6px",
-      bodyColor: c.bodyColor,
-      cardColor: c.cardColor,
-      modalColor: c.modalColor,
-      popoverColor: c.popoverColor,
-      tableColor: c.tableColor,
-      inputColor: c.inputColor,
-      borderColor: c.borderColor,
-      dividerColor: c.dividerColor,
-      textColor1: c.textColor1,
-      textColor2: c.textColor2,
-      textColor3: c.textColor3,
-      primaryColor: c.primaryColor,
-      primaryColorHover: c.primaryColorHover,
-      primaryColorPressed: c.primaryColorPressed,
-      primaryColorSuppl: c.primaryColorSuppl,
-      successColor: c.successColor,
-      warningColor: c.warningColor,
-      errorColor: c.errorColor,
-      infoColor: c.infoColor,
+      bodyColor: p.bg,
+      cardColor: p["bg-panel"],
+      modalColor: p["bg-panel"],
+      popoverColor: p["bg-panel"],
+      tableColor: p["bg-panel"],
+      inputColor: p["bg-panel"],
+      hoverColor: p["bg-hover"],
+      actionColor: p["bg-elevated"],
+      borderColor: p.border,
+      dividerColor: p["border-subtle"],
+      textColor1: p.text,
+      textColor2: p["text-muted"],
+      textColor3: p["text-dim"],
+      placeholderColor: p["text-dim"],
+      primaryColor: p.accent,
+      primaryColorHover: p["accent-hover"],
+      primaryColorPressed: p["accent-muted"],
+      primaryColorSuppl: p.accent,
+      successColor: p.green,
+      warningColor: p.amber,
+      errorColor: p.rose,
+      infoColor: p.accent,
     },
     Button: {
+      textColorPrimary: p["on-accent"],
+      textColorHoverPrimary: p["on-accent"],
+      textColorPressedPrimary: p["on-accent"],
       borderRadiusMedium: "6px",
       borderRadiusSmall: "6px",
     },
@@ -104,6 +64,13 @@ export function buildNaiveThemeOverrides(isDark: boolean): GlobalThemeOverrides 
   };
 }
 
+const PALETTE_CACHE_KEY = "prism-flow:palette";
+const paletteId = ref(localStorage.getItem(PALETTE_CACHE_KEY) ?? "tianqing");
+const activePalette = computed(() => palettes.find(p => p.id === paletteId.value) ?? palettes[0]);
+export function applyAppearancePalette(id?: string) {
+  paletteId.value = palettes.find(p => p.id === id)?.id ?? "tianqing";
+  localStorage.setItem(PALETTE_CACHE_KEY, paletteId.value);
+}
 const appearance = ref<AppearanceMode>(readCachedAppearance());
 const systemPrefersDark = ref(readSystemPrefersDark());
 
@@ -116,7 +83,7 @@ export function readCachedAppearance(): AppearanceMode {
   if (cached === "light" || cached === "dark" || cached === "system") {
     return cached;
   }
-  return "dark";
+  return "light";
 }
 
 export function applyAppearanceMode(mode: AppearanceMode) {
@@ -125,7 +92,13 @@ export function applyAppearanceMode(mode: AppearanceMode) {
 }
 
 function applyDocumentTheme(isDark: boolean) {
-  document.documentElement.dataset.theme = isDark ? "dark" : "light";
+  const root = document.documentElement;
+  root.dataset.theme = isDark ? "dark" : "light";
+  root.dataset.palette = activePalette.value.id;
+  const colors = activePalette.value[isDark ? "dark" : "light"];
+  for (const [key, value] of Object.entries(colors)) {
+    root.style.setProperty(`--${key}`, value);
+  }
 }
 
 const isDark = computed(() => {
@@ -145,21 +118,23 @@ mediaQuery.addEventListener("change", (event) => {
 });
 
 watch(
-  isDark,
-  (dark) => {
-    applyDocumentTheme(dark);
+  [isDark, activePalette],
+  () => {
+    applyDocumentTheme(isDark.value);
   },
   { immediate: true },
 );
 
 export function useAppearance() {
   async function setAppearance(mode: AppearanceMode) {
+    const previous = appearance.value;
     applyAppearanceMode(mode);
-    const settings = await api.getSettings();
-    await api.updateSettings({ ...settings, appearance: mode });
+    try { await api.patchSettings({ appearance: mode }); }
+    catch (error) { applyAppearanceMode(previous); throw error; }
   }
 
   return {
+    activePalette,
     appearance,
     isDark,
     naiveTheme,
