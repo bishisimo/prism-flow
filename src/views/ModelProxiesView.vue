@@ -3,7 +3,6 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref } from "vue";
 import { NSelect } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import { api } from "../api";
-import { useNavigation } from "../composables/useNavigation";
 import { registerLeaveGuard } from "../composables/useLeaveGuard";
 import type {
   ClientModelEntry,
@@ -12,7 +11,6 @@ import type {
   ModelProxy,
   Provider,
 } from "../types";
-const nav = useNavigation();
 const maps = ref<ClientModelMap[]>([]),
   models = ref<ModelDefinition[]>([]),
   proxies = ref<ModelProxy[]>([]),
