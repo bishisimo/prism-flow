@@ -205,7 +205,7 @@ defineExpose({ refresh });
         class="info-tooltip-fixed"
         :style="infoTooltipStyle"
       >
-        API Key 保存在本机 Stronghold 快照，不会写入配置文件。
+        API Key 保存在本机加密文件中，不会写入配置文件。
         启用主密码后，Gateway 在解锁前无法转发请求。
       </div>
     </Teleport>

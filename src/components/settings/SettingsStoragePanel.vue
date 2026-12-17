@@ -64,9 +64,9 @@ async function doRecalculate() {
         <div class="storage-info">
           <div class="storage-top">
             <span class="storage-name">API Key</span>
-            <code class="storage-filename">secrets.hold</code>
+            <code class="storage-filename">secrets.vault</code>
           </div>
-          <p class="storage-detail">Stronghold 加密快照，不写入配置文件</p>
+          <p class="storage-detail">本地加密文件，不写入配置文件</p>
         </div>
       </div>
 

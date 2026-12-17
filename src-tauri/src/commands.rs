@@ -236,7 +236,7 @@ pub async fn test_provider_draft(
     let api_key = match resolve_provider_api_key(&provider_id, payload.api_key.clone(), &state) {
         Ok(key) => key,
         Err(err) => {
-            // 新建草稿没有 Stronghold 密钥时，给出更明确的提示
+            // 新建草稿没有密钥时，给出更明确的提示
             if payload.id.is_none() {
                 return Ok(failed_provider_test("请填写 API Key 后再测试".into()));
             }
@@ -626,10 +626,9 @@ pub fn unlock_vault(payload: UnlockVaultPayload) -> AppResult<VaultStatus> {
 
 #[tauri::command]
 pub fn disable_vault_master_password(
-    state: tauri::State<'_, SharedState>,
     payload: DisableVaultMasterPasswordPayload,
 ) -> AppResult<VaultStatus> {
-    SecretStore::disable_master_password(&payload.current_password, &all_provider_ids(&state))?;
+    SecretStore::disable_master_password(&payload.current_password)?;
     Ok(SecretStore::status())
 }
 
@@ -640,31 +639,17 @@ pub fn lock_vault() -> AppResult<VaultStatus> {
 }
 
 #[tauri::command]
-pub fn set_vault_master_password(
-    state: tauri::State<'_, SharedState>,
-    payload: SetVaultMasterPasswordPayload,
-) -> AppResult<VaultStatus> {
-    SecretStore::set_master_password(&payload.new_password, &all_provider_ids(&state))?;
+pub fn set_vault_master_password(payload: SetVaultMasterPasswordPayload) -> AppResult<VaultStatus> {
+    SecretStore::set_master_password(&payload.new_password)?;
     Ok(SecretStore::status())
 }
 
 #[tauri::command]
 pub fn change_vault_master_password(
-    state: tauri::State<'_, SharedState>,
     payload: ChangeVaultMasterPasswordPayload,
 ) -> AppResult<VaultStatus> {
-    SecretStore::change_master_password(
-        &payload.current_password,
-        &payload.new_password,
-        &all_provider_ids(&state),
-    )?;
+    SecretStore::change_master_password(&payload.current_password, &payload.new_password)?;
     Ok(SecretStore::status())
-}
-
-fn all_provider_ids(state: &SharedState) -> Vec<String> {
-    state
-        .config
-        .read(|config| config.providers.iter().map(|p| p.id.clone()).collect())
 }
 
 #[tauri::command]
