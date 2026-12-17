@@ -189,10 +189,6 @@ fn attach_close_to_tray<R: Runtime>(window: WebviewWindow<R>, state: SharedState
     });
 }
 
-pub fn on_reopen(app: &AppHandle) {
-    show_main_window(app);
-}
-
 fn today_usage_query() -> UsageSummaryQuery {
     let now = Local::now();
     let date = now.date_naive();

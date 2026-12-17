@@ -229,7 +229,8 @@ pub fn run() {
                     }
                 }
             }
-            RunEvent::Reopen { .. } => tray::on_reopen(app_handle),
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => tray::show_main_window(app_handle),
             _ => {}
         });
 }

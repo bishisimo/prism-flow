@@ -1084,18 +1084,27 @@ mod tests {
 
     #[test]
     fn hourly_gap_filling_fills_missing_hours() {
+        use chrono::TimeZone;
+
+        let local_time = |hour, minute| {
+            Local
+                .with_ymd_and_hms(2026, 5, 26, hour, minute, 0)
+                .single()
+                .unwrap()
+                .to_rfc3339()
+        };
         let mut log1 = sample_log(100, None, "gpt-4o");
-        log1.timestamp = "2026-05-26T08:15:00+08:00".into();
+        log1.timestamp = local_time(8, 15);
         let mut log2 = sample_log(50, None, "gpt-4o");
-        log2.timestamp = "2026-05-26T14:30:00+08:00".into();
+        log2.timestamp = local_time(14, 30);
 
         let summary = summarize_logs_with_granularity(
             &[log1, log2],
             &[],
             &empty_registry(),
             TimeGranularity::Hourly,
-            Some("2026-05-26T00:00:00+08:00"),
-            Some("2026-05-26T16:00:00+08:00"),
+            Some(&local_time(0, 0)),
+            Some(&local_time(16, 0)),
         );
 
         // 00:00 through 16:00 = 17 hours
