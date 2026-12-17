@@ -8,6 +8,13 @@ Prism Flow 是一款在本机运行的桌面应用，帮你集中管理 Claude C
 
 接入后，你可以在 Prism Flow 里切换模型、安排备用渠道，或查看一次对话用了多少 Token、预计花了多少钱。切换服务商时，客户端里熟悉的模型名称可以保持不变。
 
+## 下载安装
+
+从 [GitHub Releases](https://github.com/bishisimo/prism-flow/releases/latest) 下载适合你电脑的安装包。
+
+- **macOS（Apple Silicon）** 打开 `.dmg` 文件，将 Prism Flow 拖入「应用程序」。
+- **Windows（x64）** 运行 `.exe` 安装包。Prism Flow 需要 Microsoft Edge WebView2 运行时，缺少时安装程序会自动联网安装。如果自动安装失败，或需要离线安装，请从[微软官网](https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/#download-section)下载并安装 Evergreen 独立安装程序（x64），再重新运行 Prism Flow 安装包。
+
 ## 一个模型名称，多个选择
 
 假设你有两个账号，都能使用同一个模型。你希望平时优先使用主账号，遇到限流时再尝试备用账号。
